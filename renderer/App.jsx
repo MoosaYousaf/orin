@@ -64,7 +64,7 @@ export function App() {
   useEffect(() => {
     const key = e => {
       if (e.key !== 'Escape' || !getState().ui.focus || getState().dialog) return;
-      if (document.activeElement?.closest('.edit-box, .menu, .dialog, .settings, .rewind-menu')) return;
+      if (document.activeElement?.closest('.edit-box, .menu, .dialog, .settings, .rewind-menu, .find-bar')) return;
       toggleFocus(false);
     };
     document.addEventListener('keydown', key);

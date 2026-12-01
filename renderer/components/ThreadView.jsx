@@ -6,6 +6,7 @@ import { Message, LiveMessage } from './Message.jsx';
 import { ThreadContext } from './Files.jsx';
 import { Composer, setDraft } from './Composer.jsx';
 import { Mark } from './Mark.jsx';
+import { FindBar } from './FindBar.jsx';
 
 const PAGE = 80;
 
@@ -42,10 +43,35 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   const running = useStore(s => !!s.live[threadId]);
   const [count, setCount] = useState(PAGE);
   const scroller = useRef(null);
+  const column = useRef(null);
+  const view = useRef(null);
   const pinned = useRef(true);
+  const active = useStore(s => s.ui.panes.length < 2 || s.ui.threadId === threadId);
+  const [finding, setFinding] = useState(false);
   useEffect(() => { if (!thread) loadThread(threadId); }, [threadId, thread]);
   // Follow new output only while the user is at the bottom.
   useLayoutEffect(() => { const el = scroller.current; if (el && pinned.current) el.scrollTop = el.scrollHeight; });
+  // ⌘F (Edit menu) opens the find bar of the active pane. Find also searches the earlier messages, so all are shown.
+  useEffect(() => {
+    const on = e => { if (active && e.detail === 'open') { setFinding(true); setCount(Infinity); } };
+    window.addEventListener('orin-find', on);
+    return () => window.removeEventListener('orin-find', on);
+  }, [active]);
+  // The messages scroll under the composer, so the scroll bar runs the full height of the pane. The composer's
+  // height becomes the space after the last message, and its right edge leaves the scroll bar free.
+  useLayoutEffect(() => {
+    const root = view.current, wrap = root?.querySelector(':scope > .composer-wrap'), el = scroller.current;
+    if (!wrap || !el) return;
+    const fit = () => {
+      root.style.setProperty('--composer-h', `${wrap.offsetHeight}px`);
+      root.style.setProperty('--scrollbar', `${el.offsetWidth - el.clientWidth}px`);
+      if (pinned.current) el.scrollTop = el.scrollHeight;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(wrap); observer.observe(el);
+    return () => observer.disconnect();
+  }, [!!thread]);
   if (!thread) return <div className="thread-loading" />;
   const workspace = app.workspaces.find(w => w.id === thread.workspaceId) || { name: 'Workspace', path: '' };
   const currentLabel = modelLabel(app, thread.connectionId, thread.model);
@@ -79,12 +105,12 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   const messages = thread.messages.slice(-count);
   return (
     <ThreadContext.Provider value={thread.id}>
-    <div className="thread">
+    <div className="thread" ref={view}>
       {focus
         ? <button className="focus-exit" title="Leave focus mode (Esc)" onClick={() => toggleFocus(false)}><Minimize2 size={14} /></button>
         : <Header thread={thread} workspace={workspace} panes={panes} index={index} />}
       <div className="scroller" ref={scroller} onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-        <div className="column">
+        <div className="column" ref={column}>
           {thread.messages.length > count ? <button className="load-more" onClick={() => setCount(count + PAGE)}>Show earlier messages</button> : null}
           {!thread.messages.length && !running ? (
             <div className="empty">
@@ -96,7 +122,9 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
           {messages.map(m => <Message key={m.id} message={m} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />)}
           {running ? <LiveMessage threadId={threadId} modelLabel={currentLabel} /> : null}
         </div>
+        <div className="composer-space" aria-hidden="true" />
       </div>
+      {finding ? <FindBar root={column} scroller={scroller} active={active} onClose={() => setFinding(false)} /> : null}
       <Composer key={thread.id} thread={thread} workspace={workspace} modelLabel={currentLabel} />
     </div>
     </ThreadContext.Provider>

@@ -177,6 +177,7 @@ export function start() {
     if (action === 'sidebar') setUi({ sidebar: !state.ui.sidebar });
     if (action === 'split') guard(() => newThread(undefined, { split: true }))();
     if (action === 'focus') toggleFocus();
+    if (action.startsWith('find-')) window.dispatchEvent(new CustomEvent('orin-find', { detail: action.slice(5) }));
     if (action === 'focus-off' && state.ui.focus) setUi({ focus: false });
   });
   refresh().catch(toast);

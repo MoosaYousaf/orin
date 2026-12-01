@@ -204,6 +204,18 @@ app.whenReady().then(async () => {
     await shot(win, '1b-tasks');
     win.webContents.send('tasks', { threadId: 't1', tasks: [] });
     await until(win, `!document.querySelector('.task-strip') && !document.querySelector('.dot-wait')`, 'the task strip clears');
+    // The messages scroll under the composer: the scroller reaches the bottom of the pane, and space keeps the last message clear.
+    await until(win, `(() => { const t = document.querySelector('.thread'), sc = t.querySelector('.scroller'), w = t.querySelector(':scope > .composer-wrap'); return Math.abs(sc.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom) < 1 && Math.abs(t.querySelector('.composer-space').offsetHeight - w.offsetHeight) < 1 && w.offsetHeight > 40; })()`, 'the scroller runs to the bottom under the composer');
+    // ⌘F (Edit menu) finds text in the conversation; Enter moves to the next match; Esc closes the bar.
+    win.webContents.send('menu', 'find-open');
+    await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find opens with its field focused');
+    await win.webContents.insertText('legacy');
+    await until(win, `document.querySelector('.find-count')?.textContent === '1/2' && CSS.highlights.get('orin-find')?.size === 2`, 'Find counts and highlights the matches');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+    await until(win, `document.querySelector('.find-count')?.textContent === '2/2'`, 'Enter goes to the next match');
+    await shot(win, '1b-find');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until(win, `!document.querySelector('.find-bar') && !CSS.highlights.has('orin-find')`, 'Esc closes Find and clears the highlights');
     await click(win, '.topbar [title="Changes"]');
     await until(win, `document.querySelector('.branch-btn')?.textContent === 'feature/parser' && document.querySelector('.pr-card .pr-title')?.textContent.includes('#12')`, 'Changes panel shows the branch and its pull request');
     await until(win, `document.querySelector('.pr-meta')?.textContent.includes('Changes requested') && document.querySelector('.pr-checks')?.dataset.tip === 'Checks: 2 passed, 1 failed, 1 pending'`, 'pull request review and checks');
@@ -215,8 +227,9 @@ app.whenReady().then(async () => {
     await click(win, '.topbar [title="Changes"]');
     fs.writeFileSync(path.join(folder, 'report.md'), '# Report\n');
     await clickText(win, '.thread-row', 'Quarterly table');
-    await until(win, `[...document.querySelectorAll('.file-card .file-name')].map(e => e.textContent).join() === 'brief.txt,report.md,totals.csv,totals.csv,snippet.py,snippet.html,snippet.mermaid,KeyLevels.pine,Sessions.pine'`, 'existing replies automatically get downloadable cards, including two separate Pine scripts');
-    await until(win, `document.querySelectorAll('.code-block').length === 1`, 'script contents are collapsed; diagrams stay drawn');
+    // Named blocks become cards; unnamed blocks (Python, HTML, Mermaid here) stay open with their code bar.
+    await until(win, `[...document.querySelectorAll('.file-card .file-name')].map(e => e.textContent).join() === 'brief.txt,report.md,totals.csv,totals.csv,KeyLevels.pine,Sessions.pine' && [...document.querySelectorAll('.code-block .code-lang')].map(e => e.textContent).join() === 'Python,HTML,Mermaid'`, 'existing replies get downloadable cards for named files, including two separate Pine scripts, and unnamed blocks stay open');
+    await until(win, `document.querySelectorAll('.code-block').length === 3`, 'named script contents are collapsed; unnamed blocks and diagrams stay open');
     saveTarget = path.join(ghBin, 'KeyLevels.pine');
     await click(win, '.file-card[aria-label="KeyLevels.pine"] [aria-label="Download"]');
     await until(win, `document.querySelector('.toast')?.textContent.includes('KeyLevels.pine')`, 'Pine Script download succeeds');
