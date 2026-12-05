@@ -171,6 +171,7 @@ export function Composer({ thread, workspace, modelLabel }) {
   const [files, updateFiles] = useState(() => attachmentDrafts.get(thread.id) || []);
   const setFiles = next => updateFiles(previous => { const value = typeof next === 'function' ? next(previous) : next; attachmentDrafts.set(thread.id, value); return value; }); // file parts already copied into the thread's folder
   const input = useRef(null);
+  const mirror = useRef(null);
   const connection = app.connections.find(c => c.id === thread.connectionId);
   const preset = connection && app.presets[connection.preset];
   const isCli = preset?.kind === 'cli';
@@ -300,7 +301,8 @@ export function Composer({ thread, workspace, modelLabel }) {
           </div>
         ) : null}
         <div className="input-box">
-          {rest ? <div className="ghost-mirror" aria-hidden="true"><span>{text}</span><span className="ghost-rest">{rest}</span></div> : null}
+          {/* The mirror repeats the typed text behind the box: it shows the rest of a completion, and ⌘F finds typed words in it. */}
+          <div className="ghost-mirror" ref={mirror} aria-hidden="true"><span>{text}</span>{rest ? <span className="ghost-rest">{rest}</span> : null}</div>
           <textarea
             ref={input} autoFocus rows={1} value={text} className={ghost ? 'ghost' : ''}
             placeholder={ghost || `Message ${thread.overseer ? 'Overseer' : modelLabel.split(' · ')[0]}… (/ for commands, @ for files)`}
@@ -310,6 +312,7 @@ export function Composer({ thread, workspace, modelLabel }) {
             onBlur={() => setMenu(null)}
             onPaste={e => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); attach(files); } }}
             onKeyDown={onKey}
+            onScroll={e => { if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop; }}
           />
         </div>
         {ghost || rest ? <kbd className="ghost-key" title="Press Tab to use the suggestion">Tab</kbd> : null}

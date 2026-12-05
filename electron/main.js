@@ -296,6 +296,13 @@ const handlers = {
   'run:approve': (approvalId, decision) => runner.answer(approvalId, decision),
   'run:answer': (questionId, answers) => runner.answer(questionId, answers),
   'models:list': id => runner.models(id),
+  'models:hide': (id, model, hidden) => { const models = runner.hideModel(id, model, hidden); changed(); return models; },
+  // Conversations whose title or message text contains the words, for the sidebar search.
+  'threads:search': query => {
+    const q = String(query || '').trim().toLowerCase().slice(0, 200);
+    if (!q) return [];
+    return store.data.threads.filter(t => t.title.toLowerCase().includes(q) || t.messages.some(m => m.parts.some(p => (p.type === 'text' || p.type === 'thinking') && p.text.toLowerCase().includes(q)))).map(t => t.id).slice(0, 500);
+  },
   'models:refresh': async id => { const models = await runner.refreshModels(id); changed(); return models; },
   // Local models: search and download from Hugging Face, and the engine that runs them. Main looks the file up again
   // on Hugging Face, so the size and the SHA-256 never come from the renderer.

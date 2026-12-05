@@ -216,6 +216,28 @@ app.whenReady().then(async () => {
     await shot(win, '1b-find');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
     await until(win, `!document.querySelector('.find-bar') && !CSS.highlights.has('orin-find')`, 'Esc closes Find and clears the highlights');
+    // Find searches the whole window, including words being typed in the message box.
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'Check the legacy notes'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    win.webContents.send('menu', 'find-open');
+    await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find opens again');
+    await win.webContents.insertText('legacy');
+    await until(win, `document.querySelector('.find-count')?.textContent === '1/3' && [...CSS.highlights.get('orin-find')].some(r => r.startContainer.parentElement.closest('.ghost-mirror'))`, 'Find matches typed text in the message box');
+    await shot(win, '1b-find-typed');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until(win, `!document.querySelector('.find-bar')`, 'Find closes');
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    // The active conversation row has only its background, no bar on its left edge.
+    await until(win, `getComputedStyle(document.querySelector('.thread-row.active')).boxShadow === 'none'`, 'the active row has no left bar');
+    // The sidebar search finds conversations by title and by message text, across Chat and Code.
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'release notes'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === '1 result' && document.querySelector('.ws-list .thread-row .thread-title')?.textContent.startsWith('Parse the release notes')`, 'sidebar search finds a title');
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'Config moved'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === '1 result'`, 'sidebar search finds message text');
+    await shot(win, '1e-search');
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'zzz-no-such-words'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === 'No results'`, 'sidebar search says when nothing matches');
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(win, `!!document.querySelector('.ws-list .thread-row[draggable="true"]')`, 'clearing the search shows the lists again');
     await click(win, '.topbar [title="Changes"]');
     await until(win, `document.querySelector('.branch-btn')?.textContent === 'feature/parser' && document.querySelector('.pr-card .pr-title')?.textContent.includes('#12')`, 'Changes panel shows the branch and its pull request');
     await until(win, `document.querySelector('.pr-meta')?.textContent.includes('Changes requested') && document.querySelector('.pr-checks')?.dataset.tip === 'Checks: 2 passed, 1 failed, 1 pending'`, 'pull request review and checks');
@@ -316,6 +338,15 @@ app.whenReady().then(async () => {
     await click(win, '.chip[title="Choose a model"]');
     await until(win, `!!document.querySelector('.picker-pop .pick-route-label')`, 'model picker opens');
     await shot(win, '2-picker');
+    // A model family closes and opens; a model can be removed from the list and brought back.
+    await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-group-toggle').click()`);
+    await until(win, `document.querySelector('.picker-pop .pick-group-toggle').getAttribute('aria-expanded') === 'false' && !document.querySelector('.picker-pop .pick-group').querySelector('.pick-row')`, 'a model family closes');
+    await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-group-toggle').click()`);
+    await until(win, `document.querySelector('.picker-pop .pick-group-toggle').getAttribute('aria-expanded') === 'true'`, 'a model family opens again');
+    const removed = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.picker-pop .pick-hide'); const label = b.closest('.pick-row').querySelector('.pick-label').textContent; b.click(); return label; })()`);
+    await until(win, `[...document.querySelectorAll('.picker-pop .pick-restore')].some(b => b.textContent === 'Show 1 removed model') && ![...document.querySelectorAll('.picker-pop .pick-label')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'a model is removed from the list');
+    await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-restore').click()`);
+    await until(win, `!document.querySelector('.picker-pop .pick-restore') && [...document.querySelectorAll('.picker-pop .pick-label')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'removed models come back');
     // Overseer: the first item of the model menu. It names the composer chip and hides the effort menu; a model picked by hand turns it off.
     await click(win, '.picker-pop .overseer-item');
     await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer · ') && !document.querySelector('[aria-label="Effort"]') && document.querySelector('.composer textarea').placeholder.startsWith('Message Overseer')`, 'Overseer turns on');
@@ -326,6 +357,12 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer')`, 'a model picked by hand turns Overseer off');
     await click(win, '.sidebar-foot .foot-btn:last-child');
     await until(win, `!!document.querySelector('.settings .row')`, 'settings opens');
+    // Subscriptions have their own page, grouped by state, with plan usage for ready CLIs.
+    await clickText(win, '.settings-nav button', 'Subscriptions');
+    await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Subscriptions' && document.querySelectorAll('.sub-card').length >= 1 && [...document.querySelectorAll('.settings-body h3')].some(h => ['Ready', 'Not installed'].includes(h.textContent))`, 'the Subscriptions page lists the CLIs by state');
+    await shot(win, '3c-subscriptions');
+    await clickText(win, '.settings-nav button', 'Models');
+    await until(win, `!!document.querySelector('.settings .row')`, 'the Models page opens again');
     await clickText(win, '.settings .btn', 'Add a provider');
     await until(win, `!!document.querySelector('.preset-grid')`, 'provider form opens');
     await shot(win, '3-settings');

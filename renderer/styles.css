@@ -641,7 +641,6 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .send:active:not(:disabled) { transform: scale(.9); transition-duration: 60ms; }
 .composer { transition: border-color var(--mid) var(--ease), box-shadow var(--mid) var(--ease); }
 .composer:focus-within { border-color: var(--text-2); box-shadow: var(--shadow), 0 0 0 4px var(--accent-soft); }
-.thread-row.active { box-shadow: inset 2px 0 0 var(--accent); }
 .msg:last-child { animation: msg-in 260ms var(--ease) both; }
 .dot-live { box-shadow: none; animation: breathe 1.6s var(--ease) infinite; }
 .toast { animation: toast-in 280ms var(--spring) both; }
@@ -697,9 +696,41 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .msg-note { font-size: 12px; color: var(--text-3); margin: 2px 0 6px; }
 
 /* Find in conversation (⌘F). */
-.find-bar { position: absolute; top: 60px; right: calc(var(--scrollbar, 0px) + 16px); z-index: 6; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow); }
+.find-bar { position: fixed; top: 60px; right: 24px; z-index: 30; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow); }
 .app.focus .find-bar { top: 40px; }
 .find-bar input { width: 200px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
 .find-count { min-width: 56px; text-align: right; padding-right: 4px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 ::highlight(orin-find) { background-color: rgba(128, 128, 128, .35); }
 ::highlight(orin-find-current) { background-color: var(--accent); color: var(--on-accent); }
+/* In the message box the typed text is drawn by the box over its mirror, so the current match gets a strong grey. */
+.composer .ghost-mirror span::highlight(orin-find-current) { background-color: rgba(128, 128, 128, .7); color: transparent; }
+
+/* Sidebar search across all conversations. */
+.side-search { margin: 0 10px 8px; height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-radius: 7px; border: 1px solid var(--border); color: var(--text-3); }
+.side-search:focus-within { border-color: var(--border-strong); color: var(--text-2); }
+.side-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+.thread-note { margin-left: 6px; color: var(--text-3); font-weight: 400; font-size: 11.5px; }
+
+/* Model families open and close; a model can be removed from the list. */
+.pick-group-toggle { display: inline-flex; align-items: center; gap: 4px; color: inherit; font: inherit; padding: 0; }
+.pick-group-toggle:disabled { opacity: 1; cursor: default; }
+.pick-row { position: relative; }
+.pick-hide { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 20px; height: 20px; border-radius: 5px; color: var(--text-3); }
+.pick-row:hover .pick-hide, .pick-hide:focus-visible { display: grid; }
+.pick-row:hover .pick-id { visibility: hidden; }
+.pick-hide:hover { background: var(--hover); color: var(--text); }
+.pick-restore { font-size: 12px; }
+
+/* Settings → Subscriptions. */
+.sub-list { display: grid; gap: 8px; }
+.sub-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; list-style: none; }
+.sub-head { display: flex; align-items: center; gap: 10px; }
+.plan-windows { display: grid; gap: 5px; padding-left: 25px; }
+.plan-name { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.plan-window { display: grid; grid-template-columns: 150px 1fr auto; align-items: center; gap: 10px; font-size: 12px; color: var(--text-2); }
+.plan-bar { height: 5px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.plan-bar i { display: block; height: 100%; background: var(--text-2); }
+.plan-window.high .plan-bar i { background: var(--warning, #d29922); }
+.plan-window.full .plan-bar i { background: var(--danger, #e5484d); }
+.plan-left { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.plan-note { padding-left: 25px; font-size: 12px; color: var(--text-3); }

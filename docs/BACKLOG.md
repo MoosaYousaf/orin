@@ -1,0 +1,45 @@
+# Backlog
+
+Work that Orin can build now with no new decision. An agent can work this file in a loop. Plans that need decisions, money, or outside parties are in [ROADMAP.md](ROADMAP.md).
+
+## Loop protocol
+
+Use this protocol for each iteration (for example `/loop work the next item in docs/BACKLOG.md`):
+
+1. Take the first item with status `ready`, from top to bottom.
+2. Read the files that the item names. Read `docs/ARCHITECTURE.md` if you have not read it in this session.
+3. Build the item. Keep the change inside the item's scope.
+4. Run `npm test` and `npm run smoke`. Add a test or a smoke step for the new behavior.
+5. When both pass, commit to `main` and push. Set the status to `done (<commit>)`.
+6. When the item fails two times, set the status to `blocked: <one-line reason>`, and take the next item.
+7. At the end of each iteration, add one new `ready` item if you found a real problem or a clear improvement. Put it at the correct priority.
+
+Rules:
+
+- Do not take items with the status `needs-decision`. Ask the user.
+- Do not run live CLI tests. They cost plan quota (see `CLAUDE.md`). Use the fake CLIs in `test/fixtures/`.
+- Do not install the app. Installing quits Orin and ends the conversation. Leave the install to the user, or use the launchd handoff only when the user approves it.
+- Stop the loop after three items with no `done` result. Report why.
+
+Status values: `ready`, `in progress`, `done (<commit>)`, `blocked: <reason>`, `needs-decision`.
+
+## Items
+
+| ID | Item | Done when | Size | Status |
+|---|---|---|---|---|
+| B1 | Market page v1: a Market page that lists open and closed models from the models.dev catalog (already downloaded daily) and the free OpenRouter model list (`/api/v1/models`, no key). Show price per million tokens, context size, open weights, release date, and how to use each model: subscription CLI, API key, or OpenRouter. Refresh when the page opens and every 6 hours. | The page lists models with filters (open/closed, provider, price). A model with a ready connection has "Use in a new conversation". | M | ready |
+| B2 | Smoke flakes: the Terminal (tmux) step and the "narrow panes hide overflowing suggestion chips" step each fail about 1 run in 3. Find the root cause (timing) and fix it. | 5 smoke runs in a row pass. | S | ready |
+| B3 | Find: search collapsed thinking and tool output. When a match is in a closed block, open the block and show the match. | ⌘F finds text in a closed tool output and opens it. Smoke step. | M | ready |
+| B4 | Sidebar search: in a result, show a short snippet of the matched message text, and open the conversation scrolled to that message. | Clicking a text result opens the thread at the message, with the words highlighted. | M | ready |
+| B5 | Keyboard shortcut to focus the sidebar search (⌘K). Esc returns focus to the composer. | ⌘K focuses the field. Menu entry in View. | S | ready |
+| B6 | Settings → Models: a list of removed models for each connection, with Restore for each one. | Restore brings one model back. | S | ready |
+| B7 | Sign in button for Gemini CLI and GitHub Copilot, like Claude Code and Codex, if each CLI has a non-interactive login command. If one has none, show the Terminal command to copy. | Signed-out Gemini or Copilot replies show Sign in or the command. | S | ready |
+| B8 | Orin connectors for Codex and Gemini CLI runs. Today only Claude Code and API models get the user's connectors. Use each CLI's MCP config option. | A Codex run can call an enabled Orin connector. Fake CLI test. | M | ready |
+| B9 | Local models: when `cmake` or the Xcode Command Line Tools are missing, show "Needs developer tools" with the install command, instead of an Install button that fails. | The Install button is replaced on a Mac without `cmake`. Unit test on the status. | S | ready |
+| B10 | Subscriptions page: Codex shows "No plan reading" when no recent Codex session file exists. Show why, and when the next reading can come. | The note names the cause. | S | ready |
+| B11 | Conversation export and import (JSON and Markdown), from the thread menu. Import makes a new thread that replays the transcript. | Round trip keeps text, tool calls, and files. Unit test. | M | ready |
+| B12 | `/compact` for API and local models: summarize earlier turns with the same model and keep the summary as the replay start. | A long API thread compacts and continues. Unit test with a fake server. | M | ready |
+| B13 | Usage history: a page with tokens and cost per day for each connection, from saved `usage` on replies and catalog prices. | The page shows the last 30 days. | M | ready |
+| B14 | Background tasks: verify Stop on a reply against the real Claude Code `interrupt`. This needs one live Haiku test. | The real CLI sends a `result` after `interrupt`, or the 10 s fallback is confirmed. | S | needs-decision (costs quota) |
+| B15 | Overseer phase 2: an `ask_model` tool on Orin's MCP server, so one model can ask another. | — | L | needs-decision (on hold by the user) |
+| B16 | Release v0.7.0. A `v*` tag publishes a public DMG. | — | S | needs-decision (see `orin-next` conditions) |

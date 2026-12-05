@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, Fragment } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, Fragment } from 'react';
+import { FindBar } from './components/FindBar.jsx';
 import { useStore, getState, setUi, focusPane, toggleFocus, equal } from './store.js';
 import { Sidebar } from './components/Sidebar.jsx';
 import { ThreadView, Home } from './components/ThreadView.jsx';
@@ -60,6 +61,13 @@ export function App() {
   const settings = useStore(s => s.ui.settings);
   const toast = useStore(s => s.toast);
   const focus = useStore(s => s.ui.focus);
+  const [finding, setFinding] = useState(false);
+  // ⌘F, ⌘G, and ⇧⌘G come from the Edit menu as window events; the first ⌘F opens the bar.
+  useEffect(() => {
+    const on = e => { if (e.detail === 'open') setFinding(true); };
+    window.addEventListener('orin-find', on);
+    return () => window.removeEventListener('orin-find', on);
+  }, []);
   // Escape leaves focus mode unless a dialog, menu, or message edit is open.
   useEffect(() => {
     const key = e => {
@@ -78,6 +86,7 @@ export function App() {
       {panel && !focus ? <SidePanel /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
       <Dialog />
+      {finding ? <FindBar onClose={() => setFinding(false)} /> : null}
       {toast ? <div className="toast" role="status">{toast}</div> : null}
     </div>
   );

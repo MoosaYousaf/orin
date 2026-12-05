@@ -129,6 +129,16 @@ The Terminal page (sidebar foot, and the header button next to split panes) runs
 
 Each sidebar tab (Chat, Code) keeps the page it showed last (`ui.tabs` in `renderer/store.js`): conversation and panes, project page, or Terminal page. Switching tabs opens that page again; a tab with no page yet opens its newest conversation. "Show in Finder" opens Finder when the window is not in full screen. In full screen, Finder would open in another Space, so Orin shows a file sheet on its own window at that folder instead, and Open opens the chosen files.
 
+## Find and search
+
+⌘F (Edit menu, also ⌘G and ⇧⌘G) opens one find bar for the window (`renderer/components/FindBar.jsx`). It walks the visible text of `.app` and paints matches with the CSS Custom Highlight API, so the DOM does not change. Inline text joins its sentence; a block boundary stops a match. Hidden elements are skipped (`checkVisibility`). Typed text is found through the composer's mirror div, which always repeats the textarea's text behind it; text nodes inside a `textarea` are skipped. Opening find shows all earlier messages. Collapsed thinking and tool output are not in the page, so find does not see them.
+
+The sidebar search filters all conversations (Chat and Code): titles match in the renderer, and `threads:search` in main matches message text and thinking. Results are not draggable.
+
+## Model menus
+
+Each connection is a model family in the picker; a family closes and opens (saved in `localStorage`). Every ready family reloads: Claude Code and the Gemini CLI from the models.dev catalog (`claudeModels`, `geminiModels`), Codex from `codex app-server`, API connections from their `/models` endpoint. A model can be removed from a menu (`preferences.hiddenModels`, `models:hide`); the CLI default stays, and conversations that use a removed model keep it.
+
 ## Voice input
 
 The microphone button and ⌘⇧D drive `renderer/voice/voice.js`, which calls `voice:start`, `voice:stop`, and `voice:cancel`. Main (`electron/speech.js`) runs the helper `orin-speech`, built from `native/speech.swift` by `scripts/build-speech.cjs` (a universal binary in `dist/native/`, copied to `Contents/Resources` in packaged builds). The helper records the microphone with AVAudioEngine and runs `SFSpeechRecognizer` with `requiresOnDeviceRecognition`, so audio never leaves the Mac; a language without on-device support fails instead of using Apple's servers. It prints JSON lines (`ready`, `level`, `partial`, `final`, `error`) and reads `stop` or `cancel` on stdin. Partial text goes into the composer after the text that was there; Esc puts the composer back. The helper's permissions belong to the app that started it: macOS stops it with SIGABRT when that app has no `NSSpeechRecognitionUsageDescription`. Packaged builds get the key from `package.json`; the build script adds it to the development `Electron.app`. The renderer gets no device permissions. The locale is the Mac's locale when it is in the chosen language (en-GB stays en-GB), else a default region per language. Tests and smoke use `test/fixtures/fake-speech.cjs` (`ORIN_SPEECH_HELPER`).

@@ -41,6 +41,20 @@ function claudeModels(providers, now = Date.now()) {
   }).map(m => ({ id: m.id, label: m.name.replace(/^Claude /, '').replace(/ \(latest\)$/, ''), ...(isNew(m.release, now) ? { isNew: true } : {}) }));
 }
 
+// The Gemini CLI has no model list either. Its menu is the Gemini text models: the newest of each family (Pro, Flash,
+// Flash-Lite…) and every model of the last 90 days, without audio, image, embedding, live, or dated variants.
+function geminiModels(providers, now = Date.now()) {
+  const list = (providers?.google || []).filter(m => m && typeof m.id === 'string' && /^gemini-\d/.test(m.id) && !/(tts|image|embedding|live|audio|-\d{2}-\d{2}$|-\d{3}$|latest)/.test(m.id) && typeof m.release === 'string' && m.release && now - Date.parse(m.release) < 365 * DAY)
+    .sort((a, b) => b.release.localeCompare(a.release) || a.id.localeCompare(b.id));
+  const families = new Set();
+  return list.filter(m => {
+    const family = m.id.replace(/^gemini-[\d.]+-/, '').replace(/-preview.*$/, '');
+    const keep = !families.has(family) || now - Date.parse(m.release) < 90 * DAY;
+    families.add(family);
+    return keep;
+  }).map(m => ({ id: m.id, label: m.name.replace(/ \(latest\)$/, ''), ...(isNew(m.release, now) ? { isNew: true } : {}) }));
+}
+
 class ModelCatalog {
   constructor({ file, fetch = globalThis.fetch }) {
     Object.assign(this, { file, fetch });
@@ -79,6 +93,7 @@ class ModelCatalog {
   price(id) { return this.find(id)?.output ?? null; }
   isNew(id) { return isNew(this.find(id)?.release); }
   claudeModels() { return claudeModels(this.data.providers); }
+  geminiModels() { return geminiModels(this.data.providers); }
 }
 
-module.exports = { ModelCatalog, shorten, tierFromCost, claudeModels, isNew };
+module.exports = { ModelCatalog, shorten, tierFromCost, claudeModels, geminiModels, isNew };

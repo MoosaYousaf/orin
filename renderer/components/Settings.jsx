@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil } from 'lucide-react';
+import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askConfirm } from '../store.js';
 import { routeIcon } from './ModelPicker.jsx';
 import { LocalModels } from './LocalModels.jsx';
 import { routeLabel } from '../labels.js';
+import { useLimits, refreshLimits, leftText, resetText, level } from '../limits.js';
 
 const sections = [
+  { id: 'subscriptions', label: 'Subscriptions', icon: Terminal },
   { id: 'models', label: 'Models', icon: Cpu },
   { id: 'connectors', label: 'Connectors', icon: Plug },
   { id: 'general', label: 'General', icon: SlidersHorizontal }
@@ -62,16 +64,7 @@ function ModelsPane() {
     <>
       <h2>Models</h2>
       <p className="lede">Use subscriptions through their official CLIs, add API keys, or point Orin at a local model server.</p>
-      <h3>Subscriptions <button className="icon-btn sm" title="Look for installed CLIs again" onClick={guard(() => call('clis:rescan'))}><RefreshCw size={12} /></button></h3>
-      <ul className="rows">
-        {clis.map(c => (
-          <li key={c.id} className="row">
-            <routeIcon.subscription size={15} />
-            <div className="row-main"><strong>{c.name}</strong><span title={presets[c.preset].note}>{presets[c.preset].note || (c.ready ? 'Signs in with your existing CLI account. Includes its tools and file access.' : 'Install the CLI and sign in from Terminal, then rescan.')}</span></div>
-            <Status ok={c.ready}>{c.ready ? 'Installed' : 'Not found'}</Status>
-          </li>
-        ))}
-      </ul>
+      <p className="hint">Subscriptions through official CLIs ({clis.filter(c => c.ready).length} of {clis.length} ready) have their own page: <button className="link" onClick={() => setUi({ settings: 'subscriptions' })}>Subscriptions</button>.</p>
       <h3>API keys and local models</h3>
       {editing ? <ConnectionForm initial={editing === 'new' ? null : editing} onDone={() => setEditing(null)} /> : null}
       <ul className="rows">
@@ -91,6 +84,60 @@ function ModelsPane() {
       </ul>
       {!editing ? <button className="btn" onClick={() => setEditing('new')}><Plus size={14} /> Add a provider</button> : null}
       <LocalModels />
+    </>
+  );
+}
+
+// Subscription CLIs, grouped by state: ready (with the plan and its usage windows) and not installed.
+const VENDOR = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google', copilot: 'GitHub' };
+const SIGN_IN = ['claude', 'codex'];
+function PlanUsage({ connection, cli }) {
+  const reading = useLimits(connection.id, cli);
+  if (!reading) return <span className="plan-note">No plan reading for this CLI.</span>;
+  if (reading.error && !reading.windows?.length) return <span className="plan-note">{reading.error}</span>;
+  return (
+    <div className="plan-windows">
+      {reading.plan ? <span className="plan-name">{reading.plan}</span> : null}
+      {(reading.windows || []).map(w => (
+        <div key={w.id} className={`plan-window ${level(w.used)}`}>
+          <span className="plan-label">{w.label}</span>
+          <span className="plan-bar"><i style={{ width: `${Math.max(0, Math.min(100, w.used))}%` }} /></span>
+          <span className="plan-left">{leftText(w)}{w.resetsAt ? ` · ${resetText(w.resetsAt)}` : ''}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+function SubscriptionCard({ connection, preset }) {
+  const [signing, setSigning] = useState(false);
+  const signIn = guard(async () => { setSigning(true); try { await call('cli:sign-in', connection.id); toast(`${connection.name}: signed in.`); refreshLimits(connection.id, preset.cli); } finally { setSigning(false); } });
+  return (
+    <li className="sub-card">
+      <div className="sub-head">
+        <routeIcon.subscription size={15} />
+        <div className="row-main"><strong>{connection.name}</strong><span>{VENDOR[preset.cli] || ''}{preset.note ? ` · ${preset.note}` : connection.ready ? ' · Uses your CLI sign-in, with its tools and file access.' : ''}</span></div>
+        <Status ok={connection.ready}>{connection.ready ? 'Installed' : 'Not found'}</Status>
+        {connection.ready && SIGN_IN.includes(preset.cli) ? <button className="btn sm" disabled={signing} onClick={signIn}><LogIn size={13} /> {signing ? 'Finish in your browser…' : 'Sign in'}</button> : null}
+      </div>
+      {connection.ready ? <PlanUsage connection={connection} cli={preset.cli} /> : <span className="plan-note">Install the CLI and sign in from Terminal, then rescan.</span>}
+    </li>
+  );
+}
+function SubscriptionsPane() {
+  const connections = useStore(s => s.app.connections);
+  const presets = useStore(s => s.app.presets);
+  const clis = connections.filter(c => c.kind === 'cli');
+  const groups = [['Ready', clis.filter(c => c.ready)], ['Not installed', clis.filter(c => !c.ready)]];
+  return (
+    <>
+      <h2>Subscriptions</h2>
+      <p className="lede">Plans you already pay for, used through their official CLIs. Orin reads plan usage for free; it never uses a paid request to check. <button className="icon-btn sm" title="Look for installed CLIs again" onClick={guard(() => call('clis:rescan'))}><RefreshCw size={12} /></button></p>
+      {groups.map(([title, list]) => list.length ? (
+        <section key={title}>
+          <h3>{title}</h3>
+          <ul className="rows sub-list">{list.map(c => <SubscriptionCard key={c.id} connection={c} preset={presets[c.preset]} />)}</ul>
+        </section>
+      ) : null)}
     </>
   );
 }
@@ -338,7 +385,7 @@ export default function Settings() {
         </nav>
         <div className="settings-body">
           <button className="icon-btn settings-close" title="Close (Esc)" onClick={close}><X size={16} /></button>
-          {section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : <ModelsPane />}
+          {section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
         </div>
       </div>
     </div>

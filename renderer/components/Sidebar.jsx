@@ -1,6 +1,6 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search } from 'lucide-react';
 import { useStore, setUi, openThread, openInSplit, newThread, deleteThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal } from '../store.js';
 
 const LIMIT = 8;
@@ -50,27 +50,27 @@ const reorder = guard((ids, id, target) => {
 });
 let dragging = null; // { id, ids } of the row being dragged; a drop works only inside the same list
 
-const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, ids }) {
+const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, ids, noDrag, note }) {
   const [anchor, setAnchor] = useState(null);
   const more = useRef(null);
   const [drop, setDrop] = useState(null); // 'before' | 'after'
   const open = guard(() => openThread(thread.id));
-  const index = ids.indexOf(thread.id);
-  const sameList = () => dragging && dragging.id !== thread.id && dragging.ids === ids;
+  const index = ids ? ids.indexOf(thread.id) : -1;
+  const sameList = () => !!ids && dragging && dragging.id !== thread.id && dragging.ids === ids;
   return (
     <div className={`thread-row ${active ? 'active' : ''} ${anchor ? 'menu-open' : ''} ${drop ? `drop-${drop}` : ''}`} role="button" tabIndex={0} title={thread.title}
-      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" draggable
+      aria-keyshortcuts={noDrag ? undefined : 'Alt+ArrowUp Alt+ArrowDown'} draggable={!noDrag}
       onDragStart={e => { dragging = { id: thread.id, ids }; e.dataTransfer.effectAllowed = 'move'; e.currentTarget.classList.add('dragging'); }}
       onDragEnd={e => { dragging = null; e.currentTarget.classList.remove('dragging'); }}
-      onDragOver={e => { if (!sameList()) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setDrop(e.clientY < r.top + r.height / 2 ? 'before' : 'after'); }}
+      onDragOver={e => { if (noDrag || !sameList()) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setDrop(e.clientY < r.top + r.height / 2 ? 'before' : 'after'); }}
       onDragLeave={() => setDrop(null)}
-      onDrop={e => { if (!sameList()) return; e.preventDefault(); const from = ids.indexOf(dragging.id); const to = index + (drop === 'after' ? 1 : 0) - (from < index ? 1 : 0); setDrop(null); reorder(ids, dragging.id, to); }}
+      onDrop={e => { if (noDrag || !sameList()) return; e.preventDefault(); const from = ids.indexOf(dragging.id); const to = index + (drop === 'after' ? 1 : 0) - (from < index ? 1 : 0); setDrop(null); reorder(ids, dragging.id, to); }}
       onClick={open} onKeyDown={e => {
         if (e.key === 'Enter' && e.target === e.currentTarget) open();
-        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorder(ids, thread.id, index + (e.key === 'ArrowUp' ? -1 : 1)); }
+        if (!noDrag && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorder(ids, thread.id, index + (e.key === 'ArrowUp' ? -1 : 1)); }
       }}>
       {thread.pinned ? <Pin size={11} className="thread-pin" /> : null}
-      <span className="thread-title">{thread.title}</span>
+      <span className="thread-title">{thread.title}{note ? <span className="thread-note">{note}</span> : null}</span>
       {running ? <span className="dot-live" aria-label="Running" /> : waiting ? <span className="dot-wait" title="Waiting for background work" aria-label="Waiting for background work" /> : <span className="thread-time">{ago(thread.updatedAt)}</span>}
       <button ref={more} className="thread-more" aria-label={`Options for ${thread.title}`} onClick={e => {
         e.stopPropagation();
@@ -126,6 +126,30 @@ function Pinned({ threads }) {
   );
 }
 
+// Search across every conversation (Chat and Code): titles match at once, message text after a short pause.
+function SearchResults({ query, threads, workspaces }) {
+  const [inText, setInText] = useState([]);
+  const activeId = useStore(s => s.ui.threadId);
+  const panes = useStore(s => s.ui.panes);
+  const running = useStore(s => s.app.running);
+  const tasks = useStore(s => s.tasks);
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(() => call('threads:search', query).then(ids => { if (live) setInText(ids); }, () => {}), 200);
+    return () => { live = false; clearTimeout(timer); };
+  }, [query]);
+  const q = query.trim().toLowerCase();
+  const found = new Set(inText);
+  const results = threads.filter(t => t.title.toLowerCase().includes(q) || found.has(t.id));
+  const where = t => workspaces.find(w => w.id === t.workspaceId)?.name || '';
+  return (
+    <section className="ws">
+      <div className="ws-head"><span className="ws-name">{results.length ? `${results.length} ${results.length === 1 ? 'result' : 'results'}` : 'No results'}</span></div>
+      {results.map(t => <ThreadRow key={t.id} thread={t} noDrag note={where(t)} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
+    </section>
+  );
+}
+
 // Chat holds the general Chats list and projects; Code holds the folders the user added.
 const inView = (workspace, view) => (view === 'chat') === (workspace.kind !== 'code');
 
@@ -141,6 +165,7 @@ export function Sidebar() {
   const pinned = sorted.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
   const newProject = guard(async () => { const name = await askText('Project name'); if (name === null) return; const p = await call('project:create', name); openProject(p.id); });
   const newWorkspace = guard(async () => { const w = await call('workspace:choose'); if (w) setUi({ workspaceId: w.id }); });
+  const [query, setQuery] = useState('');
   return (
     <aside className="sidebar">
       <div className="sidebar-top drag">
@@ -157,10 +182,18 @@ export function Sidebar() {
         <button className="new-chat" onClick={guard(() => newThread())}><Plus size={15} /> New conversation <kbd>⌘N</kbd></button>
         <button className="side-action" onClick={newWorkspace}><Plus size={15} /> New Workspace</button>
       </>}
+      <label className="side-search">
+        <Search size={14} />
+        <input value={query} placeholder="Search conversations" aria-label="Search conversations" spellCheck={false}
+          onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }} />
+        {query ? <button className="icon-btn sm" title="Clear" aria-label="Clear search" onClick={() => setQuery('')}><X size={12} /></button> : null}
+      </label>
       <nav className="ws-list">
-        {pinned.length ? <Pinned threads={pinned} /> : null}
-        {shown.map(w => <Workspace key={w.id} workspace={w} threads={sorted.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
-        {view === 'code' && !shown.length ? <div className="ws-empty">Add a folder with New Workspace.</div> : null}
+        {query.trim() ? <SearchResults query={query} threads={sorted} workspaces={workspaces} /> : <>
+          {pinned.length ? <Pinned threads={pinned} /> : null}
+          {shown.map(w => <Workspace key={w.id} workspace={w} threads={sorted.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
+          {view === 'code' && !shown.length ? <div className="ws-empty">Add a folder with New Workspace.</div> : null}
+        </>}
       </nav>
       <div className="sidebar-foot">
         <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>

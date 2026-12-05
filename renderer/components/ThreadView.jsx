@@ -6,7 +6,6 @@ import { Message, LiveMessage } from './Message.jsx';
 import { ThreadContext } from './Files.jsx';
 import { Composer, setDraft } from './Composer.jsx';
 import { Mark } from './Mark.jsx';
-import { FindBar } from './FindBar.jsx';
 
 const PAGE = 80;
 
@@ -46,17 +45,15 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   const column = useRef(null);
   const view = useRef(null);
   const pinned = useRef(true);
-  const active = useStore(s => s.ui.panes.length < 2 || s.ui.threadId === threadId);
-  const [finding, setFinding] = useState(false);
   useEffect(() => { if (!thread) loadThread(threadId); }, [threadId, thread]);
   // Follow new output only while the user is at the bottom.
   useLayoutEffect(() => { const el = scroller.current; if (el && pinned.current) el.scrollTop = el.scrollHeight; });
-  // ⌘F (Edit menu) opens the find bar of the active pane. Find also searches the earlier messages, so all are shown.
+  // ⌘F (Edit menu) searches the window; earlier messages are shown, so find sees the whole conversation.
   useEffect(() => {
-    const on = e => { if (active && e.detail === 'open') { setFinding(true); setCount(Infinity); } };
+    const on = e => { if (e.detail === 'open') setCount(Infinity); };
     window.addEventListener('orin-find', on);
     return () => window.removeEventListener('orin-find', on);
-  }, [active]);
+  }, []);
   // The messages scroll under the composer, so the scroll bar runs the full height of the pane. The composer's
   // height becomes the space after the last message, and its right edge leaves the scroll bar free.
   useLayoutEffect(() => {
@@ -124,7 +121,6 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
         </div>
         <div className="composer-space" aria-hidden="true" />
       </div>
-      {finding ? <FindBar root={column} scroller={scroller} active={active} onClose={() => setFinding(false)} /> : null}
       <Composer key={thread.id} thread={thread} workspace={workspace} modelLabel={currentLabel} />
     </div>
     </ThreadContext.Provider>

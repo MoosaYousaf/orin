@@ -93,7 +93,10 @@ class Runner {
     const { preset } = this.resolve(connectionId);
     if (connectionId === LOCAL_ID) return this.localModels();
     const cached = this.store.data.modelCache[connectionId]?.models;
-    const list = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
+    const all = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
+    // Models the user removed from the menu stay out of it (the CLI default always stays).
+    const hidden = new Set(this.store.data.preferences.hiddenModels?.[connectionId] || []);
+    const list = all.filter(m => !m.id || !hidden.has(m.id));
     return this.catalog ? list.map(m => (m.id && !m.isNew && this.catalog.isNew(m.id) ? { ...m, isNew: true } : m)) : list;
   }
   localModels() { return (this.local?.library.list() || []).map(m => ({ id: m.id, label: `${m.repo.split('/')[1].replace(/-GGUF$/i, '')} · ${m.quant || 'GGUF'}` })); }
@@ -103,6 +106,7 @@ class Runner {
     let models;
     if (preset.kind === 'cli') {
       if (preset.cli === 'claude' && this.catalog) { await this.catalog.refresh({ force: true }); models = this.catalog.claudeModels(); }
+      else if (preset.cli === 'gemini' && this.catalog) { await this.catalog.refresh({ force: true }); models = this.catalog.geminiModels(); }
       else if (preset.cli === 'codex') models = await codexServer.listModels({ executable: cli.cliPath('codex'), env: { ...process.env, PATH: cli.searchPath().join(path.delimiter) } });
       if (!models?.length) return this.models(connectionId);
     } else {
@@ -116,10 +120,25 @@ class Runner {
   // Daily: the catalog and the menus of the installed CLIs that can list models. Failures keep the last lists.
   async refreshCatalog() {
     if (this.catalog) await this.catalog.refresh().catch(() => {});
-    for (const c of this.connections().filter(c => c.kind === 'cli' && c.ready && ['claude', 'codex'].includes(presets[c.preset].cli))) {
+    for (const c of this.connections().filter(c => c.kind === 'cli' && c.ready && ['claude', 'codex', 'gemini'].includes(presets[c.preset].cli))) {
       const at = this.store.data.modelCache[c.id]?.at || 0;
       if (Date.now() - at > 24 * 60 * 60 * 1000) await this.refreshModels(c.id).catch(() => {});
     }
+  }
+
+  // Removes a model from a connection's menu, or brings back all removed ones (modelId null). Conversations that use
+  // a removed model keep it.
+  hideModel(connectionId, modelId, hidden = true) {
+    this.resolve(connectionId);
+    const all = { ...(this.store.data.preferences.hiddenModels || {}) };
+    const list = new Set(all[connectionId] || []);
+    if (modelId == null) list.clear();
+    else if (!String(modelId)) throw new Error('The CLI default cannot be removed.');
+    else if (hidden) list.add(String(modelId).slice(0, 200)); else list.delete(String(modelId));
+    if (list.size) all[connectionId] = [...list]; else delete all[connectionId];
+    this.store.data.preferences.hiddenModels = all;
+    this.store.save();
+    return this.models(connectionId);
   }
 
   // Changing provider drops the CLI session; the next turn replays the transcript instead.

@@ -2,15 +2,31 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronUp, ChevronDown, X } from 'lucide-react';
 
 const MAX = 1000;
+const BLOCK = 'p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, div, button, label, summary';
 
-// Every case-insensitive match of the query in the text under root, as Ranges. A match can cross element
-// boundaries (for example **bold** text inside a sentence). Collapsed thinking and tool output are not in the page.
+// Every case-insensitive match of the query in the visible text of the window, as Ranges. A match can cross element
+// boundaries (for example **bold** text inside a sentence). Typed text is found through the composer's mirror,
+// which repeats the text of the message box behind it. Collapsed thinking and tool output are not in the page.
 function find(root, query) {
   if (!root || !query) return [];
-  const nodes = [], starts = [];
+  const nodes = [], starts = [], seen = new Map();
+  const visible = el => {
+    if (!seen.has(el)) seen.set(el, el.checkVisibility ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : el.getClientRects().length > 0);
+    return seen.get(el);
+  };
   let text = '';
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.parentElement?.closest('.find-bar, script, style') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) { nodes.push(n); starts.push(text.length); text += n.data; }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: n => (!n.data.trim() || n.parentElement?.closest('.find-bar, script, style, svg, textarea') || !visible(n.parentElement) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+  });
+  // Text of inline elements (bold, code, links) joins its sentence; a boundary between blocks is a stop, so a match
+  // never joins two lines, cells, or labels.
+  let block = null;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const own = n.parentElement.closest(BLOCK);
+    if (block && own !== block) text += '\u0000';
+    block = own;
+    nodes.push(n); starts.push(text.length); text += n.data;
+  }
   const haystack = text.toLowerCase(), needle = query.toLowerCase();
   const at = offset => { let lo = 0, hi = nodes.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= offset) lo = mid; else hi = mid - 1; } return lo; };
   const ranges = [];
@@ -24,49 +40,57 @@ function find(root, query) {
   return ranges;
 }
 
-// Find in the conversation (⌘F). Matches are painted with the CSS Custom Highlight API, so the page is not changed.
-// Enter or ⌘G goes to the next match, Shift+Enter or ⇧⌘G to the previous one, and Esc closes the bar.
-export function FindBar({ root, scroller, active, onClose }) {
+// Scrolls the nearest scrolling box so the match sits in its middle. In a conversation the composer covers the
+// bottom of the scroller, so that part does not count as visible.
+function reveal(range) {
+  let box = range.startContainer.parentElement;
+  while (box && !(box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  if (!box) return;
+  const r = range.getBoundingClientRect(), view = box.getBoundingClientRect();
+  const bottom = view.bottom - (box.matches('.scroller') ? parseFloat(getComputedStyle(box).getPropertyValue('--composer-h')) || 0 : 0);
+  if (r.top < view.top + 8 || r.bottom > bottom - 8) box.scrollTop += r.top - (view.top + (bottom - view.top) / 2);
+}
+
+// Find in the window (⌘F): conversations, the sidebar, and text being typed. Matches are painted with the CSS
+// Custom Highlight API, so the page is not changed. Enter or ⌘G goes to the next match, Shift+Enter or ⇧⌘G to the
+// previous one, and Esc closes the bar.
+export function FindBar({ onClose }) {
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState([]);
   const [index, setIndex] = useState(0);
   const input = useRef(null);
   const jump = useRef(true); // scroll to the current match after the next search
 
-  // Search again when the query changes and when the conversation changes (new output, loaded messages).
+  // Search again when the query changes and when the window changes (new output, typing, another conversation).
   useEffect(() => {
-    const run = () => { const found = find(root.current, query.trim()); setMatches(found); setIndex(i => (found.length ? Math.min(i, found.length - 1) : 0)); };
+    const root = document.querySelector('.app');
+    const run = () => { const found = find(root, query.trim()); setMatches(found); setIndex(i => (found.length ? Math.min(i, found.length - 1) : 0)); };
     jump.current = true;
     setIndex(0);
     run();
     let timer;
-    const observer = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(run, 150); });
-    if (root.current) observer.observe(root.current, { childList: true, subtree: true, characterData: true });
+    const observer = new MutationObserver(records => {
+      if (records.every(r => r.target.nodeType === 1 && r.target.closest?.('.find-bar'))) return;
+      clearTimeout(timer); timer = setTimeout(run, 150);
+    });
+    if (root) observer.observe(root, { childList: true, subtree: true, characterData: true });
     return () => { observer.disconnect(); clearTimeout(timer); };
-  }, [query, root]);
+  }, [query]);
 
   useEffect(() => {
     if (!window.CSS?.highlights) return;
     CSS.highlights.set('orin-find', new Highlight(...matches));
     if (matches[index]) CSS.highlights.set('orin-find-current', new Highlight(matches[index]));
     else CSS.highlights.delete('orin-find-current');
-    const range = matches[index], box = scroller.current;
-    if (range && box && jump.current) {
-      jump.current = false;
-      const r = range.getBoundingClientRect(), view = box.getBoundingClientRect();
-      const bottom = view.bottom - (parseFloat(getComputedStyle(box).getPropertyValue('--composer-h')) || 0);
-      if (r.top < view.top + 8 || r.bottom > bottom - 8) box.scrollTop += r.top - (view.top + (bottom - view.top) / 2);
-    }
-  }, [matches, index, scroller]);
+    if (matches[index] && jump.current) { jump.current = false; reveal(matches[index]); }
+  }, [matches, index]);
   useEffect(() => () => { CSS.highlights?.delete('orin-find'); CSS.highlights?.delete('orin-find-current'); }, []);
 
   const step = by => { if (!matches.length) return; jump.current = true; setIndex(i => (i + by + matches.length) % matches.length); };
-  const stepRef = useRef(step), activeRef = useRef(active);
+  const stepRef = useRef(step);
   stepRef.current = step;
-  activeRef.current = active;
   useEffect(() => {
     const on = e => {
-      if (!activeRef.current) return;
       if (e.detail === 'open') { input.current?.focus(); input.current?.select(); }
       else stepRef.current(e.detail === 'prev' ? -1 : 1);
     };
@@ -76,7 +100,7 @@ export function FindBar({ root, scroller, active, onClose }) {
 
   return (
     <div className="find-bar" role="search">
-      <input ref={input} autoFocus value={query} placeholder="Find in conversation" aria-label="Find in conversation" spellCheck={false}
+      <input ref={input} autoFocus value={query} placeholder="Find in window" aria-label="Find in window" spellCheck={false}
         onChange={e => setQuery(e.target.value)}
         onKeyDown={e => {
           if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
