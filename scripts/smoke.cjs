@@ -240,13 +240,27 @@ app.whenReady().then(async () => {
     // ⌘F (Edit menu) finds text in the conversation; Enter moves to the next match; Esc closes the bar.
     win.webContents.send('menu', 'find-open');
     await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find opens with its field focused');
-    await win.webContents.insertText('legacy');
+    await win.webContents.insertText('orin.json');
     await until(win, `document.querySelector('.find-count')?.textContent === '1/2' && CSS.highlights.get('orin-find')?.size === 2`, 'Find counts and highlights the matches');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
     await until(win, `document.querySelector('.find-count')?.textContent === '2/2'`, 'Enter goes to the next match');
     await shot(win, '1b-find');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
     await until(win, `!document.querySelector('.find-bar') && !CSS.highlights.has('orin-find')`, 'Esc closes Find and clears the highlights');
+    // A match inside closed tool output or thinking opens only its block and becomes a visible Find result.
+    await until(win, `!document.querySelector('.tool-body') && !document.querySelector('.thinking-body')`, 'background blocks start closed');
+    win.webContents.send('menu', 'find-open');
+    await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find reopens for tool output');
+    await win.webContents.insertText('fatal: not a git repository');
+    await until(win, `document.querySelector('.tool-body')?.textContent.includes('fatal: not a git repository') && document.querySelector('.find-count')?.textContent === '1/1' && CSS.highlights.get('orin-find-current')?.size === 1`, 'Find opens closed tool output');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until(win, `!document.querySelector('.find-bar')`, 'Find closes after tool result');
+    win.webContents.send('menu', 'find-open');
+    await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find reopens for thinking');
+    await win.webContents.insertText('group the entries by version');
+    await until(win, `document.querySelector('.thinking-body')?.textContent.includes('group the entries by version') && document.querySelector('.find-count')?.textContent === '1/1'`, 'Find opens closed thinking');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until(win, `!document.querySelector('.find-bar')`, 'Find closes after thinking result');
     // Find searches the whole window, including words being typed in the message box.
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'Check the legacy notes'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     win.webContents.send('menu', 'find-open');

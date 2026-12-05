@@ -6,7 +6,7 @@ const BLOCK = 'p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, div, butt
 
 // Every case-insensitive match of the query in the visible text of the window, as Ranges. A match can cross element
 // boundaries (for example **bold** text inside a sentence). Typed text is found through the composer's mirror,
-// which repeats the text of the message box behind it. Collapsed thinking and tool output are not in the page.
+// which repeats the text of the message box behind it. Matching closed thinking and tool blocks open before scanning.
 function find(root, query) {
   if (!root || !query) return [];
   const nodes = [], starts = [], seen = new Map();
@@ -64,6 +64,7 @@ export function FindBar({ onClose }) {
   // Search again when the query changes and when the window changes (new output, typing, another conversation).
   useEffect(() => {
     const root = document.querySelector('.app');
+    window.dispatchEvent(new CustomEvent('orin-find-query', { detail: query.trim() }));
     const run = () => { const found = find(root, query.trim()); setMatches(found); setIndex(i => (found.length ? Math.min(i, found.length - 1) : 0)); };
     jump.current = true;
     setIndex(0);

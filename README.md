@@ -52,6 +52,7 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
 - Focus mode (`⇧⌘F`): one conversation edge to edge in full screen, in a terminal layout: monospace text, prompt and reply both left to right. `Esc` leaves focus mode and keeps full screen.
 - Usage ring next to the model. For Claude Code, Codex, and Copilot it shows your plan's usage: the ring fills with the current session window (5 hours for Claude and Codex, the month for Copilot). Hover over it to see every window (session, week, monthly requests), how much is left, when each one resets, and the context size of the last reply. At 80% of any window the ring turns amber, a short "Week: 14% left" note shows next to it, and a message warns you once; at 95% it turns red. These numbers come from free sources: Claude Code's sign-in, Codex's session logs, and `gh`. For API and local models the ring shows how full the context was after the last reply.
 - Message actions on hover: Copy, Edit, Rewind, and Branch. Edit replaces the message and the replies after it.
+- Window Find (⌘F) searches messages and opens a closed thinking or tool block when its text matches.
 - Multiple windows and keyboard shortcuts (`⌘N`, `⌘D`, `⇧⌘F`, `⌘,`, `⌘\`).
 
 ## Install

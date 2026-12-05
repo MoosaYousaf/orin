@@ -57,6 +57,7 @@ const Prose = memo(function Prose({ text, artifacts = false }) {
 
 function Thinking({ text, live }) {
   const [open, setOpen] = useState(false);
+  useExpandOnFind(text, setOpen);
   return (
     <div className={`thinking ${open ? 'open' : ''}`}>
       <button className="disclosure" onClick={() => setOpen(!open)}><ChevronRight size={13} />{live ? 'Thinking…' : 'Thought process'}</button>
@@ -66,12 +67,23 @@ function Thinking({ text, live }) {
 }
 
 const show = value => (typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+function useExpandOnFind(text, setOpen) {
+  useEffect(() => {
+    const on = event => {
+      const query = String(event.detail || '').toLowerCase();
+      if (query && String(text || '').toLowerCase().includes(query)) setOpen(true);
+    };
+    window.addEventListener('orin-find-query', on);
+    return () => window.removeEventListener('orin-find-query', on);
+  }, [text, setOpen]);
+}
 const statusIcon = { running: null, pending: <Clock size={13} />, done: <Check size={13} />, error: <CircleAlert size={13} />, denied: <Ban size={13} /> };
 const statusLabel = { running: 'Running', pending: 'Waiting for approval', done: 'Done', error: 'Failed', denied: 'Declined' };
 
 function ToolCall({ part, live }) {
   const [open, setOpen] = useState(false);
   const input = part.input && Object.keys(part.input).length !== 0 ? show(part.input) : '';
+  useExpandOnFind(`${input} ${part.output === undefined ? '' : show(part.output)}`, setOpen);
   const preview = typeof part.input === 'string' ? part.input : part.input?.command || part.input?.query || part.input?.path || part.input?.file_path || '';
   return <>
     <div className={`tool tool-${part.status}`}>
