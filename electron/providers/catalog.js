@@ -7,8 +7,12 @@ const presets = {
     models: [{ id: '', label: 'CLI default' }, { id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }, { id: 'claude-haiku-5-5', label: 'Haiku 5.5' }, { id: 'claude-fable-5-1', label: 'Fable 5.1' }] },
   codex: { kind: 'cli', cli: 'codex', name: 'Codex', route: 'subscription', efforts: EFFORTS, asks: true,
     models: [{ id: '', label: 'CLI default' }, { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }, { id: 'gpt-6-astra', label: 'GPT-6 Astra' }, { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }, { id: 'gpt-6-luna', label: 'GPT-6 Luna' }] },
-  gemini: { kind: 'cli', cli: 'gemini', name: 'Gemini CLI', route: 'subscription', efforts: [''], note: 'Works with a Gemini API key or a Workspace account. Personal Google AI plans moved to Antigravity; use the Google Gemini API connection instead.',
+  gemini: { kind: 'cli', cli: 'gemini', name: 'Gemini CLI', route: 'subscription', efforts: [''], note: 'Works with a Gemini API key or a Workspace account. Personal Google AI plans moved to Antigravity; use the Antigravity connection instead.',
     models: [{ id: '', label: 'CLI default' }, { id: 'auto', label: 'Auto' }, { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro' }, { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash' }] },
+  // Antigravity always runs through `agy acp` (agy-acp.js). Its menu lists the base model; the thinking level is the effort.
+  antigravity: { kind: 'cli', cli: 'agy', name: 'Antigravity', route: 'subscription', efforts: ['', 'low', 'medium', 'high', 'xhigh'], customModels: true, asks: true,
+    note: 'Uses your Google sign-in in the Antigravity CLI, including personal Google AI plans.',
+    models: [{ id: '', label: 'CLI default' }, { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }] },
   copilot: { kind: 'cli', cli: 'copilot', name: 'GitHub Copilot', route: 'subscription', efforts: EFFORTS, customModels: true, asks: true,
     note: 'Uses your GitHub sign-in and Copilot plan. Models depend on the plan; type any model id your plan offers.',
     models: [{ id: '', label: 'CLI default' }, { id: 'auto', label: 'Auto' }] },

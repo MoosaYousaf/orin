@@ -6,6 +6,7 @@ const os = require('node:os');
 const { replayPrompt, catchUpPrompt } = require('./transcript');
 const codexServer = require('./codex-server');
 const copilotAcp = require('./copilot-acp');
+const agyAcp = require('./agy-acp');
 const usage = require('./usage');
 const { Draft } = require('../draft');
 const { ClaudeSession } = require('./claude-session');
@@ -133,7 +134,9 @@ const SIGNED_OUT = {
   claude: /OAuth session expired|Not logged in|Please run \/login|Login expired|Failed to authenticate|Invalid API key · Please run/i,
   codex: /Not logged in|codex login|401 Unauthorized|refresh token .*(expired|already been used|revoked)|token_expired|re-?authenticate/i,
   gemini: /Not logged in|Please run (the )?Gemini CLI in an interactive terminal|Authentication consent could not be obtained|No valid credentials|credentials.*expired/i,
-  copilot: /Not authenticated|Not logged in|please (run|use) \/login|authentication required|401 Unauthorized|Sign in to GitHub/i
+  copilot: /Not authenticated|Not logged in|please (run|use) \/login|authentication required|401 Unauthorized|Sign in to GitHub/i,
+  // A guess from the agy ACP auth methods; a signed-out agy was not seen yet.
+  agy: /not authenticated|authentication required|auth(entication)? (is )?required|Log in with Google|not logged in|please (log|sign) in/i
 };
 const PRESET_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 const signedOut = (cli, text) => !!SIGNED_OUT[cli]?.test(String(text || ''));
@@ -145,7 +148,7 @@ const LOGIN = { claude: ['auth', 'login', '--claudeai'], codex: ['login'], copil
 function signInHint(name, error, connectionId) {
   if (!error?.signIn && !signedOut(name, error?.message)) return {};
   if (LOGIN[name]) return { signIn: connectionId };
-  return name === 'gemini' ? { signInCommand: 'gemini' } : {};
+  return name === 'gemini' || name === 'agy' ? { signInCommand: name } : {};
 }
 function login(cli, { signal } = {}) {
   const executable = cliPath(cli);
@@ -229,6 +232,7 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
     : thread.catchUp != null && thread.catchUp < history.length ? catchUpPrompt(history.slice(thread.catchUp), prompt, replayLimit) : prompt;
   const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
   if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background: hooks });
+  if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve });
   if (preset.cli === 'codex' && thread.mode === 'ask') return codexServer.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve, question });
   if (preset.cli === 'copilot' && thread.mode === 'ask') return copilotAcp.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve });
   if (preset.cli === 'copilot' && !resume) { resume = crypto.randomUUID(); onSession(resume); }

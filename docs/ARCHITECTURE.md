@@ -18,6 +18,7 @@ electron/main.js
   │       ├─ claude-session.js  one Claude Code process per conversation: control requests, background tasks, wake-up turns
   │       ├─ codex-server.js  Codex Ask first through `codex app-server` JSON-RPC
   │       ├─ copilot-acp.js   Copilot Ask first through `copilot --acp` (Agent Client Protocol)
+  │       ├─ agy-acp.js       Antigravity in every mode through `agy acp`; modes map to agy modes
   │       ├─ usage.js         Context usage: Codex and Copilot session files, Claude context sizes
   │       ├─ anthropic.js   Messages API through @anthropic-ai/sdk, manual streaming tool loop
   │       ├─ openai.js      every OpenAI-compatible server through the openai SDK

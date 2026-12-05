@@ -2,7 +2,8 @@ const { spawn } = require('node:child_process');
 
 // Copilot "Ask first" runs `copilot --acp`: Agent Client Protocol, JSON-RPC lines on stdio. With allow_all off,
 // Copilot asks before tools, paths, and URLs with session/request_permission. Session ids are the same as `--session-id`.
-// Orin declares no fs or terminal capability, so Copilot uses its own tools and asks for permission.
+// Orin declares no fs or terminal capability, so the agent uses its own tools and asks for permission.
+// Antigravity (agy-acp.js) uses the same runner with its own arguments, session setup, and permission answers.
 const KINDS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Command', fetch: 'Fetch', think: 'Think' };
 
 const toolName = call => KINDS[call.kind] || call.title || 'Tool';
@@ -20,6 +21,7 @@ function apply(update, draft, state = {}) {
     state.notice = notice;
   }
   else if (kind === 'agent_thought_chunk' && update.content?.type === 'text') draft.write('thinking', update.content.text);
+  else if (kind === 'usage_update' && update.used > 0) draft.usage = { used: update.used, window: update.size || null };
   else if (kind === 'tool_call' || kind === 'tool_call_update') {
     const id = update.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === id);
@@ -42,8 +44,10 @@ function choose(options, answer) {
 // The CLI default model is "auto", and auto rejects --reasoning-effort. Effort applies only to a named model.
 const effortArgs = (model, effort) => effort && model && model !== 'auto' ? ['--reasoning-effort', effort] : [];
 
-function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve }) {
-  const args = ['--acp', '--disable-client-telemetry', ...(model ? ['--model', model] : []), ...effortArgs(model, effort)];
+// args, name, setup(request, session, sessionId), and answer are for other ACP agents; the defaults are Copilot's.
+// answer: 'allow' or 'deny' for every permission request when there is no approve (a mode without "Ask first").
+function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup }) {
+  args ||= ['--acp', '--disable-client-telemetry', ...(model ? ['--model', model] : []), ...effortArgs(model, effort)];
   const child = spawn(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
   const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); };
@@ -55,15 +59,15 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
 
   // A permission request waits for the user; anything else gets an error so the turn does not hang.
   const serve = message => {
-    if (message.method !== 'session/request_permission' || !approve) { write({ id: message.id, error: { code: -32601, message: `Orin does not handle ${message.method}.` } }); return; }
+    if (message.method !== 'session/request_permission' || !(approve || answer)) { write({ id: message.id, error: { code: -32601, message: `Orin does not handle ${message.method}.` } }); return; }
     const { toolCall = {}, options = [] } = message.params || {};
     const callId = toolCall.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
-    const name = shown?.name || toolName(toolCall);
+    const tool = shown?.name || toolName(toolCall);
     const input = toolCall.rawInput ?? shown?.input ?? toolCall.title;
-    draft.tool({ id: callId, name, input });
+    draft.tool({ id: callId, name: tool, input });
     draft.setStatus(callId, 'pending');
-    const { decision, cancel } = approve({ callId, name, tool: name, input, description: toolCall.title });
+    const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title }) : { decision: Promise.resolve(answer), cancel() {} };
     asking.set(message.id, cancel);
     decision.then(answer => {
       asking.delete(message.id);
@@ -81,7 +85,7 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
     else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
-      if (message.error) call.reject(new Error(message.error.message || 'GitHub Copilot ACP error.'));
+      if (message.error) call.reject(new Error(message.error.message || `${name} ACP error.`));
       else call.resolve(message.result);
     }
   };
@@ -97,7 +101,7 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
   const exited = new Promise(resolve => {
     child.on('error', error => { failure ||= error; resolve(); });
     child.on('close', code => {
-      for (const call of calls.values()) call.reject(new Error(stderr.trim() || `GitHub Copilot exited with code ${code}.`));
+      for (const call of calls.values()) call.reject(new Error(stderr.trim() || `${name} exited with code ${code}.`));
       calls.clear();
       resolve();
     });
@@ -123,8 +127,7 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
       sessionId = session.sessionId;
     }
     onSession(sessionId);
-    // A saved Copilot setting can turn allow_all on; Ask first needs it off.
-    if (session?.configOptions?.some(o => o.id === 'allow_all' && o.currentValue === 'on')) await request('session/set_config_option', { sessionId, configId: 'allow_all', value: 'off' });
+    await setup(request, session, sessionId);
     return request('session/prompt', { sessionId, prompt: [{ type: 'text', text: input }] });
   })();
 
@@ -136,6 +139,11 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
     if (error || failure) throw error || failure;
     return {};
   });
+}
+
+// A saved Copilot setting can turn allow_all on; Ask first needs it off.
+async function copilotSetup(request, session, sessionId) {
+  if (session?.configOptions?.some(o => o.id === 'allow_all' && o.currentValue === 'on')) await request('session/set_config_option', { sessionId, configId: 'allow_all', value: 'off' });
 }
 
 module.exports = { effortArgs, apply, choose, run };

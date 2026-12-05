@@ -192,6 +192,44 @@ test('Copilot ask mode: ACP permission requests become approvals; a load does no
   } finally { delete process.env.FAKE_ALLOW_ALL; process.env.HOME = savedHome; cli.cliPath('copilot', true); }
 });
 
+test('Antigravity: agy acp in every mode; modes set agy options and answer permission requests', async () => {
+  assert.doesNotThrow(() => validateSettings({ preset: 'antigravity' }, { model: 'gemini-4-hydrogen', effort: 'xhigh', mode: 'ask' }));
+  assert.throws(() => validateSettings({ preset: 'antigravity' }, { model: '', effort: 'max', mode: 'ask' }), /effort/);
+  const home = tmp('orin-home-'), bin = path.join(home, '.local/bin'), log = path.join(home, 'agy.log'), savedHome = process.env.HOME;
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fixtures/fake-agy.cjs'), path.join(bin, 'agy'));
+  fs.chmodSync(path.join(bin, 'agy'), 0o755);
+  process.env.HOME = home; process.env.FAKE_AGY_LOG = log;
+  const turn = async (thread, answer) => {
+    fs.writeFileSync(log, '');
+    const draft = new Draft(), asked = [], sessions = [];
+    await cli.run({ preset: presets.antigravity, thread: { model: '', effort: '', ...thread }, history: [], prompt: 'write', cwd: home, mcpServers: [], draft,
+      signal: new AbortController().signal, onSession: id => sessions.push(id),
+      approve: request => { asked.push(request); return { decision: Promise.resolve(answer), cancel() {} }; } });
+    return { draft, asked, sessions, options: fs.readFileSync(log, 'utf8').trim().split('\n') };
+  };
+  try {
+    assert.equal(cli.cliPath('agy', true), path.join(bin, 'agy'));
+    let r = await turn({ mode: 'ask', model: 'gemini-4-hydrogen', effort: 'low' }, 'allow');
+    assert.deepEqual(r.sessions, ['g-new']);
+    assert.deepEqual(r.options, ['model=gemini-4-hydrogen', 'thought_level=low', 'mode=default']);
+    assert.deepEqual(r.asked.map(a => [a.callId, a.name]), [['t1', 'Edit']]);
+    assert.equal(r.draft.parts.at(-1).text, 'g-new:yes');
+    assert.deepEqual(r.draft.usage, { used: 1200, window: 1048576 });
+    r = await turn({ mode: 'read', sessionId: 'g-old' });
+    assert.deepEqual(r.options, ['mode=plan']);
+    assert.equal(r.asked.length, 0);
+    assert.equal(r.draft.parts.find(p => p.type === 'tool').status, 'denied');
+    assert.equal(r.draft.parts.at(-1).text, 'g-old:no');
+    assert.ok(!r.draft.parts.some(p => p.text === 'OLD'));
+    r = await turn({ mode: 'auto' });
+    assert.deepEqual([r.options, r.asked.length, r.draft.parts.at(-1).text], [['mode=accept-edits'], 0, 'g-new:no']);
+    r = await turn({ mode: 'full' });
+    assert.deepEqual([r.options, r.asked.length, r.draft.parts.at(-1).text], [['mode=auto'], 0, 'g-new:yes']);
+    assert.deepEqual(cli.signInHint('agy', new Error('Authentication required'), 'antigravity'), { signInCommand: 'agy' });
+  } finally { delete process.env.FAKE_AGY_LOG; process.env.HOME = savedHome; cli.cliPath('agy', true); }
+});
+
 test('Codex ask mode: app-server approval requests become approvals, and a decline stays declined', async () => {
   assert.doesNotThrow(() => validateSettings({ preset: 'codex' }, { model: '', mode: 'ask' }));
   const home = tmp('orin-home-'), bin = path.join(home, '.local/bin'), savedHome = process.env.HOME;

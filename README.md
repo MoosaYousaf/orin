@@ -6,7 +6,7 @@ Orin is a lightweight desktop harness for the language models you use. One windo
 
 | Route | How it connects | Examples |
 | --- | --- | --- |
-| Subscription | Runs the official CLI with your existing sign-in. Orin never reads CLI tokens. | Claude Code (Claude Pro/Max), Codex (ChatGPT), GitHub Copilot, Gemini CLI |
+| Subscription | Runs the official CLI with your existing sign-in. Orin never reads CLI tokens. | Claude Code (Claude Pro/Max), Codex (ChatGPT), GitHub Copilot, Antigravity (Google AI plans), Gemini CLI |
 | API key | Calls the provider API. Keys are encrypted with the macOS Keychain. | Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, Groq, xAI Grok, GitHub Models, any OpenAI-compatible URL |
 | Local | Calls a model server on this Mac. No key, no network. | Ollama, LM Studio |
 
@@ -82,7 +82,7 @@ GitHub Copilot needs its CLI: run `npm install -g @github/copilot`. Sign in with
 
 Microsoft Copilot (the consumer app) has no API for other apps, so Orin cannot connect to it. Microsoft 365 Copilot has a preview Chat API, but only for work accounts with a Microsoft 365 Copilot license.
 
-Gemini CLI does not serve personal Google AI plans now. Those accounts moved to Antigravity. To use Gemini with a personal account, add a **Google Gemini API** key. For a supported Workspace account, run `gemini` in Terminal to complete its interactive sign-in; a signed-out reply shows a copyable command.
+Gemini CLI does not serve personal Google AI plans now. Those accounts moved to Antigravity. To use a personal Google AI plan, install the Antigravity CLI (`agy`) and sign in once in Terminal; Orin then lists **Antigravity** as a subscription. Orin runs the unmodified `agy acp` server, which Google's Antigravity terms allow. To use Gemini without a plan, add a **Google Gemini API** key. For a supported Workspace account, run `gemini` in Terminal to complete its interactive sign-in; a signed-out reply shows a copyable command.
 
 ## Access modes
 

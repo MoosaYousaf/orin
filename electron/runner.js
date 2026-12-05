@@ -299,7 +299,7 @@ class Runner {
   // Optional short helper requests provide up to three suggestions.
   // Suggestions from a local model would load it again and take minutes on a small Mac, so they are skipped.
   afterReply(threadId, connection, preset, saved) {
-    if (saved && !saved.stopped && !saved.error && connection.id !== LOCAL_ID && preset.cli !== 'copilot' && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
+    if (saved && !saved.stopped && !saved.error && connection.id !== LOCAL_ID && !['copilot', 'agy'].includes(preset.cli) && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
   }
 
   // Claude Code keeps its process while background tasks run (claude-session.js). The renderer shows the tasks,
