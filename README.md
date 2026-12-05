@@ -78,11 +78,11 @@ Then open **Settings → Models**:
 - **API keys:** click **Add a provider**, choose a provider, and paste a key.
 - **Local:** start Ollama or LM Studio, then add it. Orin lists the downloaded models.
 
-GitHub Copilot needs its CLI: run `npm install -g @github/copilot`. It uses your GitHub sign-in (`gh auth login`). Each turn uses premium requests from your Copilot plan. Copilot loads its own MCP servers from `~/.copilot/mcp-config.json`.
+GitHub Copilot needs its CLI: run `npm install -g @github/copilot`. Sign in with `copilot login --web-flow`, or use **Sign in** on a signed-out reply. `gh auth login` enables Orin's plan reading. Each turn uses premium requests from your Copilot plan. Copilot loads its own MCP servers from `~/.copilot/mcp-config.json`.
 
 Microsoft Copilot (the consumer app) has no API for other apps, so Orin cannot connect to it. Microsoft 365 Copilot has a preview Chat API, but only for work accounts with a Microsoft 365 Copilot license.
 
-Gemini CLI does not serve personal Google AI plans now. Those accounts moved to Antigravity. To use Gemini with a personal account, add a **Google Gemini API** key.
+Gemini CLI does not serve personal Google AI plans now. Those accounts moved to Antigravity. To use Gemini with a personal account, add a **Google Gemini API** key. For a supported Workspace account, run `gemini` in Terminal to complete its interactive sign-in; a signed-out reply shows a copyable command.
 
 ## Access modes
 

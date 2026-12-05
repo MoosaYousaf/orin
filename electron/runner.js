@@ -277,7 +277,7 @@ class Runner {
       // A user stop is not a failure: keep whatever arrived and mark it stopped.
       if (controller.signal.aborted) finish(draft.parts.length ? { parts: draft.final(), stopped: true } : null);
       // A signed-out CLI gets a Sign in button on the error; after the sign-in the renderer sends the message again.
-      else finish({ parts: draft.final(), error: error.message || String(error), ...(preset.kind === 'cli' && cli.LOGIN[preset.cli] && (error.signIn || cli.signedOut(preset.cli, error.message)) ? { signIn: connection.id } : {}) });
+      else finish({ parts: draft.final(), error: error.message || String(error), ...(preset.kind === 'cli' ? cli.signInHint(preset.cli, error, connection.id) : {}) });
     }
   }
   // Sends the live parts to the renderer at most every UPDATE_MS.

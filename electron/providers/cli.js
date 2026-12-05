@@ -131,7 +131,9 @@ function apply(cli, event, draft) {
 // A signed-out CLI fails its turn with one of these messages. Codex patterns are guesses from its error texts.
 const SIGNED_OUT = {
   claude: /OAuth session expired|Not logged in|Please run \/login|Login expired|Failed to authenticate|Invalid API key · Please run/i,
-  codex: /Not logged in|codex login|401 Unauthorized|refresh token .*(expired|already been used|revoked)|token_expired|re-?authenticate/i
+  codex: /Not logged in|codex login|401 Unauthorized|refresh token .*(expired|already been used|revoked)|token_expired|re-?authenticate/i,
+  gemini: /Not logged in|Please run (the )?Gemini CLI in an interactive terminal|Authentication consent could not be obtained|No valid credentials|credentials.*expired/i,
+  copilot: /Not authenticated|Not logged in|please (run|use) \/login|authentication required|401 Unauthorized|Sign in to GitHub/i
 };
 const PRESET_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 const signedOut = (cli, text) => !!SIGNED_OUT[cli]?.test(String(text || ''));
@@ -139,7 +141,12 @@ function signInError(name) {
   return Object.assign(new Error(`${name} is signed out or its sign-in expired. Select Sign in and finish the page in your browser. Orin then sends your message again.`), { signIn: true });
 }
 // The CLI's own browser sign-in. Only CLIs with a non-interactive login command are listed.
-const LOGIN = { claude: ['auth', 'login', '--claudeai'], codex: ['login'] };
+const LOGIN = { claude: ['auth', 'login', '--claudeai'], codex: ['login'], copilot: ['login', '--web-flow'] };
+function signInHint(name, error, connectionId) {
+  if (!error?.signIn && !signedOut(name, error?.message)) return {};
+  if (LOGIN[name]) return { signIn: connectionId };
+  return name === 'gemini' ? { signInCommand: 'gemini' } : {};
+}
 function login(cli, { signal } = {}) {
   const executable = cliPath(cli);
   if (!executable || !LOGIN[cli]) return Promise.reject(new Error('This CLI has no sign-in command Orin can run. Sign in from Terminal.'));
@@ -313,4 +320,4 @@ const children = new Set();
 function track(child) { children.add(child); child.once('exit', () => children.delete(child)); child.once('error', () => children.delete(child)); return child; }
 function closeAll() { for (const child of children) child.kill('SIGKILL'); children.clear(); sessions.clear(); }
 
-module.exports = { closeAll, background, claudeMcpConfig, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, LOGIN };
+module.exports = { closeAll, background, claudeMcpConfig, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };

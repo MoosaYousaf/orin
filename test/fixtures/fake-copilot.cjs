@@ -2,6 +2,7 @@
 // Acts as `copilot --acp`: one edit that needs permission, then a reply that names the chosen option.
 const readline = require('node:readline');
 const out = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+if (process.argv.slice(2).join(' ') === 'login --web-flow') { if (process.env.FAKE_COPILOT_LOGIN) require('node:fs').writeFileSync(process.env.FAKE_COPILOT_LOGIN, 'signed in'); process.exit(0); }
 if (process.argv[2] !== '--acp') { console.error('expected --acp'); process.exit(2); }
 const update = (sessionId, u) => out({ method: 'session/update', params: { sessionId, update: u } });
 const options = [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'all', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }];

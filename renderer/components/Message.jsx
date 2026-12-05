@@ -271,7 +271,8 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
         {message.route ? <span className="msg-route" title={ROUTE_BY[message.route.by]}> · Overseer: {message.route.reason}</span> : null}</div>
       <Parts parts={message.parts} artifacts={!message.stopped && !message.error} />
       {message.error ? <div className="msg-error"><CircleAlert size={14} /><span>{message.error}</span>
-        {message.signIn && onSignIn && !busy ? <SignInButton onSignIn={() => onSignIn(message)} /> : null}</div> : null}
+        {message.signIn && onSignIn && !busy ? <SignInButton onSignIn={() => onSignIn(message)} /> : null}
+        {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}
       {!message.parts.length && !message.error ? <div className="muted">No response.</div> : null}
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}
       {textOf(message) ? <div className="msg-actions start"><CopyAction message={message} /><DownloadAction message={message} /></div> : null}

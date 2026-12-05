@@ -191,6 +191,8 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .msg-error > span { flex: 1; min-width: 0; }
 .msg-error-action { margin-left: auto; }
 .msg-error { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); border-radius: 8px; padding: 9px 12px; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-error .sign-in-command { flex-basis: 100%; color: var(--text-2); }
+.sign-in-command code { user-select: all; }
 .msg-image { max-width: 260px; max-height: 220px; border-radius: 8px; display: block; margin: 4px 0 6px auto; }
 
 .prose { font-size: 14.5px; line-height: 1.65; overflow-wrap: anywhere; }
