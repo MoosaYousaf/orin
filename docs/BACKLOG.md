@@ -33,7 +33,7 @@ Status values: `ready`, `in progress`, `done (<commit>)`, `blocked: <reason>`, `
 | B2 | Smoke flakes: the Terminal (tmux) step and the "narrow panes hide overflowing suggestion chips" step each fail about 1 run in 3. Find the root cause (timing) and fix it. | 5 smoke runs in a row pass. | S | done (1145007) |
 | B3 | Find: search collapsed thinking and tool output. When a match is in a closed block, open the block and show the match. | ⌘F finds text in a closed tool output and opens it. Smoke step. | M | done (bbb83ff) |
 | B4 | Sidebar search: in a result, show a short snippet of the matched message text, and open the conversation scrolled to that message. | Clicking a text result opens the thread at the message, with the words highlighted. | M | done (3631203) |
-| B5 | Keyboard shortcut to focus the sidebar search (⌘K). Esc returns focus to the composer. | ⌘K focuses the field. Menu entry in View. | S | ready |
+| B5 | Keyboard shortcut to focus the sidebar search (⌘K). Esc returns focus to the composer. | ⌘K focuses the field. Menu entry in View. | S | done (b6f779b) |
 | B6 | Settings → Models: a list of removed models for each connection, with Restore for each one. | Restore brings one model back. | S | ready |
 | B7 | Sign in button for Gemini CLI and GitHub Copilot, like Claude Code and Codex, if each CLI has a non-interactive login command. If one has none, show the Terminal command to copy. | Signed-out Gemini or Copilot replies show Sign in or the command. | S | ready |
 | B8 | Orin connectors for Codex and Gemini CLI runs. Today only Claude Code and API models get the user's connectors. Use each CLI's MCP config option. | A Codex run can call an enabled Orin connector. Fake CLI test. | M | ready |
