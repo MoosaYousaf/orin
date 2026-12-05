@@ -25,6 +25,7 @@ const { Limits } = require('./limits');
 const { migrateFromHanobi } = require('./rename');
 const { ModelCatalog } = require('./models-catalog');
 const { Market } = require('./market');
+const { searchThreads } = require('./search');
 const hf = require('./hf');
 const { Engine, toolPath } = require('./llama');
 const { Terminal } = require('./terminal');
@@ -316,11 +317,9 @@ const handlers = {
   'models:list': id => runner.models(id),
   'market:list': force => market.list(!!force),
   'models:hide-family': (id, hidden) => { const list = runner.hideFamily(id, hidden); changed(); return list; },
-  // Conversations whose title or message text contains the words, for the sidebar search.
+  // Message text hits, with their first matching message and excerpt. The renderer also matches titles locally.
   'threads:search': query => {
-    const q = String(query || '').trim().toLowerCase().slice(0, 200);
-    if (!q) return [];
-    return store.data.threads.filter(t => t.title.toLowerCase().includes(q) || t.messages.some(m => m.parts.some(p => (p.type === 'text' || p.type === 'thinking') && p.text.toLowerCase().includes(q)))).map(t => t.id).slice(0, 500);
+    return searchThreads(store.data.threads, query);
   },
   'models:refresh': async id => { const models = await runner.refreshModels(id); changed(); return models; },
   // Local models: search and download from Hugging Face, and the engine that runs them. Main looks the file up again

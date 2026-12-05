@@ -249,9 +249,9 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
     // Attached files and images show as tiles above the bubble. @ mentions are workspace files and stay cards.
     const tiles = message.parts.filter(p => p.type === 'image' || (p.type === 'file' && !p.mention));
     const rest = message.parts.filter(p => !tiles.includes(p) && !(p.type === 'text' && !p.text));
-    if (editing) return <article className="msg user"><EditBox message={message} onCancel={() => setEditing(false)} onSave={(m, text) => { setEditing(false); onEdit(m, text); }} /></article>;
+    if (editing) return <article className="msg user" data-message-id={message.id}><EditBox message={message} onCancel={() => setEditing(false)} onSave={(m, text) => { setEditing(false); onEdit(m, text); }} /></article>;
     return (
-      <article className="msg user">
+      <article className="msg user" data-message-id={message.id}>
         {tiles.length ? <Attachments files={tiles} /> : null}
         {rest.length ? <div className="user-bubble"><Parts parts={rest} /></div> : null}
         <div className="msg-actions">
@@ -265,7 +265,7 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
     );
   }
   return (
-    <article className="msg assistant">
+    <article className="msg assistant" data-message-id={message.id}>
       {message.woke ? <div className="msg-note">{message.woke.notices?.length ? message.woke.notices.join(' · ') : 'A background task ended.'}</div> : null}
       <div className="msg-meta">{modelLabel}{message.route?.effort ? ` · ${message.route.effort}` : ''}{message.duration ? ` · ${elapsed(message.duration)}` : ''}{message.stopped ? ' · stopped' : ''}
         {message.route ? <span className="msg-route" title={ROUTE_BY[message.route.by]}> · Overseer: {message.route.reason}</span> : null}</div>

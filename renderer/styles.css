@@ -777,6 +777,10 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .market-more { margin: 16px 0; }
 @media (max-width: 800px) { .market-row { grid-template-columns: 1fr; gap: 8px; } }
 .thread-note { margin-left: 6px; color: var(--text-3); font-weight: 400; font-size: 11.5px; }
+.thread-row.search-hit { min-height: 46px; height: auto; padding-top: 5px; padding-bottom: 5px; }
+.thread-row.search-hit .thread-title { white-space: normal; }
+.thread-snippet { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-3); font-size: 11.5px; font-weight: 400; }
+::highlight(orin-sidebar-search) { background: var(--accent-soft); color: var(--text); text-decoration: underline; }
 
 /* Model families open and close, and a family can be removed from the menu. */
 .pick-group-toggle { display: inline-flex; align-items: center; gap: 4px; color: inherit; font: inherit; padding: 0; }

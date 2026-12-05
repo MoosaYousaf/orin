@@ -14,7 +14,7 @@ let state = {
   approvals: [], // approval requests and model questions; questions carry `questions`
   // panes: the threads shown side by side; threadId is the active pane. sizes: pane width fractions.
   // terminal: the Terminal page is open. tabs: the page each sidebar tab (chat, code) showed last.
-  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, panes: [], sizes: [], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
+  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, searchTarget: null, panes: [], sizes: [], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
   voice: { state: 'idle' }, // idle | starting | listening | transcribing; threadId, level (0..1)
@@ -82,7 +82,7 @@ function show(id, split = false) {
   const leaving = view !== state.ui.view;
   // A thread of the other tab starts a new layout there; the tab it leaves keeps its page.
   const panes = leaving ? [id] : panesFor(id, split);
-  setUi({ threadId: id, projectId: null, terminal: false, market: false, panes, sizes: panes.length === state.ui.panes.length && !leaving ? state.ui.sizes : equal(panes.length),
+  setUi({ threadId: id, projectId: null, terminal: false, market: false, searchTarget: null, panes, sizes: panes.length === state.ui.panes.length && !leaving ? state.ui.sizes : equal(panes.length),
     workspaceId: workspace?.id ?? state.ui.workspaceId, view, tabs: leaving ? remembered() : state.ui.tabs });
 }
 
@@ -119,6 +119,11 @@ export const openTerminal = () => setUi({ terminal: true, threadId: null, projec
 export const openMarket = () => setUi({ market: true, terminal: false, threadId: null, projectId: null });
 export async function openThread(id) {
   show(id);
+  await loadThread(id);
+}
+export async function openSearchResult(id, messageId, query) {
+  show(id);
+  setUi({ searchTarget: { threadId: id, messageId, query } });
   await loadThread(id);
 }
 export async function openInSplit(id) {

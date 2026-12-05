@@ -35,6 +35,7 @@ electron/main.js
   ├─ llama.js          local engine: builds llama.cpp's llama-server from a pinned release, starts it for one model at a time (OpenAI API on 127.0.0.1)
   ├─ models-catalog.js model catalog from models.dev (release dates, prices), once a day; Claude Code's model menu and model strength
   ├─ market.js         public Market listings from the shared models.dev catalog and OpenRouter's free API (6-hour OpenRouter cache)
+  ├─ search.js         sidebar message-text search with bounded excerpts and message ids
   ├─ terminal.js       the Terminal page: a tmux client (`tmux new-session -A -s orin`) in a node-pty pseudo terminal
   ├─ suggest.js        suggested-replies prompt and parsing
   ├─ commands.js       / commands (custom command files and skills, expanded for non-Claude models), @ file search and mentions

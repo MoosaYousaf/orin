@@ -278,6 +278,9 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === '1 result' && document.querySelector('.ws-list .thread-row .thread-title')?.textContent.startsWith('Parse the release notes')`, 'sidebar search finds a title');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'Config moved'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === '1 result'`, 'sidebar search finds message text');
+    await until(win, `document.querySelector('.ws-list .thread-snippet')?.textContent.includes('Config moved')`, 'sidebar search shows the matching message excerpt');
+    await clickText(win, '.ws-list .thread-row', 'Parse the release notes');
+    await until(win, `CSS.highlights.get('orin-sidebar-search')?.size > 0 && [...CSS.highlights.get('orin-sidebar-search')].some(r => r.startContainer.parentElement.closest('[data-message-id="m2"]'))`, 'sidebar text result opens and highlights the matching message');
     await shot(win, '1e-search');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'zzz-no-such-words'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === 'No results'`, 'sidebar search says when nothing matches');

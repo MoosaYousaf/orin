@@ -7,7 +7,7 @@ const BLOCK = 'p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, div, butt
 // Every case-insensitive match of the query in the visible text of the window, as Ranges. A match can cross element
 // boundaries (for example **bold** text inside a sentence). Typed text is found through the composer's mirror,
 // which repeats the text of the message box behind it. Matching closed thinking and tool blocks open before scanning.
-function find(root, query) {
+export function find(root, query) {
   if (!root || !query) return [];
   const nodes = [], starts = [], seen = new Map();
   const visible = el => {

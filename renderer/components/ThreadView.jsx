@@ -3,6 +3,7 @@ import { PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2,
 import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closePane, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
 import { modelLabel } from '../labels.js';
 import { Message, LiveMessage } from './Message.jsx';
+import { find } from './FindBar.jsx';
 import { ThreadContext } from './Files.jsx';
 import { Composer, setDraft } from './Composer.jsx';
 import { Mark } from './Mark.jsx';
@@ -39,6 +40,7 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   const focus = useStore(s => s.ui.focus);
   const app = useStore(s => s.app);
   const thread = useStore(s => s.threads[threadId]);
+  const searchTarget = useStore(s => s.ui.searchTarget);
   const running = useStore(s => !!s.live[threadId]);
   const [count, setCount] = useState(PAGE);
   const scroller = useRef(null);
@@ -46,6 +48,23 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   const view = useRef(null);
   const pinned = useRef(true);
   useEffect(() => { if (!thread) loadThread(threadId); }, [threadId, thread]);
+  // A sidebar text result may be older than the visible message page. Render it, open matching disclosures,
+  // scroll to it, and paint its matching words without changing the saved message text.
+  useLayoutEffect(() => {
+    if (!searchTarget || searchTarget.threadId !== threadId || !thread) return;
+    if (count !== Infinity) { setCount(Infinity); return; }
+    window.dispatchEvent(new CustomEvent('orin-find-query', { detail: searchTarget.query }));
+    const frame = requestAnimationFrame(() => {
+      const article = [...(column.current?.querySelectorAll('.msg') || [])].find(el => el.dataset.messageId === searchTarget.messageId);
+      if (!article) return;
+      pinned.current = false;
+      const ranges = find(article, searchTarget.query);
+      (ranges[0]?.startContainer.parentElement || article).scrollIntoView({ block: 'center' });
+      if (window.CSS?.highlights) CSS.highlights.set('orin-sidebar-search', new Highlight(...ranges));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [searchTarget, thread, count, threadId]);
+  useEffect(() => () => CSS.highlights?.delete('orin-sidebar-search'), [threadId]);
   // Follow new output only while the user is at the bottom.
   useLayoutEffect(() => { const el = scroller.current; if (el && pinned.current) el.scrollTop = el.scrollHeight; });
   // ⌘F (Edit menu) searches the window; earlier messages are shown, so find sees the whole conversation.

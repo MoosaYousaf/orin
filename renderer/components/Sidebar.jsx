@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, ChartNoAxesCombined } from 'lucide-react';
-import { useStore, setUi, openThread, openInSplit, newThread, deleteThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket } from '../store.js';
+import { useStore, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket } from '../store.js';
 
 const LIMIT = 8;
 const ago = at => {
@@ -50,15 +50,15 @@ const reorder = guard((ids, id, target) => {
 });
 let dragging = null; // { id, ids } of the row being dragged; a drop works only inside the same list
 
-const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, ids, noDrag, note }) {
+const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, ids, noDrag, note, hit, query }) {
   const [anchor, setAnchor] = useState(null);
   const more = useRef(null);
   const [drop, setDrop] = useState(null); // 'before' | 'after'
-  const open = guard(() => openThread(thread.id));
+  const open = guard(() => hit ? openSearchResult(thread.id, hit.messageId, query) : openThread(thread.id));
   const index = ids ? ids.indexOf(thread.id) : -1;
   const sameList = () => !!ids && dragging && dragging.id !== thread.id && dragging.ids === ids;
   return (
-    <div className={`thread-row ${active ? 'active' : ''} ${anchor ? 'menu-open' : ''} ${drop ? `drop-${drop}` : ''}`} role="button" tabIndex={0} title={thread.title}
+    <div className={`thread-row ${active ? 'active' : ''} ${anchor ? 'menu-open' : ''} ${drop ? `drop-${drop}` : ''} ${hit ? 'search-hit' : ''}`} role="button" tabIndex={0} title={thread.title}
       aria-keyshortcuts={noDrag ? undefined : 'Alt+ArrowUp Alt+ArrowDown'} draggable={!noDrag}
       onDragStart={e => { dragging = { id: thread.id, ids }; e.dataTransfer.effectAllowed = 'move'; e.currentTarget.classList.add('dragging'); }}
       onDragEnd={e => { dragging = null; e.currentTarget.classList.remove('dragging'); }}
@@ -70,7 +70,7 @@ const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, id
         if (!noDrag && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorder(ids, thread.id, index + (e.key === 'ArrowUp' ? -1 : 1)); }
       }}>
       {thread.pinned ? <Pin size={11} className="thread-pin" /> : null}
-      <span className="thread-title">{thread.title}{note ? <span className="thread-note">{note}</span> : null}</span>
+      <span className="thread-title">{thread.title}{note ? <span className="thread-note">{note}</span> : null}{hit?.snippet ? <span className="thread-snippet">{hit.snippet}</span> : null}</span>
       {running ? <span className="dot-live" aria-label="Running" /> : waiting ? <span className="dot-wait" title="Waiting for background work" aria-label="Waiting for background work" /> : <span className="thread-time">{ago(thread.updatedAt)}</span>}
       <button ref={more} className="thread-more" aria-label={`Options for ${thread.title}`} onClick={e => {
         e.stopPropagation();
@@ -135,17 +135,18 @@ function SearchResults({ query, threads, workspaces }) {
   const tasks = useStore(s => s.tasks);
   useEffect(() => {
     let live = true;
-    const timer = setTimeout(() => call('threads:search', query).then(ids => { if (live) setInText(ids); }, () => {}), 200);
+    setInText([]);
+    const timer = setTimeout(() => call('threads:search', query).then(hits => { if (live) setInText(hits); }, () => {}), 200);
     return () => { live = false; clearTimeout(timer); };
   }, [query]);
   const q = query.trim().toLowerCase();
-  const found = new Set(inText);
+  const found = new Map(inText.map(hit => [hit.id, hit]));
   const results = threads.filter(t => t.title.toLowerCase().includes(q) || found.has(t.id));
   const where = t => workspaces.find(w => w.id === t.workspaceId)?.name || '';
   return (
     <section className="ws">
       <div className="ws-head"><span className="ws-name">{results.length ? `${results.length} ${results.length === 1 ? 'result' : 'results'}` : 'No results'}</span></div>
-      {results.map(t => <ThreadRow key={t.id} thread={t} noDrag note={where(t)} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
+      {results.map(t => <ThreadRow key={t.id} thread={t} noDrag note={where(t)} hit={found.get(t.id)} query={query} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
     </section>
   );
 }
