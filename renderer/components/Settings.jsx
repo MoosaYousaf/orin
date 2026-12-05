@@ -55,16 +55,27 @@ function ConnectionForm({ initial, onDone }) {
 
 function ModelsPane() {
   const connections = useStore(s => s.app.connections);
+  const hiddenFamilies = useStore(s => s.app.preferences?.hiddenFamilies) || [];
   const presets = useStore(s => s.app.presets);
   const [editing, setEditing] = useState(null); // 'new' | connection
   const clis = connections.filter(c => c.kind === 'cli');
   // The built-in "On this Mac" connection has its own section below.
   const apis = connections.filter(c => c.kind !== 'cli' && c.preset !== 'orin-local');
+  const removed = connections.filter(c => hiddenFamilies.includes(c.id));
   return (
     <>
       <h2>Models</h2>
       <p className="lede">Use subscriptions through their official CLIs, add API keys, or point Orin at a local model server.</p>
       <p className="hint">Subscriptions through official CLIs ({clis.filter(c => c.ready).length} of {clis.length} ready) have their own page: <button className="link" onClick={() => setUi({ settings: 'subscriptions' })}>Subscriptions</button>.</p>
+      {removed.length ? <>
+        <h3>Removed from the model menu</h3>
+        <ul className="rows removed-families">
+          {removed.map(c => <li key={c.id} className="row">
+            <div className="row-main"><strong>{c.name}</strong><span>{routeLabel[c.route]}</span></div>
+            <button className="btn" onClick={guard(() => call('models:hide-family', c.id, false))}>Restore</button>
+          </li>)}
+        </ul>
+      </> : null}
       <h3>API keys and local models</h3>
       {editing ? <ConnectionForm initial={editing === 'new' ? null : editing} onDone={() => setEditing(null)} /> : null}
       <ul className="rows">

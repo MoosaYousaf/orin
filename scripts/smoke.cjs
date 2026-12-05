@@ -450,6 +450,16 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.picker-pop .pick-restore')?.textContent === 'Show 1 removed family' && ![...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'a model family is removed from the menu');
     await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-restore').click()`);
     await until(win, `!document.querySelector('.picker-pop .pick-restore') && [...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'removed families come back');
+    const removedAgain = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.picker-pop .pick-remove'); const name = b.closest('.pick-group').querySelector('.pick-group-toggle span').textContent; b.click(); return name; })()`);
+    await until(win, `!!document.querySelector('.picker-pop .pick-restore')`, 'a family is removed for Settings');
+    await clickText(win, '.picker-pop .pick-foot', 'Add API keys or local models');
+    await until(win, `document.querySelector('.settings .removed-families .row')?.textContent.includes(${JSON.stringify(removedAgain)})`, 'Settings lists the removed model family');
+    await click(win, '.settings .removed-families .row .btn');
+    await until(win, `!document.querySelector('.settings .removed-families .row')`, 'Settings restores one model family');
+    await click(win, '.settings-close');
+    await until(win, `!document.querySelector('.settings')`, 'Settings closes after restoring a family');
+    await click(win, '.chip[title="Choose a model"]');
+    await until(win, `[...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removedAgain)})`, 'restored family returns to the model menu');
     // Overseer: the first item of the model menu. It names the composer chip and hides the effort menu; a model picked by hand turns it off.
     await click(win, '.picker-pop .overseer-item');
     await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer · ') && !document.querySelector('[aria-label="Effort"]') && document.querySelector('.composer textarea').placeholder.startsWith('Message Overseer')`, 'Overseer turns on');
