@@ -81,7 +81,7 @@ const stopTmux = () => {
   if (tmux) try { require('node:child_process').execFileSync(tmux, ['-L', process.env.ORIN_TMUX_SOCKET, 'kill-server'], { stdio: 'ignore' }); } catch {}
   fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`, process.env.ORIN_TMUX_SOCKET), { force: true });
 };
-const { app, BrowserWindow, nativeTheme, dialog, systemPreferences, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, nativeTheme, dialog, systemPreferences, clipboard } = require('electron');
 // The microphone first answers "denied", so voice input shows its permission message without a macOS prompt.
 let microphone = 'denied';
 systemPreferences.getMediaAccessStatus = () => microphone;
@@ -286,6 +286,11 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === 'No results'`, 'sidebar search says when nothing matches');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await until(win, `!!document.querySelector('.ws-list .thread-row[draggable="true"]')`, 'clearing the search shows the lists again');
+    if (Menu.getApplicationMenu().getMenuItemById('sidebar-search')?.accelerator !== 'CmdOrCtrl+K') throw new Error('View menu is missing Search Conversations (⌘K)');
+    win.webContents.send('menu', 'sidebar-search');
+    await until(win, `document.activeElement?.matches('.side-search input')`, '⌘K focuses sidebar search');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until(win, `document.activeElement?.matches('.composer textarea')`, 'Escape from sidebar search returns to the composer');
     await click(win, '.topbar [title="Changes"]');
     await until(win, `document.querySelector('.branch-btn')?.textContent === 'feature/parser' && document.querySelector('.pr-card .pr-title')?.textContent.includes('#12')`, 'Changes panel shows the branch and its pull request');
     await until(win, `document.querySelector('.pr-meta')?.textContent.includes('Changes requested') && document.querySelector('.pr-checks')?.dataset.tip === 'Checks: 2 passed, 1 failed, 1 pending'`, 'pull request review and checks');

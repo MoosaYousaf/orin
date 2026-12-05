@@ -183,6 +183,7 @@ export function start() {
     if (action === 'settings') setUi({ settings: 'models' });
     if (action === 'new-thread') guard(newThread)();
     if (action === 'sidebar') setUi({ sidebar: !state.ui.sidebar });
+    if (action === 'sidebar-search') { setUi({ sidebar: true, focus: false }); requestAnimationFrame(() => document.querySelector('.side-search input')?.focus()); }
     if (action === 'split') guard(() => newThread(undefined, { split: true }))();
     if (action === 'focus') toggleFocus();
     if (action === 'attach' && state.ui.threadId) window.dispatchEvent(new CustomEvent('orin-attach', { detail: state.ui.threadId }));

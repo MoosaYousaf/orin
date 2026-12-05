@@ -54,7 +54,7 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
 - Message actions on hover: Copy, Edit, Rewind, and Branch. Edit replaces the message and the replies after it.
 - Window Find (⌘F) searches messages and opens a closed thinking or tool block when its text matches.
 - Sidebar search shows an excerpt from matching message text. Selecting a result scrolls to that message and highlights the match.
-- Multiple windows and keyboard shortcuts (`⌘N`, `⌘D`, `⇧⌘F`, `⌘,`, `⌘\`).
+- Multiple windows and keyboard shortcuts (`⌘N`, `⌘D`, `⌘K` for sidebar search, `⇧⌘F`, `⌘,`, `⌘\`).
 
 ## Install
 

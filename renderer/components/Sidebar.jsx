@@ -187,7 +187,7 @@ export function Sidebar() {
       <label className="side-search">
         <Search size={14} />
         <input value={query} placeholder="Search conversations" aria-label="Search conversations" spellCheck={false}
-          onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }} />
+          onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(''); (document.querySelector('.pane.active .composer textarea') || document.querySelector('.composer textarea') || document.querySelector('.new-chat'))?.focus(); } }} />
         {query ? <button className="icon-btn sm" title="Clear" aria-label="Clear search" onClick={() => setQuery('')}><X size={12} /></button> : null}
       </label>
       <nav className="ws-list">
