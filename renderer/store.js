@@ -18,6 +18,7 @@ let state = {
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
   voice: { state: 'idle' }, // idle | starting | listening | transcribing; threadId, level (0..1)
+  viewer: null, // { threadId, files, index, back }: the file viewer (components/Viewer.jsx)
   dialog: null // { kind: 'text' | 'confirm', title, message, value, confirmLabel, danger, resolve }
 };
 const listeners = new Set();
@@ -177,6 +178,7 @@ export function start() {
     if (action === 'sidebar') setUi({ sidebar: !state.ui.sidebar });
     if (action === 'split') guard(() => newThread(undefined, { split: true }))();
     if (action === 'focus') toggleFocus();
+    if (action === 'attach' && state.ui.threadId) window.dispatchEvent(new CustomEvent('orin-attach', { detail: state.ui.threadId }));
     if (action.startsWith('find-')) window.dispatchEvent(new CustomEvent('orin-find', { detail: action.slice(5) }));
     if (action === 'focus-off' && state.ui.focus) setUi({ focus: false });
   });

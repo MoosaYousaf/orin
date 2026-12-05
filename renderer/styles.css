@@ -235,9 +235,62 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .file-main:hover .file-name { text-decoration: underline; }
 .file-actions { display: flex; gap: 1px; flex: none; }
 .user-bubble .file-card { margin: 2px 0 8px auto; background: var(--bg); }
-.attach-chip { position: relative; display: flex; align-items: center; gap: 6px; max-width: 220px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px; }
-.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-size { flex: none; color: var(--text-3); font-size: 11px; }
+/* Attachment tiles (Attachments.jsx): the picture of the file; name and size on hover or keyboard focus. */
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.tiles.md { justify-content: flex-end; max-width: 85%; margin-bottom: 6px; }
+.composer .tiles { flex-basis: 100%; padding: 1px 0 4px; }
+.tile { position: relative; flex: none; }
+.tile-main { position: relative; display: grid; place-items: center; overflow: hidden; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); padding: 0; }
+.tile-main img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tile.doc .tile-main img { object-position: top; background: #fff; }
+.tile.sm .tile-main { width: 64px; height: 64px; }
+.tile.md .tile-main { width: 120px; height: 160px; }
+.tile.md.image .tile-main { width: 160px; }
+.tile.md.image.ready .tile-main { width: auto; min-width: 80px; max-width: 280px; }
+.tile.md.image.ready .tile-main img { width: auto; max-width: 280px; }
+.tile-icon { display: grid; justify-items: center; gap: 4px; color: var(--text-3); }
+.tile-ext { font-size: 9.5px; font-weight: 650; letter-spacing: .06em; }
+.tile.sm .tile-ext { font-size: 8.5px; }
+.tile-info { position: absolute; left: 0; right: 0; bottom: 0; display: grid; gap: 1px; padding: 14px 7px 5px; background: linear-gradient(transparent, rgba(0, 0, 0, .78) 45%); color: #fff; text-align: left; opacity: 0; transition: opacity .12s; pointer-events: none; }
+.tile.sm .tile-info { padding: 10px 5px 3px; }
+.tile-main:hover .tile-info, .tile-main:focus-visible .tile-info { opacity: 1; }
+/* A document thumbnail can be a white page with small text, so its type stays on it until hover. */
+.tile-badge { position: absolute; left: 6px; bottom: 6px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, .7); color: #fff; font-size: 9.5px; font-weight: 650; letter-spacing: .05em; transition: opacity .12s; }
+.tile.sm .tile-badge { left: 4px; bottom: 4px; font-size: 8px; padding: 0 4px; }
+.tile-main:hover .tile-badge, .tile-main:focus-visible .tile-badge { opacity: 0; }
+.tile-name { font-size: 11px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-size { font-size: 10px; opacity: .78; }
+.tile.sm .tile-name { font-size: 9.5px; } .tile.sm .tile-size { font-size: 9px; }
+.tile-main:hover { border-color: var(--border-strong); }
+.tile-x { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--text); color: var(--bg); opacity: 0; transition: opacity .12s; }
+.tile:hover .tile-x, .tile:focus-within .tile-x { opacity: 1; }
+
+/* The file viewer (Viewer.jsx) */
+.viewer { position: fixed; inset: 0; z-index: 45; display: grid; grid-template-rows: auto 1fr; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(6px); animation: fade .12s ease-out; outline: none; }
+.viewer-bar { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 12px 0 84px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
+.viewer-bar button { -webkit-app-region: no-drag; }
+.viewer-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.viewer-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-meta { flex: none; font-size: 12px; color: var(--text-3); }
+.viewer-actions { display: flex; gap: 2px; padding-right: 6px; margin-right: 4px; border-right: 1px solid var(--border); }
+.viewer-stage { position: relative; min-height: 0; display: grid; place-items: center; padding: 20px 64px; }
+.viewer-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--border); background: var(--raised); color: var(--text-2); z-index: 1; }
+.viewer-nav:hover { color: var(--text); border-color: var(--border-strong); }
+.viewer-nav.prev { left: 14px; } .viewer-nav.next { right: 14px; }
+.viewer-scroll { width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; }
+.viewer-scroll .viewer-image { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
+.viewer-scroll.zoom { overflow: auto; place-items: start center; }
+.viewer-scroll.zoom .viewer-image { max-width: none; max-height: none; cursor: zoom-out; }
+.viewer-page { width: min(900px, 100%); height: 100%; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #fff; }
+.viewer-page.pdf { width: min(1100px, 100%); background: var(--surface); }
+.viewer-page iframe { display: block; width: 100%; height: 100%; border: 0; }
+.viewer-page.text { overflow: auto; background: var(--surface); }
+.viewer-page.text .snippet-frame { height: 100%; resize: none; }
+.viewer-page.text .snippet-table, .viewer-page.text .snippet-image img { max-height: none; }
+.viewer-text { margin: 0; padding: 14px 18px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.viewer-note { display: grid; justify-items: center; gap: 12px; text-align: center; color: var(--text-2); max-height: 100%; }
+.viewer-picture { max-width: min(560px, 100%); max-height: 60vh; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
+.viewer-note .danger { color: var(--danger); }
 
 .thinking { margin: 0 0 10px; }
 .disclosure { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-3); padding: 2px 0; }
@@ -301,7 +354,6 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .cmd-empty { padding: 8px 10px; color: var(--text-3); font-size: 12.5px; }
 .ghost-key { align-self: center; margin: 0 2px 0 0; flex: none; }
 .composer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow); padding: 9px 9px 9px 14px; transition: border-color .15s; }
-.composer .attachments { flex-basis: 100%; }
 .composer:focus-within { border-color: var(--text-3); }
 .composer .input-box { flex: 1; min-width: 0; position: relative; }
 .composer textarea { position: relative; width: 100%; border: 0; outline: 0; background: transparent; resize: none; font-size: 14.5px; line-height: 1.5; min-height: 24px; max-height: 260px; padding: 3px 0; display: block; }
@@ -325,10 +377,6 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .send:disabled { background: var(--border-strong); color: var(--surface); opacity: 1; }
 .send.stop { background: var(--text); color: var(--bg); }
 .danger-text { color: var(--danger); }
-.attachments { display: flex; gap: 8px; padding: 2px 0 10px; flex-wrap: wrap; }
-.thumb { position: relative; width: 56px; height: 56px; }
-.thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); }
-.thumb-x { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--text); color: var(--bg); }
 
 /* Popovers and the model picker */
 .picker { position: relative; min-width: 0; flex: 0 1 auto; max-width: 300px; }
@@ -528,6 +576,8 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--hover); outline: none; }
 .menu-item:disabled { color: var(--text-3); }
 .menu-item.danger, .menu-item.danger svg { color: var(--danger); }
+.menu-item kbd { flex: none; margin-left: 8px; }
+.menu-item .menu-more { color: var(--text-3); }
 .menu-sep { height: 1px; margin: 4px 2px; background: var(--border); }
 
 /* Split panes. Each pane is a size container, so a narrow pane tightens its own spacing and toolbar. */

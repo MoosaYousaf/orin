@@ -1,14 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Square, Plus, X, Mic } from 'lucide-react';
+import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Camera, Sparkles, SquareSlash, ChevronLeft } from 'lucide-react';
+import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, focusPane } from '../store.js';
-import { CommandMenu, useMenuItems, trigger, builtin } from './CommandMenu.jsx';
+import { CommandMenu, useMenuItems, trigger, builtin, BUILTINS } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
 import { ModelPicker, OptionPicker } from './ModelPicker.jsx';
-import { formatSize } from './Files.jsx';
+import { Attachments } from './Attachments.jsx';
 import { useLimits, refreshLimits, level, leftText, resetText, WARN } from '../limits.js';
 
 const MAX_IMAGE = 5 * 1024 * 1024; // the API limit for one image
 const MAX_FILES = 10;
+const MAC = /Mac/.test(navigator.platform); // screenshots use macOS's screencapture
 const readData = file => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve({ name: file.name || 'Pasted file', data: String(reader.result).split(',')[1] || '' });
@@ -221,6 +223,22 @@ export function Composer({ thread, workspace, modelLabel }) {
     }
   });
   const pick = guard(async () => add(await call('files:pick', thread.id)));
+  const screenshot = guard(async () => add(await call('files:screenshot', thread.id)));
+  // File > Attach Files (⌘U) reaches the composer of the active pane.
+  useEffect(() => {
+    const onAttach = e => { if (e.detail === thread.id) pick(); };
+    window.addEventListener('orin-attach', onAttach);
+    return () => window.removeEventListener('orin-attach', onAttach);
+  });
+  // The + menu's "Add from workspace": an @ at the caret opens the file search.
+  const mention = () => {
+    const el = input.current;
+    const caret = el.selectionStart ?? text.length, before = text.slice(0, caret);
+    const pad = before && !/\s$/.test(before) ? ' ' : '';
+    const value = before + pad + '@' + text.slice(caret), at = caret + pad.length + 1;
+    update(value);
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(at, at); dismissed.current = null; follow(value, at); });
+  };
   // Orin's own commands run here, for every model, and never go to the model.
   const signal = name => window.dispatchEvent(new CustomEvent('orin-picker', { detail: `${thread.id}:${name}` }));
   const runBuiltin = guard(async ({ name, args }) => {
@@ -240,17 +258,18 @@ export function Composer({ thread, workspace, modelLabel }) {
     if (name === 'skills' || name === 'changes') setUi({ panel: name === 'skills' ? 'skills' : 'git' });
     if (name === 'settings') setUi({ settings: 'models' });
   });
-  // A picked item: Orin commands without arguments run at once; other commands and files go into the text.
+  // A picked command: Orin commands without arguments run at once; other commands go at the start of the text.
+  // From the / menu, the typed "/word" is replaced; from the + menu, the whole text follows the command.
+  const command = (item, rest = text) => {
+    const el = input.current;
+    if (item.kind === 'builtin' && !item.hint) { runBuiltin({ name: item.name, args: '' }); return; }
+    update(`/${item.name} ${rest.trimStart()}`); setMenu(null);
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(item.name.length + 2, item.name.length + 2); });
+  };
+  // A picked item: commands as above; files go into the text.
   const choose = item => {
     const el = input.current;
-    if (menu.kind === 'slash') {
-      if (item.kind === 'builtin' && !item.hint) { runBuiltin({ name: item.name, args: '' }); return; }
-      const rest = text.slice(el.selectionStart).replace(/^\S*/, '');
-      const value = `/${item.name} ${rest.trimStart()}`;
-      update(value); setMenu(null);
-      requestAnimationFrame(() => el.setSelectionRange(item.name.length + 2, item.name.length + 2));
-      return;
-    }
+    if (menu.kind === 'slash') { command(item, text.slice(el.selectionStart).replace(/^\S*/, '')); return; }
     const caret = el.selectionStart;
     const ref = item.name.replace(/ /g, '\\ ');
     const head = text.slice(0, menu.start) + '@' + ref + (item.kind === 'folder' ? '' : ' ');
@@ -290,16 +309,7 @@ export function Composer({ thread, workspace, modelLabel }) {
         <SuggestionRow suggestions={suggestions} onPick={s => { update(s); input.current?.focus(); }} />
       ) : null}
       <div className="composer" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); attach(e.dataTransfer.files); }}>
-        {files.length ? (
-          <div className="attachments">
-            {files.map((f, i) => (
-              <div key={f.path} className="attach-chip" title={f.name}>
-                <span className="attach-name">{f.name}</span><span className="attach-size">{formatSize(f.size)}</span>
-                <button className="thumb-x" title="Remove" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={11} /></button>
-              </div>
-            ))}
-          </div>
-        ) : null}
+        {files.length ? <Attachments files={files} size="sm" onRemove={i => setFiles(list => list.filter((_, j) => j !== i))} /> : null}
         <div className="input-box">
           {/* The mirror repeats the typed text behind the box: it shows the rest of a completion, and ⌘F finds typed words in it. */}
           <div className="ghost-mirror" ref={mirror} aria-hidden="true"><span>{text}</span>{rest ? <span className="ghost-rest">{rest}</span> : null}</div>
@@ -322,7 +332,7 @@ export function Composer({ thread, workspace, modelLabel }) {
       </div>
       <VoiceStatus threadId={thread.id} />
       <div className="composer-row">
-        <button className="icon-btn tip" data-tip="Attach files" aria-label="Attach files" onClick={pick}><Plus size={16} /></button>
+        <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onScreenshot={MAC ? screenshot : null} onCommand={item => command(item)} />
         <MicButton threadId={thread.id} />
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
         <span className="grow" />
@@ -335,6 +345,47 @@ export function Composer({ thread, workspace, modelLabel }) {
       </div>
     </div>
   );
+}
+
+// The + menu: add files, then Orin's commands and the workspace's skills and commands as lists of their own.
+// The lists open in place with a Back row, so the menu never needs a second popover.
+function AddButton({ workspace, onUpload, onMention, onScreenshot, onCommand }) {
+  const [anchor, setAnchor] = useState(null);
+  const [page, setPage] = useState('main');
+  const [commands, setCommands] = useState(null);
+  const button = useRef(null);
+  useEffect(() => { setCommands(null); }, [workspace.id]);
+  useEffect(() => {
+    if (page !== 'main' && !commands) call('commands:list', workspace.id).then(setCommands, () => setCommands([]));
+  }, [page, commands, workspace.id]);
+  const close = () => { setAnchor(null); setPage('main'); };
+  const run = fn => () => { close(); fn(); };
+  const list = page === 'skills' ? (commands || []).filter(c => c.kind === 'skill')
+    : [...BUILTINS.map(c => ({ ...c, kind: 'builtin' })), ...(commands || []).filter(c => c.kind === 'command')];
+  return <>
+    <button ref={button} className="icon-btn tip" data-tip="Add files and more" aria-label="Add files and more" aria-haspopup="menu" aria-expanded={!!anchor}
+      onClick={e => (anchor ? close() : setAnchor(e.currentTarget.getBoundingClientRect()))}><Plus size={16} /></button>
+    {anchor ? (
+      <Menu key={page} anchor={anchor} trigger={button.current} onClose={close} label={page === 'main' ? 'Add files and more' : page === 'skills' ? 'Skills' : 'Commands'}>
+        {page === 'main' ? <>
+          <MenuItem icon={Paperclip} hint="⌘U" onClick={run(onUpload)}>Upload files</MenuItem>
+          {onMention ? <MenuItem icon={AtSign} hint="@" onClick={run(onMention)}>Add from workspace</MenuItem> : null}
+          {onScreenshot ? <MenuItem icon={Camera} onClick={run(onScreenshot)}>Take screenshot</MenuItem> : null}
+          <MenuSeparator />
+          <MenuItem icon={Sparkles} more onClick={() => setPage('skills')}>Skills</MenuItem>
+          <MenuItem icon={SquareSlash} more hint="/" onClick={() => setPage('commands')}>Commands</MenuItem>
+        </> : <>
+          <MenuItem icon={ChevronLeft} onClick={() => setPage('main')}>{page === 'skills' ? 'Skills' : 'Commands'}</MenuItem>
+          <MenuSeparator />
+          {!commands && page === 'skills' ? <MenuItem disabled>Loading…</MenuItem> : null}
+          {commands && !list.length ? <MenuItem disabled>No skills found for this workspace.</MenuItem> : null}
+          {list.map(item => (
+            <MenuItem key={`${item.kind}:${item.name}:${item.source || ''}`} title={item.description} onClick={run(() => onCommand(item))}>/{item.name}</MenuItem>
+          ))}
+        </>}
+      </Menu>
+    ) : null}
+  </>;
 }
 
 // Measure natural chip widths before paint and on pane resize. Hidden chips remain measurable.

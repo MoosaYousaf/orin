@@ -5,6 +5,7 @@ const { isUtf8 } = require('node:buffer');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
+const { execFile } = require('node:child_process');
 const { Store } = require('./store');
 const { Secrets } = require('./secrets');
 const { Mcp, serverUrl } = require('./mcp');
@@ -96,7 +97,8 @@ function createWindow() {
     width: 1360, height: 880, ...bounds, minWidth: 860, minHeight: 560,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff',
     titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 },
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+    // plugins: Chromium's PDF viewer, for PDFs in the file viewer.
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, plugins: true }
   });
   windows.add(win);
   win.on('closed', () => windows.delete(win));
@@ -195,6 +197,21 @@ async function printPdf(html) {
     await win.loadFile(source);
     return await win.webContents.printToPDF({ printBackground: true, margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } });
   } finally { win.destroy(); printSession.webRequest.onBeforeRequest(null); fs.rmSync(source, { force: true }); }
+}
+
+// Tile thumbnails. PNG and JPEG images are scaled here on every platform, so they keep their shape.
+// Other files use the system previewer (Quick Look on macOS), which Electron has only on macOS and Windows.
+async function thumbnail(full, size) {
+  if (/\.(png|jpe?g|gif|webp)$/i.test(full)) {
+    const image = nativeImage.createFromPath(full);
+    if (!image.isEmpty()) {
+      const { width, height } = image.getSize(), scale = Math.min(1, size / Math.max(width, height));
+      return image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' }).toPNG();
+    }
+  }
+  if (!['darwin', 'win32'].includes(process.platform)) return null;
+  const preview = await nativeImage.createThumbnailFromPath(full, { width: size, height: size });
+  return preview.isEmpty() ? null : preview.toPNG();
 }
 
 // In full screen, Finder opens in another Space and the screen leaves Orin. A file sheet on Orin's window shows the
@@ -408,6 +425,18 @@ const handlers = {
   },
   'files:attach': (threadId, paths) => files.attach(store.thread(threadId).id, (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && path.isAbsolute(p))),
   'files:attach-data': (threadId, file) => files.attachData(store.thread(threadId).id, file || {}),
+  // macOS's own screenshot tool: drag over an area, or press Space and click a window. Escape cancels, and no file is made.
+  'files:screenshot': async threadId => {
+    if (process.platform !== 'darwin') throw new Error('Screenshots need macOS.');
+    const id = store.thread(threadId).id;
+    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'orin-shot-'));
+    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' at ').replace(/:/g, '.');
+    const target = path.join(dir, `Screenshot ${stamp}.png`);
+    try {
+      await new Promise(resolve => execFile('screencapture', ['-i', '-x', target], () => resolve()));
+      return fs.existsSync(target) ? await files.attach(id, [target]) : [];
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  },
   'files:snippet': (threadId, name, text) => files.write(store.thread(threadId).id, name, String(text ?? ''), { raw: true }),
   'files:info': async (threadId, list) => {
     const thread = store.thread(threadId), root = store.workspace(thread.workspaceId).path;
@@ -417,6 +446,11 @@ const handlers = {
     const full = await threadFile(threadId, file);
     activeWindow()?.previewFile(full, path.basename(full));
   },
+  'files:thumb': async (threadId, file) => {
+    const png = await files.thumb(store.thread(threadId).id, await threadFile(threadId, file));
+    return png ? `data:image/png;base64,${png.toString('base64')}` : null;
+  },
+  'files:view': async (threadId, file) => files.view(store.thread(threadId).id, await threadFile(threadId, file)),
   'files:open': async (threadId, file) => {
     const full = await threadFile(threadId, file);
     if (/\.(command|terminal|fileloc|inetloc|app|workflow|scpt|sh|bash|zsh|py|rb|pl|js|mjs|cjs)$/i.test(full) || (fs.statSync(full).mode & 0o111)) return shell.showItemInFolder(full);
@@ -476,7 +510,7 @@ app.whenReady().then(() => {
   store = new Store(dataFile());
   secrets = new Secrets(path.join(app.getPath('userData'), 'orin-secrets.json'), safeStorage);
   mcp = new Mcp({ store, secrets, openExternal: url => shell.openExternal(url), onChange: changed });
-  files = new Files(path.join(app.getPath('userData'), 'Files'), { printPdf });
+  files = new Files(path.join(app.getPath('userData'), 'Files'), { printPdf, thumbnail });
   speech = new Speech({ helper: process.env.ORIN_SPEECH_HELPER || (app.isPackaged ? path.join(process.resourcesPath, 'orin-speech') : path.join(__dirname, '../dist/native/orin-speech')), onEvent: event => send('voice', event) });
   // Earlier versions kept Whisper models in Models/onnx-community for voice input; Apple speech recognition needs none.
   // Only that folder goes: local models live next to it in Models/<owner>__<repo>.
@@ -540,7 +574,7 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:close', (event, id) => { ownClient(event, id); return terminal.close(id); });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Orin', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit' }] },
-    { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { role: 'close' }] },
+    { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { type: 'separator' }, { role: 'close' }] },
     // The standard Edit menu plus Find, which searches the conversation in the active pane.
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }, { type: 'separator' },
       { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => focused('find-open') }, { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => focused('find-next') }, { label: 'Find Previous', accelerator: 'CmdOrCtrl+Shift+G', click: () => focused('find-prev') },

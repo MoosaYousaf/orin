@@ -17,6 +17,24 @@ const fileSeed = (kind, name, body) => {
   fs.writeFileSync(path.join(dir, name), body);
   return { type: 'file', name, path: path.join(dir, name), size: Buffer.byteLength(body), mediaType: name.endsWith('.csv') ? 'text/csv' : 'text/plain' };
 };
+// Attachments as tiles: a wide screenshot (PNG), a Word file, and a PDF, made with macOS tools.
+const { execFileSync: run } = require('node:child_process');
+const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-seed-'));
+const binarySeed = (name, make) => {
+  const source = path.join(seedDir, name);
+  make(source);
+  return fileSeed('in', name, fs.readFileSync(source));
+};
+const longText = Array.from({ length: 120 }, (_, i) => `Line ${i + 1}: totals by region for the third quarter.`).join('\n');
+fs.writeFileSync(path.join(seedDir, 'letter.html'), `<h1>Quarter report</h1>${longText.split('\n').map(l => `<p>${l}</p>`).join('')}`);
+fs.writeFileSync(path.join(seedDir, 'guide.txt'), longText);
+const tileSeeds = [
+  binarySeed('Screen Shot.png', target => run('sips', ['-s', 'format', 'png', '--resampleHeightWidth', '900', '1600', '/System/Library/Desktop Pictures/Chroma Blue.heic', '--out', target], { stdio: 'ignore' })),
+  binarySeed('report.docx', target => run('textutil', ['-convert', 'docx', path.join(seedDir, 'letter.html'), '-output', target])),
+  binarySeed('guide.pdf', target => fs.writeFileSync(target, run('cupsfilter', ['-i', 'text/plain', path.join(seedDir, 'guide.txt')], { stdio: ['ignore', 'pipe', 'ignore'] })))
+].map(part => ({ ...part, mediaType: { png: 'image/png', pdf: 'application/pdf' }[part.name.split('.').pop()] || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+// An image saved the old way: bytes in the message, no file.
+const legacyImage = { type: 'image', mediaType: 'image/png', name: 'old.png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
 fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.stringify({
   version: 2, workspaces: [{ id: 'w1', name: 'orin', path: folder }], connections: [],
   mcpServers: [{ id: 'notes', name: 'Notes', transport: 'stdio', command: 'node', args: [path.join(__dirname, '../test/fixtures/notes-server.cjs')], url: '', oauth: false, enabled: false }], modelCache: {}, preferences: { theme: 'system', systemPrompt: '', lastModel: null },
@@ -28,7 +46,7 @@ fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.s
       { type: 'tool', id: 'b', name: 'Bash', input: { command: 'git log --oneline -5' }, output: 'fatal: not a git repository', status: 'error' },
       text('There are **two** breaking changes in `2.0.0`:\n\n1. The legacy API is removed.\n2. Config moved to `orin.json`.\n\n```js\nconst config = require(\'./orin.json\');\n```\n\n| Version | Change |\n| --- | --- |\n| 2.0.0 | Legacy API removed |')] }
   ] }, { id: 't2', workspaceId: 'w1', title: 'Quarterly table', connectionId: 'claude-code', model: 'claude-opus-5-5', effort: 'high', mode: 'auto', sessionId: null, replay: false, createdAt: now - 60000, updatedAt: now - 60000, messages: [
-    { id: 'm3', at: now, role: 'user', parts: [fileSeed('in', 'brief.txt', 'Q3 figures'), text('Make a table of the totals.')] },
+    { id: 'm3', at: now, role: 'user', parts: [legacyImage, ...tileSeeds, fileSeed('in', 'brief.txt', 'Q3 figures'), text('Make a table of the totals.')] },
     { id: 'm4', at: now, role: 'assistant', connectionId: 'claude-code', model: 'claude-opus-5-5', parts: [
       { type: 'tool', id: 'w', name: 'Write', input: { file_path: path.join(folder, 'report.md'), content: '# Report' }, output: 'File created', status: 'done' },
       fileSeed('out', 'totals.csv', 'region,total\nNorth,12\n'),
@@ -250,7 +268,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(folder, 'report.md'), '# Report\n');
     await clickText(win, '.thread-row', 'Quarterly table');
     // Named blocks become cards; unnamed blocks (Python, HTML, Mermaid here) stay open with their code bar.
-    await until(win, `[...document.querySelectorAll('.file-card .file-name')].map(e => e.textContent).join() === 'brief.txt,report.md,totals.csv,totals.csv,KeyLevels.pine,Sessions.pine' && [...document.querySelectorAll('.code-block .code-lang')].map(e => e.textContent).join() === 'Python,HTML,Mermaid'`, 'existing replies get downloadable cards for named files, including two separate Pine scripts, and unnamed blocks stay open');
+    await until(win, `[...document.querySelectorAll('.file-card .file-name')].map(e => e.textContent).join() === 'report.md,totals.csv,totals.csv,KeyLevels.pine,Sessions.pine' && [...document.querySelectorAll('.code-block .code-lang')].map(e => e.textContent).join() === 'Python,HTML,Mermaid'`, 'existing replies get downloadable cards for named files, including two separate Pine scripts, and unnamed blocks stay open');
     await until(win, `document.querySelectorAll('.code-block').length === 3`, 'named script contents are collapsed; unnamed blocks and diagrams stay open');
     saveTarget = path.join(ghBin, 'KeyLevels.pine');
     await click(win, '.file-card[aria-label="KeyLevels.pine"] [aria-label="Download"]');
@@ -271,6 +289,56 @@ app.whenReady().then(async () => {
     await until(win, `(() => { const svg = document.querySelector('.mermaid-svg svg'); return !!svg && ['Plan', 'Build', 'Ship'].every(t => svg.textContent.includes(t)); })()`, 'a Mermaid block opens as a drawn diagram', 15000);
     await win.webContents.executeJavaScript(`document.querySelector('.mermaid-preview').scrollIntoView({ block: 'center' })`);
     await shot(win, '1d-files');
+    // Attachments are tiles above the bubble; files the model made stay cards with visible actions.
+    await until(win, `[...document.querySelectorAll('.msg.user .tiles .tile-main')].map(b => b.getAttribute('aria-label').split(',')[0]).join('|') === 'Open old.png|Open Screen Shot.png|Open report.docx|Open guide.pdf|Open brief.txt' && document.querySelector('.msg.user .tile-main').getAttribute('aria-label') === 'Open old.png, 70 B'`, 'attached files and old images show as tiles, in order, with name and size');
+    await until(win, `!document.querySelector('.msg.user .file-card') && !!document.querySelector('.msg.assistant .file-card [aria-label="Download"]')`, 'only model files keep cards with visible actions');
+    await until(win, `document.querySelectorAll('.msg.user .tile.ready img').length === 5`, 'every tile gets its thumbnail (Quick Look for Word, PDF, and text)', 15000);
+    await until(win, `(() => { const t = document.querySelector('.msg.user .tile.image:nth-child(2) .tile-main'); const r = t.getBoundingClientRect(); return r.height === 160 && r.width > 250 && getComputedStyle(t.querySelector('.tile-info')).opacity === '0'; })()`, 'a wide screenshot keeps its shape, and its name stays hidden until hover');
+    await win.webContents.executeJavaScript(`document.querySelector('.msg.user').scrollIntoView({ block: 'center' }); document.querySelector('.msg.user .tile.image:nth-child(2) .tile-info').style.opacity = '1'`);
+    await shot(win, '1f-tiles');
+    await win.webContents.executeJavaScript(`document.querySelector('.msg.user .tile.image:nth-child(2) .tile-info').style.opacity = ''`);
+    await click(win, '.msg.user .tile:nth-child(3) .tile-main');
+    await until(win, `document.querySelector('.viewer .viewer-name')?.textContent === 'report.docx' && /3 of 5/.test(document.querySelector('.viewer-meta').textContent) && /Line 120/.test(document.querySelector('.viewer-page iframe')?.srcdoc || '')`, 'a Word file opens in the viewer as the whole document', 10000);
+    await shot(win, '1g-viewer-docx');
+    await win.webContents.executeJavaScript(`document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    await until(win, `document.querySelector('.viewer .viewer-name')?.textContent === 'guide.pdf' && /^blob:/.test(document.querySelector('.viewer-page.pdf iframe')?.src || '')`, 'the right arrow moves to the PDF, which opens in the PDF viewer');
+    await sleep(1500);
+    await shot(win, '1g-viewer-pdf');
+    await win.webContents.executeJavaScript(`document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))`);
+    await until(win, `document.querySelector('.viewer .viewer-name')?.textContent === 'Screen Shot.png' && /^data:image\\/png/.test(document.querySelector('.viewer-image')?.src || '') && document.querySelectorAll('.viewer-actions button').length === 5`, 'the left arrow goes back to the full image, with the file actions');
+    await shot(win, '1g-viewer-image');
+    await win.webContents.executeJavaScript(`document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await until(win, `!document.querySelector('.viewer')`, 'Escape closes the viewer');
+    await click(win, '.msg.assistant .file-card[aria-label="totals.csv"] .file-main');
+    await until(win, `[...document.querySelectorAll('.viewer .snippet-table td')].map(e => e.textContent).join() === 'North,12'`, 'a model file opens in the viewer too');
+    await click(win, '.viewer [aria-label="Close"]');
+    // A pasted image becomes a tile in the composer, with a remove button.
+    await win.webContents.executeJavaScript(`(async () => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 200 });
+      const g = canvas.getContext('2d'); g.fillStyle = '#3b82f6'; g.fillRect(0, 0, 320, 200); g.fillStyle = '#fff'; g.fillRect(40, 40, 120, 60);
+      const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+      const data = new DataTransfer(); data.items.add(new File([blob], 'Pasted.png', { type: 'image/png' }));
+      document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    })()`);
+    await until(win, `document.querySelector('.composer .tile.sm.ready img') && document.querySelector('.composer .tile-x')?.getAttribute('aria-label') === 'Remove Pasted.png'`, 'a pasted image shows as a thumbnail tile in the composer', 10000);
+    await win.webContents.executeJavaScript(`document.querySelector('.composer .tile .tile-info').style.opacity = '1'; document.querySelector('.composer .tile-x').style.opacity = '1'`);
+    await win.webContents.executeJavaScript(`document.querySelector('.composer').scrollIntoView()`);
+    await shot(win, '1h-composer-tile');
+    // The + menu: add files, then skills and commands as lists of their own.
+    await click(win, '.composer-row [aria-label="Add files and more"]');
+    await until(win, `[...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent).join('|') === 'Upload files⌘U|Add from workspace@|Take screenshot|Skills|Commands/'`, 'the + menu lists uploads, then skills and commands');
+    await shot(win, '1h-add-menu');
+    await clickText(win, '.menu .menu-item', 'Commands');
+    await until(win, `(() => { const items = [...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent); return items[0] === 'Commands' && items.includes('/rename'); })()`, 'Commands opens in place with a Back row');
+    await clickText(win, '.menu .menu-item', '/rename');
+    await until(win, `document.querySelector('.composer textarea').value === '/rename '`, 'a command with an argument goes into the message box');
+    await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await click(win, '.composer-row [aria-label="Add files and more"]');
+    await clickText(win, '.menu .menu-item', 'Add from workspace');
+    await until(win, `document.querySelector('.composer textarea').value === '@' && !!document.querySelector('.cmd-menu[aria-label="Files"]')`, 'Add from workspace opens the @ file search');
+    await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await click(win, '.composer .tile-x');
+    await until(win, `!document.querySelector('.composer .tile')`, 'the remove button takes the tile away');
     // Copy puts the exact snippet on the clipboard (through main) and says so.
     clipboard.writeText('');
     await win.webContents.executeJavaScript(`document.querySelectorAll('.code-block')[1].querySelector('[aria-label="Copy code"]').click()`);

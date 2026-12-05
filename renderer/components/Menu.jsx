@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ChevronRight } from 'lucide-react';
 
 // A popover menu at a fixed position next to its anchor, so scrolling lists cannot clip it.
 // It closes on a click outside, Escape, or a scroll of the page. A press on `trigger` (the button that opens it) is not
@@ -27,10 +28,12 @@ export function Menu({ anchor, trigger, onClose, children, label }) {
   return createPortal(<div ref={ref} className="menu" role="menu" aria-label={label} style={position} onScroll={e => e.stopPropagation()}>{children}</div>, document.body);
 }
 
-export function MenuItem({ icon: Icon, children, onClick, danger, disabled }) {
+// hint: a shortcut shown at the end. more: the item opens a list of its own (a chevron at the end).
+export function MenuItem({ icon: Icon, children, onClick, danger, disabled, hint, more, title }) {
   return (
-    <button role="menuitem" className={`menu-item ${danger ? 'danger' : ''}`} disabled={disabled} onClick={onClick}>
+    <button role="menuitem" className={`menu-item ${danger ? 'danger' : ''}`} disabled={disabled} onClick={onClick} title={title} aria-haspopup={more ? 'menu' : undefined}>
       {Icon ? <Icon size={14} /> : null}<span>{children}</span>
+      {hint ? <kbd>{hint}</kbd> : null}{more ? <ChevronRight size={13} className="menu-more" /> : null}
     </button>
   );
 }

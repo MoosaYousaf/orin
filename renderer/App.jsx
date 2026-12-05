@@ -6,6 +6,7 @@ import { ThreadView, Home } from './components/ThreadView.jsx';
 import { SidePanel } from './components/SidePanel.jsx';
 import { ProjectView } from './components/ProjectView.jsx';
 import { Dialog } from './components/Dialog.jsx';
+import { Viewer } from './components/Viewer.jsx';
 
 // Settings is opened rarely, so it loads on first use.
 const Settings = lazy(() => import('./components/Settings.jsx'));
@@ -72,7 +73,7 @@ export function App() {
   useEffect(() => {
     const key = e => {
       if (e.key !== 'Escape' || !getState().ui.focus || getState().dialog) return;
-      if (document.activeElement?.closest('.edit-box, .menu, .dialog, .settings, .rewind-menu, .find-bar')) return;
+      if (document.activeElement?.closest('.edit-box, .menu, .dialog, .viewer, .settings, .rewind-menu, .find-bar')) return;
       toggleFocus(false);
     };
     document.addEventListener('keydown', key);
@@ -85,6 +86,7 @@ export function App() {
       <main className="main">{terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main>
       {panel && !focus ? <SidePanel /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
+      <Viewer />
       <Dialog />
       {finding ? <FindBar onClose={() => setFinding(false)} /> : null}
       {toast ? <div className="toast" role="status">{toast}</div> : null}

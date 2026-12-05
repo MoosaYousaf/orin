@@ -3,6 +3,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChevronRight, Check, Copy, Wrench, CircleAlert, Ban, Clock, GitBranch, RotateCcw, Pencil, Download, Eye, Code, Play } from 'lucide-react';
 import { Working } from './Mark.jsx';
+import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
 import { useStore, answerApproval, answerQuestion, guard, call, toast, copyText } from '../store.js';
 
@@ -233,10 +234,14 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
   if (message.role === 'user') {
+    // Attached files and images show as tiles above the bubble. @ mentions are workspace files and stay cards.
+    const tiles = message.parts.filter(p => p.type === 'image' || (p.type === 'file' && !p.mention));
+    const rest = message.parts.filter(p => !tiles.includes(p) && !(p.type === 'text' && !p.text));
     if (editing) return <article className="msg user"><EditBox message={message} onCancel={() => setEditing(false)} onSave={(m, text) => { setEditing(false); onEdit(m, text); }} /></article>;
     return (
       <article className="msg user">
-        <div className="user-bubble"><Parts parts={message.parts} /></div>
+        {tiles.length ? <Attachments files={tiles} /> : null}
+        {rest.length ? <div className="user-bubble"><Parts parts={rest} /></div> : null}
         <div className="msg-actions">
           <CopyAction message={message} />
           {!busy ? <Action label="Edit" onClick={() => setEditing(true)}><Pencil size={14} /></Action> : null}

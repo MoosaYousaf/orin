@@ -174,3 +174,47 @@ test('runner: attachments reach the API model as text and images, and write_file
     for (const d of [root, src]) fs.rmSync(d, { recursive: true, force: true });
   }
 });
+
+test('files: tile thumbnails are cached per file version, failures are not retried, and the viewer gets the right kind', async () => {
+  const root = tmp('orin-thumb-'), src = tmp('orin-thumb-src-');
+  const made = [];
+  const files = new Files(root, { thumbnail: async (file, size) => { made.push([path.basename(file), size]); return /\.(png|bin)$/.test(file) ? Buffer.from(`thumb:${size}`) : null; } });
+  try {
+    fs.writeFileSync(path.join(src, 'shot.png'), PNG);
+    fs.writeFileSync(path.join(src, 'notes.md'), '# Notes');
+    fs.writeFileSync(path.join(src, 'data.bin'), Buffer.from([1, 0, 2]));
+    fs.writeFileSync(path.join(src, 'odd.xyz'), Buffer.from([0, 0]));
+    const [shot, notes, bin, odd] = await files.attach('t1', ['shot.png', 'notes.md', 'data.bin', 'odd.xyz'].map(n => path.join(src, n)));
+    assert.equal(String(await files.thumb('t1', shot.path)), 'thumb:480');
+    assert.equal(String(await files.thumb('t1', shot.path)), 'thumb:480');
+    assert.equal(made.length, 1, 'the second call reads the cache');
+    assert.equal(fs.readdirSync(path.join(root, 't1', 'thumbs')).length, 1);
+    assert.equal(await files.thumb('t1', notes.path), null);
+    assert.equal(await files.thumb('t1', notes.path), null);
+    assert.equal(made.filter(([n]) => n === 'notes.md').length, 1, 'a failed thumbnail is not made again');
+    // A changed file gets a new thumbnail.
+    fs.writeFileSync(shot.path, Buffer.concat([PNG, Buffer.from([0])]));
+    await files.thumb('t1', shot.path);
+    assert.equal(made.filter(([n]) => n === 'shot.png').length, 2);
+
+    const image = await files.view('t1', shot.path);
+    assert.equal(image.kind, 'image');
+    assert.match(image.data, /^data:image\/png;base64,/);
+    assert.deepEqual(await files.view('t1', notes.path).then(v => [v.kind, v.text]), ['text', '# Notes']);
+    const picture = await files.view('t1', bin.path);
+    assert.deepEqual([picture.kind, picture.data], ['picture', `data:image/png;base64,${Buffer.from('thumb:1600').toString('base64')}`]);
+    assert.equal((await files.view('t1', odd.path)).kind, 'none');
+    // Without a thumbnail maker (Linux documents), files get no thumbnail.
+    assert.equal(await new Files(root).thumb('t1', shot.path), null);
+    if (process.platform === 'darwin') {
+      fs.writeFileSync(path.join(src, 'letter.html'), '<h1>Dear reader</h1><p>Hello.</p>');
+      execFileSync('textutil', ['-convert', 'docx', path.join(src, 'letter.html'), '-output', path.join(src, 'letter.docx')]);
+      const [docx] = await files.attach('t1', [path.join(src, 'letter.docx')]);
+      const doc = await files.view('t1', docx.path);
+      assert.equal(doc.kind, 'html');
+      assert.match(doc.html, /Dear reader/);
+    }
+    await files.remove('t1');
+    assert.equal(fs.existsSync(path.join(root, 't1', 'thumbs')), false, 'thumbnails go with the conversation');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(src, { recursive: true, force: true }); }
+});

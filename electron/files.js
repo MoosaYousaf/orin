@@ -20,6 +20,10 @@ const MEDIA = {
   svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', rtf: 'application/rtf', odt: 'application/vnd.oasis.opendocument.text'
 };
 const IMAGE = /^image\/(png|jpeg|gif|webp)$/;
+const THUMB = 480; // pixels: the long side of a tile thumbnail, twice the largest tile for Retina screens
+const VIEW_THUMB = 1600; // the viewer's picture of files it cannot show itself (HEIC, Excel, PowerPoint)
+const VIEW_TEXT = 2 * 1024 * 1024;
+const TEXTUTIL_IN = /\.(docx?|rtf|odt)$/i; // documents the viewer shows as HTML through textutil
 const mediaType = name => MEDIA[path.extname(name).slice(1).toLowerCase()] || 'application/octet-stream';
 
 // A plain file name: no folders, no control characters, no leading dot.
@@ -70,8 +74,59 @@ function textutil(html, target) {
   });
 }
 
+function textutilHtml(file) {
+  return new Promise((resolve, reject) => {
+    execFile('textutil', ['-convert', 'html', '-stdout', file], { timeout: 30000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+}
+
 class Files {
-  constructor(root, { printPdf } = {}) { this.root = root; this.printPdf = printPdf; }
+  // thumbnail(file, size) resolves to PNG bytes or null. Main gives it Electron's nativeImage; tests give a fake.
+  constructor(root, { printPdf, thumbnail } = {}) {
+    Object.assign(this, { root, printPdf, thumbnail, failed: new Set(), active: 0, waiting: [] });
+  }
+
+  // Quick Look can take a second for a large document, so at most two thumbnails are made at a time.
+  queue(task) {
+    return new Promise((resolve, reject) => { this.waiting.push(() => task().then(resolve, reject)); this.next(); });
+  }
+  next() {
+    while (this.active < 2 && this.waiting.length) { this.active++; this.waiting.shift()().finally(() => { this.active--; this.next(); }); }
+  }
+
+  // A PNG of a file for its tile, cached in Files/<thread>/thumbs/. A changed file gets a new one. Null when none can be made.
+  async thumb(threadId, full, size = THUMB) {
+    if (!this.thumbnail) return null;
+    const stat = await fs.stat(full);
+    const key = crypto.createHash('sha1').update(`${full}\0${size}\0${stat.size}\0${stat.mtimeMs}`).digest('hex');
+    if (this.failed.has(key)) return null;
+    const target = path.join(this.dir(threadId, 'thumbs'), `${key}.png`);
+    const cached = await fs.readFile(target).catch(() => null);
+    if (cached) return cached;
+    const png = await this.queue(() => Promise.resolve(this.thumbnail(full, size))).catch(() => null);
+    if (!png?.length) { this.failed.add(key); return null; }
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, png);
+    return png;
+  }
+
+  // What the viewer shows: the image, the PDF, a document as HTML, the text, or a Quick Look picture of the first page.
+  async view(threadId, full) {
+    const name = path.basename(full), type = mediaType(full), { size } = await fs.stat(full);
+    const base = { name, size, mediaType: type, path: full };
+    if (IMAGE.test(type) || type === 'image/svg+xml') return { ...base, kind: 'image', data: `data:${type};base64,${(await fs.readFile(full)).toString('base64')}` };
+    if (type === 'application/pdf') return { ...base, kind: 'pdf', data: (await fs.readFile(full)).toString('base64') };
+    if (TEXTUTIL_IN.test(name) && process.platform === 'darwin') {
+      const html = await textutilHtml(full).catch(() => null);
+      if (html) return { ...base, kind: 'html', html };
+    }
+    if (size <= VIEW_TEXT) {
+      const bytes = await fs.readFile(full);
+      if (!bytes.includes(0)) return { ...base, kind: 'text', text: bytes.toString('utf8') };
+    }
+    const png = await this.thumb(threadId, full, VIEW_THUMB);
+    return png ? { ...base, kind: 'picture', data: `data:image/png;base64,${png.toString('base64')}` } : { ...base, kind: 'none' };
+  }
 
   dir(threadId, kind) {
     if (!/^[\w-]+$/.test(String(threadId))) throw new Error('Invalid conversation.');

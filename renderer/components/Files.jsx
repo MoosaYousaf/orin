@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import { Eye, Copy, Check, Download, MoreHorizontal, ExternalLink, FolderOpen, Play, File, FileText, FileSpreadsheet, FileImage, FileCode, FileType } from 'lucide-react';
 import { Menu, MenuItem } from './Menu.jsx';
 import { call, toast } from '../store.js';
+import { openViewer } from './Attachments.jsx';
 export { snippetName, LABELS } from '../file-names.mjs';
 
 // The thread that file actions belong to. Main checks every path against this thread's folder and workspace.
@@ -22,9 +23,9 @@ export function markdownHtml(text) {
   return html;
 }
 
-const ext = name => (String(name).match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
-const KIND = { pdf: 'PDF', docx: 'Word', doc: 'Word', rtf: 'RTF', odt: 'OpenDocument', xlsx: 'Excel', csv: 'CSV', tsv: 'TSV', pptx: 'PowerPoint', md: 'Markdown', txt: 'Text', json: 'JSON', html: 'HTML', svg: 'SVG', png: 'PNG', jpg: 'JPEG', jpeg: 'JPEG', gif: 'GIF', webp: 'WebP' };
-function fileIcon(name) {
+export const ext = name => (String(name).match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+export const KIND = { pdf: 'PDF', docx: 'Word', doc: 'Word', rtf: 'RTF', odt: 'OpenDocument', xlsx: 'Excel', csv: 'CSV', tsv: 'TSV', pptx: 'PowerPoint', md: 'Markdown', txt: 'Text', json: 'JSON', html: 'HTML', svg: 'SVG', png: 'PNG', jpg: 'JPEG', jpeg: 'JPEG', gif: 'GIF', webp: 'WebP' };
+export function fileIcon(name) {
   const e = ext(name);
   if (['xlsx', 'csv', 'tsv'].includes(e)) return FileSpreadsheet;
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'heic'].includes(e)) return FileImage;
@@ -52,6 +53,7 @@ export function FileCard({ file, onPreview }) {
         materialized.current = call('files:snippet', threadId, file.name, file.content).catch(error => { materialized.current = null; throw error; });
       }
       const saved = file.path ? file : await materialized.current;
+      if (channel === 'files:preview') return openViewer(threadId, [saved], 0);
       const result = await call(channel, threadId, saved.path);
       done?.(result);
     } catch (error) { toast(error); }
