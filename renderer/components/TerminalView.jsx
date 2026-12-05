@@ -46,6 +46,7 @@ export default function TerminalView() {
     const resized = term.onResize(({ cols, rows }) => { if (id) call('terminal:resize', id, cols, rows).catch(() => {}); });
     const observer = new ResizeObserver(() => { try { fit.fit(); } catch {} });
     observer.observe(box.current);
+    document.fonts?.ready.then(() => { if (live) try { fit.fit(); } catch {} }).catch(() => {});
     const recolor = () => { term.options.theme = theme(); };
     darkScheme.addEventListener('change', recolor);
     return () => {

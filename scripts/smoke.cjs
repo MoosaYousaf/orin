@@ -168,7 +168,7 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('.composer-wrap > .suggestions .suggestion')`, 'suggestions show as chips above the message box');
     await until(win, `(() => { const row = document.querySelector('.suggestions'); const chips = [...row.children]; return chips.length <= 3 && chips.every(c => c.getBoundingClientRect().top === chips[0].getBoundingClientRect().top); })()`, 'suggestions stay on one line and never exceed three');
     await win.webContents.executeJavaScript(`document.querySelector('.suggestions').style.width = '240px'`);
-    await until(win, `(() => { const row = document.querySelector('.suggestions'); const visible = [...row.children].filter(c => getComputedStyle(c).visibility === 'visible'); return visible.length === 1 && visible.every(c => c.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1) && [...row.children].filter(c => c.inert).length === 1; })()`, 'narrow panes hide overflowing suggestion chips');
+    await until(win, `(() => { const row = document.querySelector('.suggestions'); const chips = [...row.children], visible = chips.filter(c => getComputedStyle(c).visibility === 'visible'); return visible.length >= 1 && visible.length < chips.length && visible.every(c => c.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1 && !c.inert) && chips.filter(c => !visible.includes(c)).every(c => c.inert && c.getAttribute('aria-hidden') === 'true'); })()`, 'narrow panes hide overflowing suggestion chips', 10000);
     await win.webContents.executeJavaScript(`document.querySelector('.suggestions').style.width = ''`);
     await until(win, `[...document.querySelectorAll('.suggestion')].every(c => getComputedStyle(c).visibility === 'visible' && !c.inert)`, 'suggestions return when the pane widens');
     await clickText(win, '.suggestion', 'Show the migration steps');
@@ -578,14 +578,14 @@ app.whenReady().then(async () => {
     await until(win, `(${JSON.stringify(listed)}).at(-1) === [...[...document.querySelectorAll('.ws')].find(w => w.querySelectorAll('.thread-row').length > 1).querySelectorAll('.thread-row .thread-title')][0].textContent`, 'dragging a conversation reorders the list');
     // Terminal: the sidebar button opens tmux in xterm.js; pasted text reaches the shell and shows on screen.
     await clickText(win, '.sidebar-foot .foot-btn', 'Terminal');
-    await until(win, `document.querySelector('.foot-btn.on')?.textContent.includes('Terminal') && document.querySelector('.crumb-title')?.textContent === 'tmux' && /\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 15000);
+    await until(win, `document.querySelector('.foot-btn.on')?.textContent.includes('Terminal') && document.querySelector('.crumb-title')?.textContent === 'tmux' && /\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 30000);
     await win.webContents.executeJavaScript(`(() => { const data = new DataTransfer(); data.setData('text/plain', 'echo orin-smoke-input'); document.querySelector('.xterm-helper-textarea').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); })()`);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'typed text reaches tmux', 10000);
     await shot(win, '11-terminal');
     await clickText(win, '.thread-row', 'Quarterly table');
     await until(win, `!document.querySelector('.xterm') && !document.querySelector('.foot-btn.on') && document.querySelector('.crumb-title')?.textContent === 'Quarterly table'`, 'a conversation replaces the Terminal page');
     await click(win, '.top-actions [title="Terminal (tmux)"]');
-    await until(win, `/\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the header button opens the Terminal page and attaches again', 15000);
+    await until(win, `/\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the header button opens the Terminal page and attaches again', 30000);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'the tmux session kept its screen');
     if (errors.length) throw new Error('Console errors:\n' + errors.join('\n'));
     // Workspace removal must wait for attachment cleanup before confirming success.

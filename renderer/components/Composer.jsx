@@ -407,6 +407,9 @@ function SuggestionRow({ suggestions, onPick }) {
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(el);
+    // Font loading can change chip widths without changing the row width.
+    for (const chip of el.children) observer.observe(chip);
+    document.fonts?.ready.then(fit).catch(() => {});
     return () => observer.disconnect();
   }, [suggestions.join('\0')]);
   return <div ref={row} className="suggestions" aria-label="Suggested replies">
