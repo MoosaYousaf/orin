@@ -338,15 +338,15 @@ app.whenReady().then(async () => {
     await click(win, '.chip[title="Choose a model"]');
     await until(win, `!!document.querySelector('.picker-pop .pick-route-label')`, 'model picker opens');
     await shot(win, '2-picker');
-    // A model family closes and opens; a model can be removed from the list and brought back.
+    // A model family closes and opens; a family can be removed from the menu and brought back.
     await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-group-toggle').click()`);
-    await until(win, `document.querySelector('.picker-pop .pick-group-toggle').getAttribute('aria-expanded') === 'false' && !document.querySelector('.picker-pop .pick-group').querySelector('.pick-row')`, 'a model family closes');
+    await until(win, `document.querySelector('.picker-pop .pick-group-toggle').getAttribute('aria-expanded') === 'false' && !document.querySelector('.picker-pop .pick-group').querySelector('.pick-item')`, 'a model family closes');
     await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-group-toggle').click()`);
     await until(win, `document.querySelector('.picker-pop .pick-group-toggle').getAttribute('aria-expanded') === 'true'`, 'a model family opens again');
-    const removed = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.picker-pop .pick-hide'); const label = b.closest('.pick-row').querySelector('.pick-label').textContent; b.click(); return label; })()`);
-    await until(win, `[...document.querySelectorAll('.picker-pop .pick-restore')].some(b => b.textContent === 'Show 1 removed model') && ![...document.querySelectorAll('.picker-pop .pick-label')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'a model is removed from the list');
+    const removed = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.picker-pop .pick-remove'); const name = b.closest('.pick-group').querySelector('.pick-group-toggle span').textContent; b.click(); return name; })()`);
+    await until(win, `document.querySelector('.picker-pop .pick-restore')?.textContent === 'Show 1 removed family' && ![...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'a model family is removed from the menu');
     await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-restore').click()`);
-    await until(win, `!document.querySelector('.picker-pop .pick-restore') && [...document.querySelectorAll('.picker-pop .pick-label')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'removed models come back');
+    await until(win, `!document.querySelector('.picker-pop .pick-restore') && [...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'removed families come back');
     // Overseer: the first item of the model menu. It names the composer chip and hides the effort menu; a model picked by hand turns it off.
     await click(win, '.picker-pop .overseer-item');
     await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer · ') && !document.querySelector('[aria-label="Effort"]') && document.querySelector('.composer textarea').placeholder.startsWith('Message Overseer')`, 'Overseer turns on');

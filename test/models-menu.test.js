@@ -21,17 +21,18 @@ test('Gemini CLI menu: newest of each family and recent models, text models only
   assert.deepEqual(geminiModels({ google }, now).map(m => m.id), ['gemini-3.1-pro-preview', 'gemini-3-flash-preview']);
 });
 
-test('removed models leave the menu, the CLI default stays, and Show brings them back', () => {
+test('a removed model family leaves the menu list; its connection and models stay; Show brings all back', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-hide-'));
   try {
     const store = new Store(path.join(root, 'data.json'));
     const runner = new Runner({ store, secrets: {}, mcp: {}, send() {} });
-    const all = runner.models('claude-code').map(m => m.id);
-    const target = all.find(Boolean);
-    assert.ok(!runner.hideModel('claude-code', target).some(m => m.id === target));
-    assert.ok(runner.models('claude-code').some(m => m.id === ''));
-    assert.throws(() => runner.hideModel('claude-code', ''), /CLI default/);
-    assert.deepEqual(runner.hideModel('claude-code', null, false).map(m => m.id), all);
-    assert.equal(store.data.preferences.hiddenModels['claude-code'], undefined);
+    const models = runner.models('gemini').map(m => m.id);
+    assert.deepEqual(runner.hideFamily('gemini'), ['gemini']);
+    assert.deepEqual(runner.hideFamily('codex'), ['gemini', 'codex']);
+    assert.deepEqual(runner.models('gemini').map(m => m.id), models, 'the family keeps its models for its conversations');
+    assert.ok(runner.connections().some(c => c.id === 'gemini'), 'the connection stays');
+    assert.deepEqual(runner.hideFamily('codex', false), ['gemini']);
+    assert.throws(() => runner.hideFamily('no-such-connection'), /removed/);
+    assert.deepEqual(runner.hideFamily(null, false), []);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

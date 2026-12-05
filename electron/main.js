@@ -296,7 +296,7 @@ const handlers = {
   'run:approve': (approvalId, decision) => runner.answer(approvalId, decision),
   'run:answer': (questionId, answers) => runner.answer(questionId, answers),
   'models:list': id => runner.models(id),
-  'models:hide': (id, model, hidden) => { const models = runner.hideModel(id, model, hidden); changed(); return models; },
+  'models:hide-family': (id, hidden) => { const list = runner.hideFamily(id, hidden); changed(); return list; },
   // Conversations whose title or message text contains the words, for the sidebar search.
   'threads:search': query => {
     const q = String(query || '').trim().toLowerCase().slice(0, 200);

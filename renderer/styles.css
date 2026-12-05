@@ -711,15 +711,12 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .side-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
 .thread-note { margin-left: 6px; color: var(--text-3); font-weight: 400; font-size: 11.5px; }
 
-/* Model families open and close; a model can be removed from the list. */
+/* Model families open and close, and a family can be removed from the menu. */
 .pick-group-toggle { display: inline-flex; align-items: center; gap: 4px; color: inherit; font: inherit; padding: 0; }
 .pick-group-toggle:disabled { opacity: 1; cursor: default; }
-.pick-row { position: relative; }
-.pick-hide { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 20px; height: 20px; border-radius: 5px; color: var(--text-3); }
-.pick-row:hover .pick-hide, .pick-hide:focus-visible { display: grid; }
-.pick-row:hover .pick-id { visibility: hidden; }
-.pick-hide:hover { background: var(--hover); color: var(--text); }
-.pick-restore { font-size: 12px; }
+.pick-group-actions { display: inline-flex; align-items: center; gap: 2px; }
+.pick-remove { opacity: 0; }
+.pick-group:hover .pick-remove, .pick-remove:focus-visible { opacity: 1; }
 
 /* Settings → Subscriptions. */
 .sub-list { display: grid; gap: 8px; }

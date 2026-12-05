@@ -93,10 +93,7 @@ class Runner {
     const { preset } = this.resolve(connectionId);
     if (connectionId === LOCAL_ID) return this.localModels();
     const cached = this.store.data.modelCache[connectionId]?.models;
-    const all = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
-    // Models the user removed from the menu stay out of it (the CLI default always stays).
-    const hidden = new Set(this.store.data.preferences.hiddenModels?.[connectionId] || []);
-    const list = all.filter(m => !m.id || !hidden.has(m.id));
+    const list = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
     return this.catalog ? list.map(m => (m.id && !m.isNew && this.catalog.isNew(m.id) ? { ...m, isNew: true } : m)) : list;
   }
   localModels() { return (this.local?.library.list() || []).map(m => ({ id: m.id, label: `${m.repo.split('/')[1].replace(/-GGUF$/i, '')} · ${m.quant || 'GGUF'}` })); }
@@ -126,19 +123,16 @@ class Runner {
     }
   }
 
-  // Removes a model from a connection's menu, or brings back all removed ones (modelId null). Conversations that use
-  // a removed model keep it.
-  hideModel(connectionId, modelId, hidden = true) {
-    this.resolve(connectionId);
-    const all = { ...(this.store.data.preferences.hiddenModels || {}) };
-    const list = new Set(all[connectionId] || []);
-    if (modelId == null) list.clear();
-    else if (!String(modelId)) throw new Error('The CLI default cannot be removed.');
-    else if (hidden) list.add(String(modelId).slice(0, 200)); else list.delete(String(modelId));
-    if (list.size) all[connectionId] = [...list]; else delete all[connectionId];
-    this.store.data.preferences.hiddenModels = all;
+  // Removes a model family (a connection) from the model menu, or brings back every removed family (connectionId
+  // null). The connection itself stays: conversations that use it keep working, and Settings still lists it.
+  hideFamily(connectionId, hidden = true) {
+    const list = new Set(this.store.data.preferences.hiddenFamilies || []);
+    if (connectionId == null) list.clear();
+    else { this.resolve(connectionId); if (hidden) list.add(connectionId); else list.delete(connectionId); }
+    this.store.data.preferences.hiddenFamilies = [...list];
+    delete this.store.data.preferences.hiddenModels; // the earlier per-model list, never shipped widely
     this.store.save();
-    return this.models(connectionId);
+    return this.store.data.preferences.hiddenFamilies;
   }
 
   // Changing provider drops the CLI session; the next turn replays the transcript instead.

@@ -38,7 +38,6 @@ const readCollapsed = () => { try { return new Set(JSON.parse(localStorage.getIt
 
 function ConnectionGroup({ connection, query, current, onPick }) {
   const preset = useStore(s => s.app.presets[connection.preset]);
-  const hiddenCount = useStore(s => s.app.preferences?.hiddenModels?.[connection.id]?.length || 0);
   const [models, setModels] = useState(preset.models || null);
   const [loading, setLoading] = useState(false);
   const [closed, setClosed] = useState(() => readCollapsed().has(connection.id));
@@ -49,9 +48,9 @@ function ConnectionGroup({ connection, query, current, onPick }) {
     return !was;
   });
   // CLI menus grow from the model catalog or the CLI's own list, so every group asks main for its current list.
-  useEffect(() => { if (connection.ready) call('models:list', connection.id).then(setModels, toast); }, [connection.id, connection.ready, hiddenCount]);
+  useEffect(() => { if (connection.ready) call('models:list', connection.id).then(setModels, toast); }, [connection.id, connection.ready]);
   const load = guard(async () => { setLoading(true); try { const list = await call('models:refresh', connection.id); setModels(list); toast(`${connection.name}: ${list.filter(m => m.id).length} models.`); } finally { setLoading(false); } });
-  const hide = guard(async (id, hidden = true) => setModels(await call('models:hide', connection.id, id, hidden)));
+  const remove = guard(() => call('models:hide-family', connection.id, true));
   const q = query.trim().toLowerCase();
   const visible = (models || []).filter(m => !q || m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q) || connection.name.toLowerCase().includes(q));
   const custom = q && (preset.kind !== 'cli' || preset.customModels) && connection.ready && !visible.some(m => m.id.toLowerCase() === q);
@@ -63,7 +62,10 @@ function ConnectionGroup({ connection, query, current, onPick }) {
         <button className="pick-group-toggle" aria-expanded={open} onClick={toggle} disabled={!!q} title={open ? 'Close this family' : 'Open this family'}>
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<span>{connection.name}</span>
         </button>
-        {connection.ready ? <button className="icon-btn sm" title="Reload models" onClick={load}><RefreshCw size={12} className={loading ? 'spinning' : ''} /></button> : null}
+        <span className="pick-group-actions">
+          {connection.ready ? <button className="icon-btn sm" title="Reload models" onClick={load}><RefreshCw size={12} className={loading ? 'spinning' : ''} /></button> : null}
+          {current.connectionId !== connection.id ? <button className="icon-btn sm pick-remove" title="Remove this family from the menu" aria-label={`Remove ${connection.name} from the menu`} onClick={remove}><X size={12} /></button> : null}
+        </span>
       </div>
       {open ? <>
         {!connection.ready ? <div className="pick-note">{connection.detail}</div> : null}
@@ -71,19 +73,15 @@ function ConnectionGroup({ connection, query, current, onPick }) {
         {visible.map(m => {
           const selected = !current.overseer && current.connectionId === connection.id && current.model === m.id;
           return (
-            <div key={m.id || 'default'} className="pick-row">
-              <button className={`pick-item ${selected ? 'selected' : ''}`} disabled={!connection.ready} onClick={() => onPick(connection.id, m.id)}>
-                <span className="pick-label">{m.label}</span>
-                {m.isNew ? <span className="pick-new">New</span> : null}
-                {m.label !== m.id && m.id ? <span className="pick-id">{m.id}</span> : null}
-                {selected ? <Check size={14} className="pick-check" /> : null}
-              </button>
-              {m.id && !selected ? <button className="pick-hide" title="Remove from this list" aria-label={`Remove ${m.label} from the list`} onClick={() => hide(m.id)}><X size={12} /></button> : null}
-            </div>
+            <button key={m.id || 'default'} className={`pick-item ${selected ? 'selected' : ''}`} disabled={!connection.ready} onClick={() => onPick(connection.id, m.id)}>
+              <span className="pick-label">{m.label}</span>
+              {m.isNew ? <span className="pick-new">New</span> : null}
+              {m.label !== m.id && m.id ? <span className="pick-id">{m.id}</span> : null}
+              {selected ? <Check size={14} className="pick-check" /> : null}
+            </button>
           );
         })}
         {custom ? <button className="pick-item" onClick={() => onPick(connection.id, query.trim())}>Use model <code>{query.trim()}</code></button> : null}
-        {hiddenCount && !q ? <button className="pick-item muted pick-restore" onClick={() => hide(null, false)}>Show {hiddenCount} removed {hiddenCount === 1 ? 'model' : 'models'}</button> : null}
       </> : null}
     </div>
   );
@@ -93,7 +91,11 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
   const [open, setOpen] = useState(false);
   useOpenOn(disabled ? null : openKey, useCallback(() => setOpen(true), []));
   const [query, setQuery] = useState('');
-  const connections = useStore(s => s.app.connections);
+  const all = useStore(s => s.app.connections);
+  const hiddenFamilies = useStore(s => s.app.preferences?.hiddenFamilies) || [];
+  // Removed families leave the menu; the conversation's own family always stays, so its model can still be changed.
+  const connections = all.filter(c => !hiddenFamilies.includes(c.id) || c.id === thread.connectionId);
+  const removed = all.filter(c => hiddenFamilies.includes(c.id) && c.id !== thread.connectionId).length;
   const close = useCallback(() => { setOpen(false); setQuery(''); }, []);
   const ref = useDismiss(open, close);
   const connection = connections.find(c => c.id === thread.connectionId);
@@ -125,6 +127,7 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
               );
             })}
           </div>
+          {removed ? <button className="pick-foot pick-restore" onClick={guard(() => call('models:hide-family', null, false))}>Show {removed} removed {removed === 1 ? 'family' : 'families'}</button> : null}
           <button className="pick-foot" onClick={() => { close(); setUi({ settings: 'models' }); }}>Add API keys or local models…</button>
         </div>
       ) : null}
