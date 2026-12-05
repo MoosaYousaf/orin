@@ -14,7 +14,7 @@ let state = {
   approvals: [], // approval requests and model questions; questions carry `questions`
   // panes: the threads shown side by side; threadId is the active pane. sizes: pane width fractions.
   // terminal: the Terminal page is open. tabs: the page each sidebar tab (chat, code) showed last.
-  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, panes: [], sizes: [], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
+  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, panes: [], sizes: [], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
   voice: { state: 'idle' }, // idle | starting | listening | transcribing; threadId, level (0..1)
@@ -82,7 +82,7 @@ function show(id, split = false) {
   const leaving = view !== state.ui.view;
   // A thread of the other tab starts a new layout there; the tab it leaves keeps its page.
   const panes = leaving ? [id] : panesFor(id, split);
-  setUi({ threadId: id, projectId: null, terminal: false, panes, sizes: panes.length === state.ui.panes.length && !leaving ? state.ui.sizes : equal(panes.length),
+  setUi({ threadId: id, projectId: null, terminal: false, market: false, panes, sizes: panes.length === state.ui.panes.length && !leaving ? state.ui.sizes : equal(panes.length),
     workspaceId: workspace?.id ?? state.ui.workspaceId, view, tabs: leaving ? remembered() : state.ui.tabs });
 }
 
@@ -111,11 +111,12 @@ export function switchView(next) {
     const newest = app.threads.filter(t => inTab(app.workspaces.find(w => w.id === t.workspaceId))).toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
     if (newest) Object.assign(page, { threadId: newest.id, panes: [newest.id], sizes: [1], workspaceId: newest.workspaceId });
   }
-  setUi({ view: next, workspaceId, ...page, tabs });
+  setUi({ view: next, workspaceId, market: false, ...page, tabs });
   if (page.threadId) loadThread(page.threadId).catch(toast);
 }
-export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, workspaceId: id });
-export const openTerminal = () => setUi({ terminal: true, threadId: null, projectId: null });
+export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, workspaceId: id });
+export const openTerminal = () => setUi({ terminal: true, threadId: null, projectId: null, market: false });
+export const openMarket = () => setUi({ market: true, terminal: false, threadId: null, projectId: null });
 export async function openThread(id) {
   show(id);
   await loadThread(id);
@@ -145,6 +146,7 @@ export async function newThread(workspaceId, { split = false } = {}) {
   set(s => ({ threads: { ...s.threads, [thread.id]: thread }, app: { ...s.app, threads: [thread, ...s.app.threads] } }));
   show(thread.id, split);
   await refresh();
+  return thread;
 }
 
 export function start() {

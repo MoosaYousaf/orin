@@ -759,6 +759,23 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .side-search { margin: 0 10px 8px; height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-radius: 7px; border: 1px solid var(--border); color: var(--text-3); }
 .side-search:focus-within { border-color: var(--border-strong); color: var(--text-2); }
 .side-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+
+.market-page { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.market-page .topbar { justify-content: space-between; }
+.market-scroll { overflow: auto; padding: 26px 32px 48px; }
+.market-scroll h1 { margin: 0 0 8px; font-size: 22px; }
+.market-scroll > p { color: var(--text-2); line-height: 1.5; margin: 0 0 22px; }
+.market-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.market-filters input, .market-filters select { min-height: 34px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; }
+.market-filters input { min-width: 180px; flex: 1; }
+.market-count { color: var(--text-3); font-size: 12px; margin: 12px 0; }
+.market-row { display: grid; grid-template-columns: minmax(170px, 1.4fr) minmax(160px, 1fr) minmax(160px, 1fr); gap: 18px; padding: 14px 0; border-top: 1px solid var(--border); }
+.market-identity, .market-access { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; }
+.market-identity strong, .market-identity span { overflow-wrap: anywhere; }
+.market-identity span, .market-access > span { color: var(--text-3); font-size: 12px; }
+.market-meta { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 5px 12px; color: var(--text-2); font-size: 12px; }
+.market-more { margin: 16px 0; }
+@media (max-width: 800px) { .market-row { grid-template-columns: 1fr; gap: 8px; } }
 .thread-note { margin-left: 6px; color: var(--text-3); font-weight: 400; font-size: 11.5px; }
 
 /* Model families open and close, and a family can be removed from the menu. */

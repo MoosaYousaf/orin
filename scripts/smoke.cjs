@@ -68,6 +68,10 @@ fs.writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify({ pr: { number: 12, t
 // Fixed plan limits: the session window is fine, the week is near its cap.
 const inHours = h => Date.now() + h * 3600 * 1000;
 process.env.ORIN_LIMITS_FIXTURE = JSON.stringify({ claude: { plan: 'Claude Pro', windows: [{ id: 'five_hour', label: 'Session (5 hours)', used: 80, resetsAt: inHours(2) }, { id: 'seven_day', label: 'Week', used: 86, resetsAt: inHours(50) }], note: '' } });
+process.env.ORIN_MARKET_FIXTURE = JSON.stringify({ models: [
+  { key: 'catalog:anthropic:claude-opus-5-5', source: 'models.dev', provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5', input: 5, output: 25, context: 200000, release: '2026-12-01', openWeights: false, connectionId: 'claude-code', route: 'subscription', via: 'Claude Code' },
+  { key: 'openrouter:open/test', source: 'OpenRouter', provider: 'open', id: 'open/test', name: 'Open Test', input: 0, output: 0, context: 32000, release: '2026-12-01', openWeights: true, connectionId: null, route: null, via: 'OpenRouter API key' }
+] });
 // A fake speech helper streams words without a microphone.
 process.env.ORIN_SPEECH_HELPER = path.join(__dirname, '../test/fixtures/fake-speech.cjs');
 // The Terminal page runs tmux on its own server, so the user's tmux sessions stay untouched.
@@ -134,6 +138,15 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('.sidebar .ws-name')`, 'sidebar renders');
     await until(win, `document.querySelector('.home p')?.textContent === 'One window for every model you use' && document.querySelector('.home h1')?.textContent === 'Orin' && !!document.querySelector('.home .empty-mark') && !!document.querySelector('.home .btn.primary')`, 'home shows the mark, the name, the one line, and the button');
     await shot(win, '1-home');
+    await clickText(win, '.sidebar-foot .foot-btn', 'Market');
+    await until(win, `document.querySelectorAll('.market-row').length === 2 && document.querySelector('.market-count')?.textContent.includes('2 models')`, 'Market lists both catalogs');
+    await click(win, '.market-filters [aria-label="Weights"]');
+    await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="Weights"]'); el.value = 'open'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await until(win, `document.querySelectorAll('.market-row').length === 1 && document.querySelector('.market-row')?.textContent.includes('Open Test')`, 'Market filters open weights');
+    await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="Weights"]'); el.value = 'all'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await until(win, `document.querySelectorAll('.market-row').length === 2`, 'Market restores both weight groups');
+    await clickText(win, '.market-row .btn', 'Use in a new conversation');
+    await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.includes('Opus')`, 'Market starts a conversation with the chosen model');
     await clickText(win, '.thread-row', 'Parse the release notes');
     await until(win, `document.querySelectorAll('.msg').length === 2 && !!document.querySelector('.prose table')`, 'messages render');
     await until(win, `!!document.querySelector('.top-actions [title="Terminal (tmux)"]') && !['Rename', 'Delete conversation', 'Show folder in Finder'].some(t => document.querySelector(\`.top-actions [title="\${t}"]\`))`, 'the thread header has no rename, delete, or Finder buttons');

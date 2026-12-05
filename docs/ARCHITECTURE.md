@@ -34,6 +34,7 @@ electron/main.js
   ├─ hf.js             local models: Hugging Face search and file list (fit estimate), resumable SHA-256-checked downloads, the Library of downloaded files
   ├─ llama.js          local engine: builds llama.cpp's llama-server from a pinned release, starts it for one model at a time (OpenAI API on 127.0.0.1)
   ├─ models-catalog.js model catalog from models.dev (release dates, prices), once a day; Claude Code's model menu and model strength
+  ├─ market.js         public Market listings from the shared models.dev catalog and OpenRouter's free API (6-hour OpenRouter cache)
   ├─ terminal.js       the Terminal page: a tmux client (`tmux new-session -A -s orin`) in a node-pty pseudo terminal
   ├─ suggest.js        suggested-replies prompt and parsing
   ├─ commands.js       / commands (custom command files and skills, expanded for non-Claude models), @ file search and mentions
@@ -95,7 +96,7 @@ A thread with `overseer: true` gets its model chosen before each turn (`Runner.r
 
 ## Model catalog
 
-`electron/models-catalog.js` downloads `https://models.dev/api.json` (free, no key, about 6 MB) once a day and keeps a short form (id, name, release date, output price, context) for seven providers in `<userData>/models-catalog.json`. A failed download keeps the last copy. It does three jobs. (1) Claude Code has no model list, so its menu is the catalog's Anthropic models: the newest of each family plus everything from the last 90 days. (2) Codex lists its own models through `codex app-server` (`model/list`, no model call). Both lists are saved in `modelCache` and refresh every 6 hours (`Runner.refreshCatalog`) or with the reload button; the menu shows "CLI default" and then the list, and the built-in list stays valid for old conversations (`validateSettings`). (3) A model released in the last 14 days gets a "New" badge, and the Overseer takes each model's strength from its output price (top from $15 per million tokens, mid from $2) and prefers the cheaper model in a strength group.
+`electron/models-catalog.js` downloads `https://models.dev/api.json` (free, no key, about 6 MB) once a day and keeps a short form (id, name, release date, input and output prices, context, open weights) for all providers in `<userData>/models-catalog.json`. A failed download keeps the last copy. The Market page reads the same cache and adds the free OpenRouter listing, fetched when the page opens and refreshed every six hours. It also does three jobs. (1) Claude Code has no model list, so its menu is the catalog's Anthropic models: the newest of each family plus everything from the last 90 days. (2) Codex lists its own models through `codex app-server` (`model/list`, no model call). Both lists are saved in `modelCache` and refresh every 6 hours (`Runner.refreshCatalog`) or with the reload button; the menu shows "CLI default" and then the list, and the built-in list stays valid for old conversations (`validateSettings`). (3) A model released in the last 14 days gets a "New" badge, and the Overseer takes each model's strength from its output price (top from $15 per million tokens, mid from $2) and prefers the cheaper model in a strength group.
 
 ## Local models
 

@@ -24,6 +24,7 @@ const desktop = require('./desktop');
 const { Limits } = require('./limits');
 const { migrateFromHanobi } = require('./rename');
 const { ModelCatalog } = require('./models-catalog');
+const { Market } = require('./market');
 const hf = require('./hf');
 const { Engine, toolPath } = require('./llama');
 const { Terminal } = require('./terminal');
@@ -40,7 +41,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, secrets, mcp, runner, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
+let store, secrets, mcp, runner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -313,6 +314,7 @@ const handlers = {
   'run:approve': (approvalId, decision) => runner.answer(approvalId, decision),
   'run:answer': (questionId, answers) => runner.answer(questionId, answers),
   'models:list': id => runner.models(id),
+  'market:list': force => market.list(!!force),
   'models:hide-family': (id, hidden) => { const list = runner.hideFamily(id, hidden); changed(); return list; },
   // Conversations whose title or message text contains the words, for the sidebar search.
   'threads:search': query => {
@@ -530,6 +532,7 @@ app.whenReady().then(() => {
     if (jobs.some(j => lastStates.get(j.id) !== j.state) || lastStates.size !== jobs.length) { lastStates.clear(); for (const j of jobs) lastStates.set(j.id, j.state); changed(); }
   } });
   runner = new Runner({ store, secrets, mcp, send, files, limits, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id) });
   // Chats used to run read-only whatever their saved access mode said. Once, they move to Ask first (or the closest mode
   // of their provider), so no old chat gets more access than before without a prompt.
   if (!store.data.preferences.chatAccess) {

@@ -6,16 +6,15 @@ const fs = require('node:fs');
 const URL = 'https://models.dev/api.json';
 const DAY = 24 * 60 * 60 * 1000;
 const NEW_DAYS = 14;
-const PROVIDERS = ['anthropic', 'openai', 'google', 'deepseek', 'mistral', 'xai', 'groq'];
 
 // Only the fields Orin uses; the full catalog is about 6 MB.
 function shorten(data) {
   const providers = {};
-  for (const id of PROVIDERS) {
+  for (const id of Object.keys(data || {})) {
     const models = data?.[id]?.models;
-    if (!models) continue;
+    if (!models || !Object.keys(models).length) continue;
     const number = n => Number.isFinite(n) && n >= 0 ? n : null;
-    providers[id] = Object.values(models).filter(m => m && typeof m.id === 'string' && m.id.length <= 200).slice(0, 10000).map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name.slice(0, 200) : m.id, release: typeof m.release_date === 'string' ? m.release_date.slice(0, 40) : '', input: number(m.cost?.input), output: number(m.cost?.output), context: number(m.limit?.context) }));
+    providers[id] = Object.values(models).filter(m => m && typeof m.id === 'string' && m.id.length <= 200).slice(0, 10000).map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name.slice(0, 200) : m.id, release: typeof m.release_date === 'string' ? m.release_date.slice(0, 40) : '', input: number(m.cost?.input), output: number(m.cost?.output), context: number(m.limit?.context), openWeights: m.open_weights === true }));
   }
   return providers;
 }
@@ -60,7 +59,7 @@ class ModelCatalog {
     Object.assign(this, { file, fetch });
     try {
       const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const providers = Object.fromEntries(PROVIDERS.map(id => [id, (Array.isArray(loaded?.providers?.[id]) ? loaded.providers[id] : []).filter(m => m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.release === 'string').map(m => ({ ...m, output: Number.isFinite(m.output) && m.output >= 0 ? m.output : null }))]));
+      const providers = Object.fromEntries(Object.entries(loaded?.providers || {}).map(([id, list]) => [id, (Array.isArray(list) ? list : []).filter(m => m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.release === 'string').map(m => ({ ...m, output: Number.isFinite(m.output) && m.output >= 0 ? m.output : null }))]));
       this.data = { at: Number.isFinite(loaded?.at) ? loaded.at : 0, providers };
     } catch { this.data = { at: 0, providers: {} }; }
   }

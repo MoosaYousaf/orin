@@ -160,7 +160,7 @@ test('review: text extraction is bounded and malformed catalog values are ignore
     const file = path.join(root, 'large.log'); fs.writeFileSync(file, Buffer.alloc(20 * 1024 * 1024, 'a'));
     assert.equal((await extractText(file)).length, 400000);
     const result = shorten({ anthropic: { models: { bad: null, alsoBad: { id: 42 }, good: { id: 'claude-test', name: {}, release_date: [], cost: { output: 'expensive' } } } } });
-    assert.deepEqual(result.anthropic, [{ id: 'claude-test', name: 'claude-test', release: '', input: null, output: null, context: null }]);
+    assert.deepEqual(result.anthropic, [{ id: 'claude-test', name: 'claude-test', release: '', input: null, output: null, context: null, openWeights: false }]);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

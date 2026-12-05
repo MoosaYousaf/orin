@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search } from 'lucide-react';
-import { useStore, setUi, openThread, openInSplit, newThread, deleteThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal } from '../store.js';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, ChartNoAxesCombined } from 'lucide-react';
+import { useStore, setUi, openThread, openInSplit, newThread, deleteThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket } from '../store.js';
 
 const LIMIT = 8;
 const ago = at => {
@@ -162,6 +162,7 @@ export function Sidebar() {
   const shown = workspaces.filter(w => inView(w, view)).toSorted((a, b) => (a.kind === 'chats') - (b.kind === 'chats'));
   const chats = workspaces.find(w => w.kind === 'chats');
   const terminal = useStore(s => s.ui.terminal);
+  const market = useStore(s => s.ui.market);
   const pinned = sorted.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
   const newProject = guard(async () => { const name = await askText('Project name'); if (name === null) return; const p = await call('project:create', name); openProject(p.id); });
   const newWorkspace = guard(async () => { const w = await call('workspace:choose'); if (w) setUi({ workspaceId: w.id }); });
@@ -196,6 +197,7 @@ export function Sidebar() {
         </>}
       </nav>
       <div className="sidebar-foot">
+        <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><ChartNoAxesCombined size={15} /> Market</button>
         <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>
           <SquareTerminal size={15} /> Terminal
         </button>

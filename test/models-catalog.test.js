@@ -19,7 +19,7 @@ const raw = { anthropic: { models: {
 test('catalog: short form, strength from price, and the Claude Code menu of the last year without snapshots', () => {
   const providers = shorten(raw);
   assert.deepEqual(Object.keys(providers), ['anthropic', 'openai']);
-  assert.deepEqual(providers.openai[0], { id: 'gpt-6-astra', name: 'GPT-6 Astra', release: '2026-09-04', input: null, output: 50, context: null });
+  assert.deepEqual(providers.openai[0], { id: 'gpt-6-astra', name: 'GPT-6 Astra', release: '2026-09-04', input: null, output: 50, context: null, openWeights: false });
   assert.deepEqual(['top', 'mid', 'fast', null], [{ output: 40 }, { output: 10 }, { output: 0.5 }, {}].map(tierFromCost));
   assert.deepEqual(claudeModels(providers, now), [{ id: 'claude-fable-5-2', label: 'Fable 5.2', isNew: true }, { id: 'claude-haiku-5-5', label: 'Haiku 5.5' }, { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }]);
 });
