@@ -42,6 +42,7 @@ Status values: `ready`, `in progress`, `done (<commit>)`, `blocked: <reason>`, `
 | B11 | Conversation export and import (JSON and Markdown), from the thread menu. Import makes a new thread that replays the transcript. | Round trip keeps text, tool calls, and files. Unit test. | M | ready |
 | B12 | `/compact` for API and local models: summarize earlier turns with the same model and keep the summary as the replay start. | A long API thread compacts and continues. Unit test with a fake server. | M | ready |
 | B13 | Usage history: a page with tokens and cost per day for each connection, from saved `usage` on replies and catalog prices. | The page shows the last 30 days. | M | ready |
+| B19 | Review the ten remaining moderate advisories in the electron-builder dependency tree and replace or constrain affected build tools without breaking macOS packaging. | `npm audit` has no moderate-or-higher findings, or the remaining findings have documented mitigations and a tracked upstream fix. | M | ready |
 | B14 | Background tasks: verify Stop on a reply against the real Claude Code `interrupt`. This needs one live Haiku test. | The real CLI sends a `result` after `interrupt`, or the 10 s fallback is confirmed. | S | needs-decision (costs quota) |
 | B15 | Overseer phase 2: an `ask_model` tool on Orin's MCP server, so one model can ask another. | — | L | needs-decision (on hold by the user) |
 | B16 | Release v0.7.0. A `v*` tag publishes a public DMG. | — | S | needs-decision (see `orin-next` conditions) |
