@@ -1,3 +1,5 @@
+const { spawn } = require('node:child_process');
+const os = require('node:os');
 const acp = require('./copilot-acp');
 
 // Antigravity runs `agy acp`, the official ACP server, in every mode. The unmodified agy keeps its own sign-in,
@@ -29,4 +31,44 @@ function run({ thread, approve, ...rest }) {
     approve: policy.answer ? undefined : approve, answer: policy.answer });
 }
 
-module.exports = { MODES, run };
+// The models the signed-in account can use: the model option of a new session, which agy fills from the account's plan.
+// The session gets no prompt, so it uses no quota. agy saves even an empty session (about 400 KB), so it is closed
+// and then deleted by its id with `agy conversations clean`; the daily refresh would otherwise leave one each day.
+function listModels({ executable, env, timeout = 30000 }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, ['acp'], { cwd: os.tmpdir(), env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let done = false, models = null, sessionId = null;
+    const timer = setTimeout(() => (models ? end(null, models) : end(new Error('Antigravity did not list its models in time.'))), timeout);
+    const end = (error, value) => {
+      if (done) return;
+      done = true; clearTimeout(timer); child.kill('SIGTERM');
+      if (sessionId) child.once('exit', () => spawn(executable, ['conversations', 'clean', '--yes', sessionId], { env, stdio: 'ignore' }).on('error', () => {}));
+      error ? reject(error) : resolve(value);
+    };
+    const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); };
+    child.stdin.on('error', () => {});
+    child.on('error', error => end(error));
+    child.on('close', code => (models ? end(null, models) : end(new Error(`Antigravity exited with code ${code}.`))));
+    let pending = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        let message; try { message = JSON.parse(line); } catch { continue; }
+        if (message.error && (message.id === 1 || message.id === 2)) return end(new Error(message.error.message || 'Antigravity could not list its models.'));
+        if (message.id === 1) write({ id: 2, method: 'session/new', params: { cwd: os.tmpdir(), mcpServers: [] } });
+        else if (message.id === 2) {
+          const option = (message.result?.configOptions || []).find(o => o.id === 'model');
+          models = (option?.options || []).filter(o => o.value).map(o => ({ id: o.value, label: o.name || o.value, ...(o.value === option.currentValue ? { isDefault: true } : {}) }));
+          sessionId = message.result?.sessionId || null;
+          if (!sessionId) return end(null, models);
+          write({ id: 3, method: 'session/close', params: { sessionId } });
+        } else if (message.id === 3) return end(null, models);
+      }
+    });
+    write({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'orin', title: 'Orin', version: '1' } } });
+  });
+}
+
+module.exports = { MODES, run, listModels };

@@ -7,6 +7,7 @@ const { spawnSync, execFileSync } = require('node:child_process');
 const { Store, migrate } = require('../electron/store');
 const { Draft } = require('../electron/draft');
 const acp = require('../electron/providers/copilot-acp');
+const agyAcp = require('../electron/providers/agy-acp');
 const cli = require('../electron/providers/cli');
 const { command, apply } = cli;
 const { toProvider, replayPrompt, catchUpPrompt, replayLimit } = require('../electron/providers/transcript');
@@ -227,6 +228,11 @@ test('Antigravity: agy acp in every mode; modes set agy options and answer permi
     r = await turn({ mode: 'full' });
     assert.deepEqual([r.options, r.asked.length, r.draft.parts.at(-1).text], [['mode=auto'], 0, 'g-new:yes']);
     assert.deepEqual(cli.signInHint('agy', new Error('Authentication required'), 'antigravity'), { signInCommand: 'agy' });
+    // The model menu is the account's list from a new session, which is then closed and deleted.
+    fs.writeFileSync(log, '');
+    assert.deepEqual(await agyAcp.listModels({ executable: path.join(bin, 'agy'), env: process.env }), [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', isDefault: true }, { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }]);
+    for (let i = 0; i < 50 && !fs.readFileSync(log, 'utf8').includes('clean'); i++) await new Promise(r => setTimeout(r, 50));
+    assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['close g-new', 'conversations clean --yes g-new']);
   } finally { delete process.env.FAKE_AGY_LOG; process.env.HOME = savedHome; cli.cliPath('agy', true); }
 });
 

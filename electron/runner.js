@@ -15,6 +15,7 @@ const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
 const { replayLimit } = require('./providers/transcript');
 const codexServer = require('./providers/codex-server');
+const agyAcp = require('./providers/agy-acp');
 
 const UPDATE_MS = 60;
 const LOCAL_ID = 'orin-local';
@@ -106,6 +107,7 @@ class Runner {
       if (preset.cli === 'claude' && this.catalog) { await this.catalog.refresh({ force: true }); models = this.catalog.claudeModels(); }
       else if (preset.cli === 'gemini' && this.catalog) { await this.catalog.refresh({ force: true }); models = this.catalog.geminiModels(); }
       else if (preset.cli === 'codex') models = await codexServer.listModels({ executable: cli.cliPath('codex'), env: { ...process.env, PATH: cli.searchPath().join(path.delimiter) } });
+      else if (preset.cli === 'agy') models = await agyAcp.listModels({ executable: cli.cliPath('agy'), env: { ...process.env, PATH: cli.searchPath().join(path.delimiter) } });
       if (!models?.length) return this.models(connectionId);
     } else {
       const key = this.secrets.get(`key:${connectionId}`);
@@ -118,7 +120,7 @@ class Runner {
   // Daily: the catalog and the menus of the installed CLIs that can list models. Failures keep the last lists.
   async refreshCatalog() {
     if (this.catalog) await this.catalog.refresh().catch(() => {});
-    for (const c of this.connections().filter(c => c.kind === 'cli' && c.ready && ['claude', 'codex', 'gemini'].includes(presets[c.preset].cli))) {
+    for (const c of this.connections().filter(c => c.kind === 'cli' && c.ready && ['claude', 'codex', 'gemini', 'agy'].includes(presets[c.preset].cli))) {
       const at = this.store.data.modelCache[c.id]?.at || 0;
       if (Date.now() - at > 24 * 60 * 60 * 1000) await this.refreshModels(c.id).catch(() => {});
     }
