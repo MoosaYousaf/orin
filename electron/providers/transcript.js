@@ -40,16 +40,61 @@ function toProvider(messages, format, texts) {
   return out;
 }
 
-// For CLI sessions that cannot resume (branches, provider switches): newest turns first, up to a limit.
-function replayPrompt(messages, prompt, limit = 40000) {
+// Paths of the files that a turn changed: Claude Code edit tools and Codex file changes.
+const FILE_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+function changedFiles(part) {
+  if (part.type !== 'tool') return [];
+  if (FILE_TOOLS.has(part.name)) return [part.input?.file_path || part.input?.notebook_path].filter(p => typeof p === 'string');
+  if (part.name === 'File change' && Array.isArray(part.input)) return part.input.map(c => c?.path).filter(p => typeof p === 'string');
+  return [];
+}
+const diff = (before, after) => [...String(before ?? '').split('\n').map(l => `- ${l}`), ...String(after ?? '').split('\n').map(l => `+ ${l}`)].join('\n');
+
+// A replay line keeps more than the API summary: full text, file edits as diffs, and longer tool input and output.
+function replayParts(parts) {
+  return parts.map(p => {
+    if (p.type === 'text') return p.text;
+    if (p.type === 'file') return `[File ${p.name}]`;
+    if (p.type !== 'tool') return '';
+    const input = p.input || {};
+    if (p.name === 'Edit') return `[Edit ${input.file_path}]\n${clip(diff(input.old_string, input.new_string), 4000)}`;
+    if (p.name === 'MultiEdit') return `[Edit ${input.file_path}]\n${clip((input.edits || []).map(e => diff(e.old_string, e.new_string)).join('\n…\n'), 4000)}`;
+    if (p.name === 'Write') return `[Write ${input.file_path}]\n${clip(input.content, 2000)}`;
+    if (p.name === 'File change' && Array.isArray(p.input)) return p.input.map(c => `[Change ${c?.path}]\n${clip(c?.diff ?? '', 4000)}`).join('\n\n');
+    return `[Tool ${p.name}: ${clip(p.input, 1000)}${p.output !== undefined ? ` → ${clip(p.output, 2000)}` : ''}]`;
+  }).filter(Boolean).join('\n\n');
+}
+
+// Characters of transcript a CLI gets when it cannot resume: a quarter of the model's context window
+// (about 4 characters per token), at least 40,000 and at most 200,000. An unknown window counts as 128k tokens.
+const replayLimit = contextTokens => Math.min(200000, Math.max(40000, Math.round((contextTokens || 128000) * 4 * 0.25)));
+
+// Newest turns first, up to the limit. The list of changed files covers every turn, also the omitted ones.
+function transcript(messages, limit) {
   const lines = [];
-  let size = 0;
-  for (let i = messages.length - 1; i >= 0 && size < limit; i--) {
-    const line = `${messages[i].role === 'user' ? 'User' : 'Assistant'}: ${summary(messages[i].parts)}`;
+  let size = 0, i = messages.length - 1;
+  for (; i >= 0 && size < limit; i--) {
+    const line = `${messages[i].role === 'user' ? 'User' : 'Assistant'}: ${replayParts(messages[i].parts)}`;
     lines.unshift(line);
     size += line.length;
   }
-  return `Continue this earlier conversation. Its transcript is included for context; check the current files before changing them.\n\n${lines.join('\n\n').slice(-limit)}\n\nUser: ${prompt}`;
+  const files = [...new Set(messages.flatMap(m => m.parts.flatMap(changedFiles)))];
+  return [
+    files.length ? `Files changed in this conversation: ${files.join(', ')}` : '',
+    i >= 0 ? `[${i + 1} earlier messages omitted]` : '',
+    lines.join('\n\n').slice(-limit)
+  ].filter(Boolean).join('\n\n');
 }
 
-module.exports = { toProvider, replayPrompt, textOf, summary };
+// For CLI sessions that cannot resume (branches, provider switches, moves).
+function replayPrompt(messages, prompt, limit = 40000) {
+  return `Continue this earlier conversation. Its transcript is included for context; check the current files before changing them.\n\n${transcript(messages, limit)}\n\nUser: ${prompt}`;
+}
+
+// For a resumed CLI session that missed turns on other models: only the missed turns go in.
+function catchUpPrompt(missed, prompt, limit = 40000) {
+  if (!missed.length) return prompt;
+  return `While you were away, this conversation continued with other models. The missed turns follow; check the current files before changing them.\n\n${transcript(missed, limit)}\n\nUser: ${prompt}`;
+}
+
+module.exports = { toProvider, replayPrompt, catchUpPrompt, replayLimit, textOf, summary };

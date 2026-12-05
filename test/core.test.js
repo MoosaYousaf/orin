@@ -9,7 +9,7 @@ const { Draft } = require('../electron/draft');
 const acp = require('../electron/providers/copilot-acp');
 const cli = require('../electron/providers/cli');
 const { command, apply } = cli;
-const { toProvider, replayPrompt } = require('../electron/providers/transcript');
+const { toProvider, replayPrompt, catchUpPrompt, replayLimit } = require('../electron/providers/transcript');
 const { presets, validateSettings } = require('../electron/providers/catalog');
 const git = require('../electron/git');
 const { Runner, ASK_TOOL, validAnswers } = require('../electron/runner');
@@ -226,6 +226,20 @@ test('history replays natively on the same provider and as text elsewhere', () =
   assert.deepEqual(toProvider(history, 'anthropic')[1], native[0]);
   assert.match(toProvider(history, 'openai')[1].content, /\[Tool search: \{"q":"x"\} → y\]/);
   assert.match(replayPrompt(history, 'Next'), /User: Hello[\s\S]*User: Next$/);
+});
+
+test('CLI replay: edits as diffs, changed files, omitted turns, and a limit from the context window', () => {
+  const edit = { role: 'assistant', parts: [{ type: 'text', text: 'Fixed.' }, { type: 'tool', name: 'Edit', input: { file_path: '/w/a.js', old_string: 'let x', new_string: 'const x' }, output: 'ok' }] };
+  const old = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', parts: [{ type: 'text', text: `turn ${i} ${'x'.repeat(2000)}` }] }));
+  const text = replayPrompt([...old, { role: 'user', parts: [{ type: 'text', text: 'fix it' }] }, edit], 'Next', 10000);
+  assert.match(text, /Files changed in this conversation: \/w\/a\.js/);
+  assert.match(text, /\[\d+ earlier messages omitted\]/);
+  assert.match(text, /\[Edit \/w\/a\.js\]\n- let x\n\+ const x/);
+  assert.doesNotMatch(text, /turn 0 /);
+  assert.equal(catchUpPrompt([], 'Next'), 'Next');
+  assert.equal(replayLimit(null), 128000);
+  assert.equal(replayLimit(1000000), 200000);
+  assert.equal(replayLimit(32000), 40000);
 });
 
 test('settings validation accepts listed CLI models and any API model id', () => {

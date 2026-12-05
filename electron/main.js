@@ -282,7 +282,7 @@ const handlers = {
     const thread = store.thread(id);
     const from = store.workspace(thread.workspaceId), to = store.workspace(workspaceId);
     if ((from.kind === 'code') !== (to.kind === 'code')) throw new Error('A conversation moves only between chats and projects, or between code workspaces.');
-    if (from.id !== to.id) store.update(id, { workspaceId, sessionId: null, replay: thread.messages.length > 0 });
+    if (from.id !== to.id) store.update(id, { workspaceId, sessionId: null, replay: thread.messages.length > 0, parked: {}, catchUp: null });
     changed(); send('thread-changed', { threadId: id });
   },
   'thread:rename': (id, title) => { store.update(id, { title: String(title).trim().slice(0, 100) || 'Conversation' }); changed(); },

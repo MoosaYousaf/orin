@@ -60,8 +60,27 @@ test('overseer: the same kind of task stays on the model without a router call; 
   const previous = { connectionId: 'claude-code', model: 'claude-sonnet-5-5', effort: 'medium', kind: 'normal' };
   const same = await decide('rename the helper to parseArgs', { previous, complete, prefs: {} });
   assert.deepEqual([same.model, same.by, calls], ['claude-sonnet-5-5', 'same', 0]);
-  const routed = await decide('debug the flaky test', { previous, complete, prefs: {} });
-  assert.deepEqual([routed.connectionId, routed.model, routed.effort, routed.by, routed.reason, calls], ['codex', 'gpt-6.1-terra', 'medium', 'router', 'Routine edit', 1]);
+  // The router moves to Codex Terra (mid), but Claude has Sonnet (mid) too: a move with no gain in strength is refused.
+  const kept = await decide('debug the flaky test', { previous, complete, prefs: {} });
+  assert.deepEqual([kept.connectionId, kept.model, kept.effort, kept.by, calls], ['claude-code', 'claude-sonnet-5-5', 'medium', 'rules', 1]);
+  // With Claude over the soft limit, the router's move stands.
+  const routed = await decide('debug the flaky test', { previous, complete, prefs: {}, readLimits: limits({ claude: { windows: [{ id: 'five_hour', used: 85 }] } }) });
+  assert.deepEqual([routed.connectionId, routed.model, routed.effort, routed.by, routed.reason, calls], ['codex', 'gpt-6.1-terra', 'medium', 'router', 'Routine edit', 2]);
+});
+
+test('overseer: the rules stay on a connection with a model one tier too strong, but move rather than use a weaker one', () => {
+  const c = (connectionId, model, tier) => ({ id: `${connectionId}::${model}`, connectionId, model, route: 'subscription', tier, price: null });
+  const previous = { connectionId: 'a', model: 'big' };
+  // Normal task (mid wanted): connection a has only a top model, b has a mid one. Staying costs 2, moving costs 2: a wins the tie.
+  assert.equal(overseer.byRules({ kind: 'normal', list: [c('a', 'big', 'top'), c('b', 'mid', 'mid')], use: () => 0, previous }).connectionId, 'a');
+  // Hard task (top wanted): connection a has only a fast model (cost 5), b has a top one (cost 2): b wins.
+  assert.equal(overseer.byRules({ kind: 'hard', list: [c('a', 'small', 'fast'), c('b', 'big', 'top')], use: () => 0, previous }).connectionId, 'b');
+  // No previous connection: no switch cost.
+  assert.equal(overseer.byRules({ kind: 'normal', list: [c('a', 'big', 'top'), c('b', 'mid', 'mid')], use: () => 0 }).connectionId, 'b');
+  const prompt = overseer.routerPrompt({ text: 'x', kind: 'normal', workspaceKind: 'code', list: [c('a', 'big', 'top'), c('b', 'mid', 'mid')], use: () => 0, previous, size: 12 });
+  assert.match(prompt, /a::big .*\| same connection/);
+  assert.match(prompt, /b::mid .*\| switch/);
+  assert.match(prompt, /Conversation so far: 12 messages/);
 });
 
 test('overseer: a wrong, failed, or slow router falls back to the rules', async () => {
@@ -123,4 +142,65 @@ test('overseer: in one strength group the lower price wins; an unknown price com
   const pick = list => overseer.byRules({ kind: 'hard', list, use: () => 0 }).model;
   assert.equal(pick([c('fable', 40), c('opus', 20)]), 'opus');
   assert.equal(pick([c('mystery', null), c('fable', 40)]), 'fable');
+});
+
+test('sessions: leaving a CLI parks its session; coming back resumes it and sends only the missed turns', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { Store } = require('../electron/store');
+  const { Runner } = require('../electron/runner');
+  const cli = require('../electron/providers/cli');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-park-')), bin = path.join(home, '.local/bin'), saved = { HOME: process.env.HOME, ECHO_INPUT: process.env.ECHO_INPUT };
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fixtures/fake-router-claude.cjs'), path.join(bin, 'claude'));
+  fs.chmodSync(path.join(bin, 'claude'), 0o755);
+  Object.assign(process.env, { HOME: home, ECHO_INPUT: '1' });
+  try {
+    cli.cliPath('claude', true); cli.cliPath('codex', true);
+    const store = new Store(path.join(home, 'data.json'));
+    const workspace = store.addWorkspace(fs.mkdtempSync(path.join(os.tmpdir(), 'orin-park-ws-')));
+    const thread = store.addThread(workspace.id, { connectionId: 'claude-code', model: 'claude-opus-5-5', effort: '', mode: 'auto' });
+    let done;
+    const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { enabledConfigs: () => [], claudeConfigs: async () => [] }, send: (c, v) => { if (c === 'run-state' && !v.running) done(v); } });
+    const turn = async text => { const end = new Promise(r => { done = r; }); runner.start(thread.id, { text }); assert.equal((await end).error, undefined); return store.thread(thread.id).messages.at(-1).parts.at(-1).text; };
+    await turn('first question');
+    assert.equal(store.thread(thread.id).sessionId, 'router-session');
+
+    // To Codex: the Claude session is parked with the 2 messages it saw; Codex has no session, so it gets the transcript.
+    runner.setThreadSettings(thread.id, { connectionId: 'codex', model: '' });
+    assert.deepEqual(store.thread(thread.id).parked, { 'claude-code': { sessionId: 'router-session', seen: 2 } });
+    assert.deepEqual([store.thread(thread.id).sessionId, store.thread(thread.id).replay], [null, true]);
+    // Turns on Codex (written directly; no Codex binary here).
+    store.append(thread.id, { role: 'user', parts: [{ type: 'text', text: 'codex question' }] });
+    store.append(thread.id, { role: 'assistant', connectionId: 'codex', parts: [{ type: 'text', text: 'codex answer' }, { type: 'tool', name: 'File change', input: [{ path: 'src/a.js', diff: '-old\n+new' }], output: 'completed' }] });
+
+    // Back to Claude: the parked session resumes with a catch-up from message 2.
+    runner.setThreadSettings(thread.id, { connectionId: 'claude-code', model: 'claude-opus-5-5' });
+    const back = store.thread(thread.id);
+    assert.deepEqual([back.sessionId, back.replay, back.catchUp, back.parked], ['router-session', false, 2, {}]);
+    const reply = await turn('next step');
+    assert.match(reply, /--resume router-session/);
+    assert.match(reply, /While you were away/);
+    assert.match(reply, /codex question[\s\S]*codex answer[\s\S]*\[Change src\/a\.js\][\s\S]*next step/);
+    assert.match(reply, /Files changed in this conversation: src\/a\.js/);
+    assert.doesNotMatch(reply, /first question/);
+    assert.equal(store.thread(thread.id).catchUp, null);
+
+    // A rewind drops every session, parked ones too.
+    runner.setThreadSettings(thread.id, { connectionId: 'codex', model: '' });
+    assert.ok(store.thread(thread.id).parked['claude-code']);
+    await runner.rewind(thread.id, store.thread(thread.id).messages[2].id);
+    assert.deepEqual([store.thread(thread.id).parked, store.thread(thread.id).sessionId, store.thread(thread.id).catchUp], [{}, null, null]);
+  } finally {
+    Object.assign(process.env, saved); if (!saved.ECHO_INPUT) delete process.env.ECHO_INPUT;
+    cli.cliPath('claude', true); cli.cliPath('codex', true);
+  }
+});
+
+test('sessions: a parked session that still waits for its missed turns keeps its old count', () => {
+  const { switchSessions } = require('../electron/runner');
+  // Back on Claude with a catch-up from 2 pending, then away again at 6 messages: Claude still missed everything from 2.
+  const patch = switchSessions({ connectionId: 'claude-code', sessionId: 's1', replay: false, catchUp: 2, parked: { codex: { sessionId: 'c1', seen: 4 } } }, 'codex', 6);
+  assert.deepEqual(patch, { parked: { 'claude-code': { sessionId: 's1', seen: 2 } }, sessionId: 'c1', replay: false, catchUp: 4 });
+  // A thread that waits for a transcript replay has no session to park.
+  assert.deepEqual(switchSessions({ connectionId: 'claude-code', sessionId: null, replay: true }, 'codex', 3), { parked: {}, sessionId: null, replay: true, catchUp: null });
 });

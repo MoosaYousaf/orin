@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { replayPrompt } = require('./transcript');
+const { replayPrompt, catchUpPrompt } = require('./transcript');
 const codexServer = require('./codex-server');
 const copilotAcp = require('./copilot-acp');
 const usage = require('./usage');
@@ -213,11 +213,13 @@ function background(threadId) {
   return session?.alive ? { tasks: session.tasks, busy: session.busy, stopTask: id => session.stopTask(id), end: () => { session.closeInput(); session.kill(); } } : null;
 }
 
-function runTurn({ preset, thread, history, prompt, system, cwd, mcpServers, draft, signal, onSession, approve, question, background: hooks }) {
+function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mcpServers, draft, signal, onSession, approve, question, background: hooks }) {
   const executable = cliPath(preset.cli);
   if (!executable) throw new Error(`${preset.name} is not installed or not on PATH.`);
   let resume = thread.replay ? null : thread.sessionId;
-  const input = thread.replay || (!thread.sessionId && history.length) ? replayPrompt(history, prompt) : prompt;
+  // A new session gets the transcript; a resumed session that missed turns on other models gets only those (catchUp).
+  const input = thread.replay || (!thread.sessionId && history.length) ? replayPrompt(history, prompt, replayLimit)
+    : thread.catchUp != null && thread.catchUp < history.length ? catchUpPrompt(history.slice(thread.catchUp), prompt, replayLimit) : prompt;
   const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
   if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background: hooks });
   if (preset.cli === 'codex' && thread.mode === 'ask') return codexServer.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve, question });

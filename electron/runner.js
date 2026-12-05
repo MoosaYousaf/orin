@@ -13,6 +13,7 @@ const openai = require('./providers/openai');
 const { contextWindow } = require('./providers/usage');
 const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
+const { replayLimit } = require('./providers/transcript');
 const codexServer = require('./providers/codex-server');
 
 const UPDATE_MS = 60;
@@ -135,7 +136,7 @@ class Runner {
     return this.store.data.preferences.hiddenFamilies;
   }
 
-  // Changing provider drops the CLI session; the next turn replays the transcript instead.
+  // Changing provider parks the CLI session (switchSessions); a provider with no parked session gets the transcript.
   // overseer: true lets the Overseer choose the model of each turn; choosing a model by hand turns it off.
   // baseMode keeps the access mode the user chose, so a route through a provider without that mode does not lose it.
   setThreadSettings(threadId, next) {
@@ -150,7 +151,7 @@ class Runner {
     const switched = connectionId !== thread.connectionId;
     const overseerOn = 'overseer' in next ? !!next.overseer : 'model' in next || 'connectionId' in next ? false : !!thread.overseer;
     this.store.update(threadId, { connectionId, ...settings, baseMode: 'mode' in next ? settings.mode : thread.baseMode ?? thread.mode, baseKind: 'mode' in next ? preset.kind : thread.baseKind || this.resolve(thread.connectionId).preset.kind, overseer: overseerOn,
-      ...(overseerOn !== !!thread.overseer ? { route: null } : {}), ...(switched ? { sessionId: null, replay: thread.messages.length > 0 } : {}) });
+      ...(overseerOn !== !!thread.overseer ? { route: null } : {}), ...(switched ? switchSessions(thread, connectionId, thread.messages.length) : {}) });
     this.store.data.preferences.lastModel = { connectionId, ...settings, overseer: overseerOn };
     return this.store.thread(threadId);
   }
@@ -169,13 +170,16 @@ class Runner {
     if (!list.length) return null;
     const router = this.connections().find(c => c.id === overseer.ROUTER.connectionId && c.ready);
     const complete = router ? (prompt, routerSignal) => cli.complete({ preset: presets[router.preset], model: 'haiku', prompt, signal: routerSignal }) : null;
-    const route = await overseer.decide({ text, workspaceKind: workspace.kind, files, previous: thread.route, list, prefs, signal, complete,
+    // With no earlier route (the Overseer was just turned on), the current model counts as the previous one when the
+    // conversation has messages: its session holds the context, so a move has a cost.
+    const previous = thread.route || (history.length ? { connectionId: thread.connectionId, model: thread.model, effort: thread.effort } : null);
+    const route = await overseer.decide({ text, workspaceKind: workspace.kind, files, size: history.length, previous, list, prefs, signal, complete,
       readLimits: name => (this.limits?.supports(name) ? this.limits.get(name) : Promise.resolve(null)) });
     if (!route) return null;
     const { connection, preset } = this.resolve(route.connectionId);
     const switched = route.connectionId !== thread.connectionId;
     const settings = validateSettings(connection, { model: route.model, effort: preset.efforts.includes(route.effort) ? route.effort : '', mode: mapMode(thread.baseMode ?? thread.mode, preset, { kind: thread.baseKind || this.resolve(thread.connectionId).preset.kind }) }, this.models(route.connectionId));
-    this.store.update(threadId, { baseMode: thread.baseMode ?? thread.mode, baseKind: thread.baseKind || this.resolve(thread.connectionId).preset.kind, connectionId: route.connectionId, ...settings, route, ...(switched ? { sessionId: null, replay: history.length > 0 } : {}) });
+    this.store.update(threadId, { baseMode: thread.baseMode ?? thread.mode, baseKind: thread.baseKind || this.resolve(thread.connectionId).preset.kind, connectionId: route.connectionId, ...settings, route, ...(switched ? switchSessions(thread, route.connectionId, history.length) : {}) });
     this.send('thread-changed', { threadId });
     this.send('changed');
     return route;
@@ -206,7 +210,7 @@ class Runner {
       this.assertNoTasks(threadId);
       const index = thread.messages.findIndex(m => m.id === editMessageId && m.role === 'user');
       if (index < 0) throw new Error('Message not found.');
-      this.store.update(threadId, { messages: thread.messages.slice(0, index), sessionId: null, replay: index > 0 });
+      this.store.update(threadId, { messages: thread.messages.slice(0, index), ...dropSessions(index) });
     }
     const history = thread.messages.slice();
     const user = this.store.append(threadId, { role: 'user', parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
@@ -246,12 +250,14 @@ class Runner {
       if (preset.kind === 'cli') {
         // Claude Code takes Orin's instructions as a system prompt; other CLIs have no such option, so they go in the prompt.
         const claude = preset.cli === 'claude';
-        result = await cli.run({ ...common, preset, history, prompt: [claude ? '' : FILE_OUTPUT, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? FILE_OUTPUT : '', cwd: workspace.path,
+        result = await cli.run({ ...common, preset, history, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : FILE_OUTPUT, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? FILE_OUTPUT : '', cwd: workspace.path,
           mcpServers: claude ? await this.mcp.claudeConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs(),
           onSession: id => { if (id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
           question: request => this.question(threadId, { server: preset.name, ...request }),
           background: claude ? this.backgroundHooks(threadId) : undefined });
+        // The resumed session got its missed turns.
+        if (thread.catchUp != null) this.store.update(threadId, { catchUp: null });
       } else {
         // A small local model misuses Orin's own tools (a 0.5B model asked about 50 junk questions in a row), and their
         // text costs about 1,600 tokens of prompt on every first turn. Local models get only the connectors the user added.
@@ -385,7 +391,7 @@ class Runner {
   }
 
   // Rewinds to just before a user message: the conversation, the files, or both. Returns the message text for the composer.
-  // The CLI session continued past that point, so the next turn starts a new session from the transcript.
+  // The CLI sessions continued past that point, so the next turn starts a new session from the transcript.
   async rewind(threadId, messageId, { conversation = true, code = false } = {}) {
     if (this.runs.has(threadId)) throw new Error('Stop the reply first.');
     this.assertNoTasks(threadId);
@@ -398,7 +404,7 @@ class Runner {
       if (!message.checkpoint) throw new Error('This message has no file checkpoint. Checkpoints exist only in Git workspaces.');
       files = await git.restore(this.store.workspace(thread.workspaceId).path, message.checkpoint);
     }
-    if (conversation) this.store.update(threadId, { messages: thread.messages.slice(0, index), sessionId: null, replay: index > 0 });
+    if (conversation) this.store.update(threadId, { messages: thread.messages.slice(0, index), ...dropSessions(index) });
     return { text: message.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n'), files };
   }
   stop(threadId) {
@@ -497,6 +503,18 @@ class Runner {
 }
 
 // The closest access mode a provider has to the one the user chose. CLIs and API models have different modes.
+// Leaving a CLI parks its session with the number of messages it saw. Coming back resumes that session and sends only
+// the missed turns (catchUp), so the CLI keeps its own full context. A parked session that still waits for its missed
+// turns keeps its old count. A rewind, an edit, or a move drops every session (DROP_SESSIONS).
+function switchSessions(thread, connectionId, seen) {
+  const parked = { ...(thread.parked || {}) };
+  if (thread.sessionId && !thread.replay) parked[thread.connectionId] = { sessionId: thread.sessionId, seen: thread.catchUp ?? seen };
+  const back = parked[connectionId];
+  delete parked[connectionId];
+  return back ? { parked, sessionId: back.sessionId, replay: false, catchUp: back.seen } : { parked, sessionId: null, replay: seen > 0, catchUp: null };
+}
+const dropSessions = count => ({ sessionId: null, replay: count > 0, parked: {}, catchUp: null });
+
 function mapMode(mode, preset, previous = preset) {
   if (previous.kind !== 'cli' && preset.kind === 'cli' && mode === 'full') mode = 'ask';
   const available = modesFor(preset);
@@ -506,4 +524,4 @@ function mapMode(mode, preset, previous = preset) {
   return available[0].id;
 }
 
-module.exports = { Runner, mapMode, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };
+module.exports = { Runner, mapMode, switchSessions, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };

@@ -108,7 +108,7 @@ class Store {
     if (index < 0) throw new Error('Message not found.');
     const { id: _id, messages, sessionId, createdAt, updatedAt, title, ...settings } = original;
     const now = Date.now();
-    const branch = { ...settings, id: crypto.randomUUID(), title: `${title} · branch`, sessionId: null, replay: index > 0, messages: structuredClone(messages.slice(0, index)), createdAt: now, updatedAt: now };
+    const branch = { ...settings, id: crypto.randomUUID(), title: `${title} · branch`, sessionId: null, replay: index > 0, parked: {}, catchUp: null, messages: structuredClone(messages.slice(0, index)), createdAt: now, updatedAt: now };
     this.data.threads.unshift(branch);
     this.save();
     return branch;

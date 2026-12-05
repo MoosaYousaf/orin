@@ -9,6 +9,10 @@ const EFFORT_FOR = { quick: 'low', normal: 'medium', hard: 'high' };
 const TIER_FOR = { quick: 'fast', normal: 'mid', hard: 'top' };
 const ROUTER = { connectionId: 'claude-code', model: 'claude-haiku-5-5' };
 const ROUTER_MS = 10000;
+// A move to another connection costs as much as one tier too strong: the new provider reads the whole conversation
+// again with no cache and gets a shorter transcript. So the rules stay on a connection that has a model one tier
+// stronger than needed, but move rather than use a weaker model.
+const SWITCH_COST = 2;
 
 // Strength of the built-in CLI models when the model catalog is not loaded yet (from their prices on 2026-11-09).
 const TIERS = {
@@ -67,28 +71,31 @@ function candidates({ connections, modelsOf, presets, prefs = {}, used = new Set
 const effortFor = (candidate, effort) => (candidate.efforts.includes(effort) ? effort : candidate.efforts.includes('medium') && effort ? 'medium' : '');
 
 // The rules: plans under the soft limit first; then the wanted tier, or the nearest one (a stronger model before a
-// weaker one); then the previous connection; then subscriptions, local, and keys; then the lower price (it uses less
-// of a plan too); then the plan with the most left. An unknown price sorts after known ones.
+// weaker one), plus SWITCH_COST for a move off the previous connection; then the previous connection; then
+// subscriptions, local, and keys; then the lower price (it uses less of a plan too); then the plan with the most left.
+// An unknown price sorts after known ones.
 function byRules({ kind, list, use, previous, soft = 80 }) {
   const want = TIER_RANK[TIER_FOR[kind]];
   const busy = c => (use(c) >= soft ? 1 : 0);
   const distance = c => Math.abs(TIER_RANK[c.tier] - want) * 2 + (TIER_RANK[c.tier] < want ? 1 : 0);
-  const stays = c => (c.connectionId === previous?.connectionId ? 0 : 1);
+  const stays = c => (!previous || c.connectionId === previous.connectionId ? 0 : 1);
+  const cost = c => distance(c) + stays(c) * SWITCH_COST;
   const price = c => c.price ?? Infinity;
   const cheaper = (a, b) => (price(a) === price(b) ? 0 : price(a) < price(b) ? -1 : 1);
-  const sorted = list.slice().sort((a, b) => busy(a) - busy(b) || distance(a) - distance(b) || stays(a) - stays(b) || ROUTE_ORDER[a.route] - ROUTE_ORDER[b.route] || cheaper(a, b) || use(a) - use(b));
+  const sorted = list.slice().sort((a, b) => busy(a) - busy(b) || cost(a) - cost(b) || stays(a) - stays(b) || ROUTE_ORDER[a.route] - ROUTE_ORDER[b.route] || cheaper(a, b) || use(a) - use(b));
   return sorted[0] || null;
 }
 
-function routerPrompt({ text, kind, workspaceKind, list, use, previous }) {
-  const rows = list.map(c => `${c.id} | ${c.label} | strength: ${c.tier}${c.price != null ? ` | $${c.price}/M output` : ''} | plan used: ${Math.round(use(c))}%`).join('\n');
+function routerPrompt({ text, kind, workspaceKind, list, use, previous, size = 0 }) {
+  const rows = list.map(c => `${c.id} | ${c.label} | strength: ${c.tier}${c.price != null ? ` | $${c.price}/M output` : ''} | plan used: ${Math.round(use(c))}%${previous ? (c.connectionId === previous.connectionId ? ' | same connection' : ' | switch') : ''}`).join('\n');
   return [
     'You are the router of Orin, a desktop app with several AI models. Choose the model that answers the user\'s next message.',
     'Rules: choose the cheapest model that will do the task well. Stay on the previous model unless the task needs a different strength. Avoid plans above 80% used. Use high effort only for hard design, debugging, or reasoning; low for quick questions.',
+    'A model marked "switch" is on another connection: it must read the whole conversation again with no cache and loses part of the context. Choose it only when no "same connection" model has the strength the task needs, or the same connection\'s plan is above 80% used.',
     'Reply with JSON only, no other text: {"id": "<candidate id>", "effort": "low|medium|high", "reason": "<at most 8 words>"}',
     '', 'Candidates (id | name | strength | price | plan used):', rows,
     '', `Workspace: ${workspaceKind}. A simple classifier says: ${kind}.`,
-    `Previous model: ${previous ? `${previous.connectionId}::${previous.model}, effort ${previous.effort || 'default'}` : 'none (first message)'}.`,
+    `Previous model: ${previous ? `${previous.connectionId}::${previous.model}, effort ${previous.effort || 'default'}` : 'none (first message)'}. Conversation so far: ${size} messages.`,
     '', 'User message:', '<<<', String(text || '').slice(0, 3000), '>>>'
   ].join('\n');
 }
@@ -105,7 +112,8 @@ function parseRouter(reply, list) {
 
 // Returns { connectionId, model, effort, reason, by: 'same' | 'router' | 'rules', kind }, or null when nothing can run.
 // readLimits(cli) gives a plan reading or null; complete(prompt, signal) runs the router model once.
-async function decide({ text, workspaceKind, files = 0, previous, list, readLimits, complete, prefs = {}, signal }) {
+// size: the number of earlier messages. The router weighs it against a move to another connection.
+async function decide({ text, workspaceKind, files = 0, size = 0, previous, list, readLimits, complete, prefs = {}, signal }) {
   const soft = prefs.softLimit ?? 80, hard = prefs.hardLimit ?? 90;
   const readings = new Map();
   await Promise.all([...new Set(list.map(c => c.cli).filter(Boolean))].map(async cli => {
@@ -123,9 +131,17 @@ async function decide({ text, workspaceKind, files = 0, previous, list, readLimi
 
   if (prefs.router !== 'rules' && complete) {
     try {
-      const reply = await complete(routerPrompt({ text, kind, workspaceKind, list: open, use, previous }), AbortSignal.any([signal, AbortSignal.timeout(ROUTER_MS)].filter(Boolean)));
+      const reply = await complete(routerPrompt({ text, kind, workspaceKind, list: open, use, previous, size }), AbortSignal.any([signal, AbortSignal.timeout(ROUTER_MS)].filter(Boolean)));
       const picked = parseRouter(reply, open);
-      if (picked) return route(picked.pick, picked.effort, picked.reason || 'Chosen by the router', 'router');
+      if (picked) {
+        // A move that gains no strength is refused: a model on the previous connection with at least the chosen tier,
+        // under the soft limit, takes the turn (the previous model first, then the closest tier).
+        const stay = previous && picked.pick.connectionId !== previous.connectionId && open
+          .filter(c => c.connectionId === previous.connectionId && TIER_RANK[c.tier] >= TIER_RANK[picked.pick.tier] && use(c) < soft)
+          .sort((a, b) => (b.model === previous.model) - (a.model === previous.model) || TIER_RANK[a.tier] - TIER_RANK[b.tier])[0];
+        if (stay) return route(stay, picked.effort, 'Same strength here; a move loses the cache', 'rules');
+        return route(picked.pick, picked.effort, picked.reason || 'Chosen by the router', 'router');
+      }
     } catch (error) { if (signal?.aborted) throw error; }
   }
   const pick = byRules({ kind, list: open, use, previous, soft });
@@ -133,4 +149,4 @@ async function decide({ text, workspaceKind, files = 0, previous, list, readLimi
   return route(pick, EFFORT_FOR[kind], `${label}${use(pick) >= soft ? ', other plans are busier' : ''}`, 'rules');
 }
 
-module.exports = { decide, classify, candidates, tierOf, planUse, byRules, parseRouter, routerPrompt, ROUTER, TIERS };
+module.exports = { decide, classify, candidates, tierOf, planUse, byRules, parseRouter, routerPrompt, ROUTER, TIERS, SWITCH_COST };
