@@ -484,6 +484,7 @@ app.whenReady().then(async () => {
     await shot(win, '3-settings');
     // Local models: engine row, search, the file list with a fit rating, a download, and delete.
     await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'On this Mac') && document.querySelector('.local-engine')?.textContent.includes('Local engine')`, 'the Models pane shows the local engine');
+    await until(win, `(() => { const row = document.querySelector('.local-engine'), buttons = [...row.querySelectorAll('.btn')].map(b => b.textContent); return /Needs developer tools/.test(row.textContent) ? buttons.includes('Copy command') && !buttons.includes('Install') && /xcode-select --install|brew install cmake/.test(row.querySelector('code')?.textContent) : buttons.some(b => b === 'Install' || b === 'Unload') || /llama\.cpp/.test(row.textContent); })()`, 'missing build tools replace Install with a command to copy');
     await clickText(win, '.settings .btn', 'Find models');
     await until(win, `document.querySelector('.finder-name')?.textContent === 'acme/tiny-GGUF'`, 'search lists the fake repository');
     await click(win, '.finder-head');

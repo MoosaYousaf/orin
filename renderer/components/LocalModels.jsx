@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, Download, Trash2, X, HardDrive, Cpu, ChevronRight, Heart, ArrowDownToLine } from 'lucide-react';
-import { useStore, call, guard, toast, askConfirm } from '../store.js';
+import { useStore, call, guard, toast, askConfirm, copyText, refresh } from '../store.js';
 
 const GB = 1e9;
 const size = bytes => (bytes >= GB ? `${(bytes / GB).toFixed(bytes >= 10 * GB ? 0 : 1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
@@ -26,10 +26,11 @@ function Engine({ engine }) {
           : installed ? <span>llama.cpp {tag}{server ? ` · ${server.ready ? 'running' : 'loading'} ${server.model.split('/').pop()}` : ' · stopped'}</span>
           : <span>Runs the models on this Mac. Orin builds it once from source (10 to 40 minutes).</span>}
         {install?.error ? <span className="hint warn">{install.error}</span> : null}
-        {!installed && !install && !ready ? <span className="hint warn">Needs {!tools.compiler ? 'the Xcode Command Line Tools (xcode-select --install)' : ''}{!tools.compiler && !tools.cmake ? ' and ' : ''}{!tools.cmake ? 'CMake (brew install cmake)' : ''}.</span> : null}
+        {!installed && !install && !ready ? <span className="hint warn">Needs developer tools: {[!tools.compiler && 'the Xcode Command Line Tools', !tools.cmake && 'CMake'].filter(Boolean).join(' and ')}. Run <code>{tools.command}</code> in Terminal, then select <button className="link" onClick={guard(refresh)}>Check again</button>.</span> : null}
       </div>
       {install && !install.error ? <button className="btn sm" onClick={guard(() => call('local:cancel-install'))}>Cancel</button>
-        : !installed ? <button className="btn sm primary" disabled={!ready} onClick={guard(() => call('local:install-engine'))}>{install?.error ? 'Try again' : 'Install'}</button>
+        : !installed && !ready ? <button className="btn sm" onClick={() => copyText(tools.command, 'Install command')}>Copy command</button>
+        : !installed ? <button className="btn sm primary" onClick={guard(() => call('local:install-engine'))}>{install?.error ? 'Try again' : 'Install'}</button>
         : server ? <button className="btn sm" title="Free the memory the model uses" onClick={guard(() => call('local:unload'))}>Unload</button> : null}
     </div>
   );

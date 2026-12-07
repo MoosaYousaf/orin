@@ -185,3 +185,13 @@ test('overseer: a local model needs a reply or a choice before it may be routed 
   assert.deepEqual(on.map(c => [c.tier, c.price]), [['fast', 0]]);
   assert.equal(overseer.candidates({ connections, modelsOf, presets, used: new Set(['orin-local']) }).length, 1);
 });
+
+test('engine: missing build tools give a Terminal command instead of an install that fails', () => {
+  const library = new Library({ root: tmp('orin-lib-') });
+  const status = which => { const e = new Engine({ dir: tmp('orin-engine-'), library, which }); try { return e.status().tools; } finally { e.close(); } };
+  assert.deepEqual(status(() => null).cmake, false);
+  assert.equal(status(name => (name === 'c++' ? '/x/c++' : null)).command, 'brew install cmake');
+  assert.equal(status(name => (name === 'cmake' ? '/x/cmake' : null)).command, 'xcode-select --install');
+  assert.equal(status(() => null).command, 'xcode-select --install && brew install cmake');
+  assert.equal(status(() => '/x/tool').command, '');
+});

@@ -66,8 +66,13 @@ class Engine {
   status() {
     const { child, ...install } = this.install || {};
     return { installed: this.installed(), tag: this.info?.tag || null, wanted: this.tag, install: this.install ? install : null,
-      tools: { cmake: !!this.which('cmake'), compiler: !!(this.which('c++') || this.which('clang++')) },
+      tools: this.tools(),
       server: this.server ? { model: this.server.modelId, ready: this.server.ready } : null, memory: this.memory };
+  }
+  // The build tools, and the Terminal command that installs the missing ones (empty when none are missing).
+  tools() {
+    const cmake = !!this.which('cmake'), compiler = !!(this.which('c++') || this.which('clang++'));
+    return { cmake, compiler, command: [compiler ? '' : 'xcode-select --install', cmake ? '' : 'brew install cmake'].filter(Boolean).join(' && ') };
   }
   setInstall(patch) { this.install = { ...this.install, ...patch }; this.emit(); }
 
