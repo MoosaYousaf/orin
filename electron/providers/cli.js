@@ -50,10 +50,6 @@ function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpCo
     // --search is a top-level option: the model's own web search tool, which needs no sandbox network access.
     return ['--search', 'exec', '--json', '--skip-git-repo-check', ...access, ...modelArgs, ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...(sessionId ? ['resume', sessionId] : []), '-'];
   }
-  if (cli === 'gemini') {
-    const access = { default: ['--approval-mode', 'default'], read: ['--approval-mode', 'plan'], auto: ['--approval-mode', 'auto_edit'], full: ['--approval-mode', 'yolo'] }[mode];
-    return ['-p', '', '--output-format', 'stream-json', ...access, ...modelArgs, ...(sessionId ? ['--resume', sessionId] : [])];
-  }
   if (cli === 'copilot') {
     const access = { default: [], read: ['--deny-tool=write', '--deny-tool=shell'], auto: ['--allow-tool=write'], full: ['--allow-all'] }[mode];
     // Copilot accepts a caller-chosen session id, so a new session can be resumed by that same id later.
@@ -106,14 +102,6 @@ function apply(cli, event, draft) {
     }
     if (event.type === 'turn.failed') throw new Error(event.error?.message || 'Codex turn failed.');
     if (event.type === 'error') throw new Error(event.message || 'Codex error.');
-  } else if (cli === 'gemini') {
-    if (event.type === 'init') return event.session_id;
-    // Gemini streams assistant text as delta chunks; non-delta messages replace the block.
-    if (event.type === 'message' && event.role === 'assistant') draft.write('text', event.content || '', !!event.delta);
-    if (event.type === 'tool_use') draft.tool({ id: event.tool_id, name: event.tool_name || 'Tool', input: event.parameters });
-    if (event.type === 'tool_result') draft.toolResult(event.tool_id, { output: asText(event.output ?? event.error?.message), isError: event.status === 'error' });
-    if (event.type === 'error') throw new Error(event.message || 'Gemini error.');
-    if (event.type === 'result' && event.status === 'error') throw new Error(event.error?.message || 'Gemini run failed.');
   } else if (cli === 'copilot') {
     const d = event.data || {};
     if (event.type === 'assistant.message_start' && draft.last('text')?.text) draft.parts.push({ type: 'text', text: '' });
@@ -133,7 +121,6 @@ function apply(cli, event, draft) {
 const SIGNED_OUT = {
   claude: /OAuth session expired|Not logged in|Please run \/login|Login expired|Failed to authenticate|Invalid API key · Please run/i,
   codex: /Not logged in|codex login|401 Unauthorized|refresh token .*(expired|already been used|revoked)|token_expired|re-?authenticate/i,
-  gemini: /Not logged in|Please run (the )?Gemini CLI in an interactive terminal|Authentication consent could not be obtained|No valid credentials|credentials.*expired/i,
   copilot: /Not authenticated|Not logged in|please (run|use) \/login|authentication required|401 Unauthorized|Sign in to GitHub/i,
   // A guess from the agy ACP auth methods; a signed-out agy was not seen yet.
   agy: /not authenticated|authentication required|auth(entication)? (is )?required|Log in with Google|not logged in|please (log|sign) in/i
@@ -148,7 +135,7 @@ const LOGIN = { claude: ['auth', 'login', '--claudeai'], codex: ['login'], copil
 function signInHint(name, error, connectionId) {
   if (!error?.signIn && !signedOut(name, error?.message)) return {};
   if (LOGIN[name]) return { signIn: connectionId };
-  return name === 'gemini' || name === 'agy' ? { signInCommand: name } : {};
+  return name === 'agy' ? { signInCommand: name } : {};
 }
 function login(cli, { signal } = {}) {
   const executable = cliPath(cli);

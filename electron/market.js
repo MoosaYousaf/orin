@@ -1,7 +1,7 @@
 // Read-only public market listings. API keys stay in Runner; this module returns only public model metadata.
 const ROUTER_URL = 'https://openrouter.ai/api/v1/models';
 const SIX_HOURS = 6 * 60 * 60 * 1000;
-const PROVIDER_PRESETS = { anthropic: ['anthropic', 'claude-code'], openai: ['openai', 'codex'], google: ['google', 'gemini'], deepseek: ['deepseek'], mistral: ['mistral'], xai: ['xai'], groq: ['groq'] };
+const PROVIDER_PRESETS = { anthropic: ['anthropic', 'claude-code'], openai: ['openai', 'codex'], google: ['google', 'antigravity'], deepseek: ['deepseek'], mistral: ['mistral'], xai: ['xai'], groq: ['groq'] };
 const MAX_BODY = 16 * 1024 * 1024;
 const validNumber = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
 

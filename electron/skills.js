@@ -5,8 +5,8 @@ const path = require('node:path');
 async function skills(cwd) {
   const home = process.env.HOME || '';
   const locations = [
-    ['Claude', path.join(home, '.claude/skills')], ['Codex', path.join(home, '.codex/skills')], ['Gemini', path.join(home, '.gemini/skills')],
-    ...(cwd ? [['Workspace', path.join(cwd, '.agents/skills')], ['Workspace', path.join(cwd, '.claude/skills')], ['Workspace', path.join(cwd, '.gemini/skills')]] : [])
+    ['Claude', path.join(home, '.claude/skills')], ['Codex', path.join(home, '.codex/skills')],
+    ...(cwd ? [['Workspace', path.join(cwd, '.agents/skills')], ['Workspace', path.join(cwd, '.claude/skills')]] : [])
   ];
   const found = await Promise.all(locations.map(async ([source, folder]) => {
     const entries = await fs.readdir(folder, { withFileTypes: true }).catch(() => []);

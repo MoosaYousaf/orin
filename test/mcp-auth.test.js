@@ -5,7 +5,7 @@ const { Mcp, serverUrl } = require('../electron/mcp');
 const { claudeMcpConfig, apply, command, signedOut } = require('../electron/providers/cli');
 const { Draft } = require('../electron/draft');
 
-test('Copilot browser login uses its non-interactive command; Gemini offers an interactive terminal command', async () => {
+test('Copilot browser login uses its non-interactive command; Antigravity offers an interactive terminal command', async () => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const cli = require('../electron/providers/cli');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-copilot-login-'));
@@ -20,12 +20,12 @@ test('Copilot browser login uses its non-interactive command; Gemini offers an i
     await cli.login('copilot');
     assert.equal(fs.readFileSync(marker, 'utf8'), 'signed in');
     assert.equal(signedOut('copilot', 'Not authenticated. Sign in to GitHub.'), true);
-    assert.equal(signedOut('gemini', 'Please run the Gemini CLI in an interactive terminal to log in'), true);
-    assert.equal(signedOut('gemini', 'UNSUPPORTED_CLIENT: This client is no longer supported'), false);
-    assert.equal(cli.LOGIN.gemini, undefined);
+    assert.equal(signedOut('agy', 'Authentication required'), true);
+    assert.equal(signedOut('agy', '5-hour usage limit reached'), false);
+    assert.equal(cli.LOGIN.agy, undefined);
     assert.deepEqual(cli.signInHint('copilot', new Error('Not authenticated'), 'copilot'), { signIn: 'copilot' });
-    assert.deepEqual(cli.signInHint('gemini', new Error('No valid credentials'), 'gemini'), { signInCommand: 'gemini' });
-    assert.deepEqual(cli.signInHint('gemini', new Error('UNSUPPORTED_CLIENT: This client is no longer supported'), 'gemini'), {});
+    assert.deepEqual(cli.signInHint('agy', new Error('Not authenticated'), 'antigravity'), { signInCommand: 'agy' });
+    assert.deepEqual(cli.signInHint('agy', new Error('5-hour usage limit reached'), 'antigravity'), {});
   } finally {
     process.env.HOME = savedHome;
     if (savedMarker === undefined) delete process.env.FAKE_COPILOT_LOGIN; else process.env.FAKE_COPILOT_LOGIN = savedMarker;
@@ -124,7 +124,6 @@ test('Claude gets Orin instructions as a system prompt, and Codex gets its web s
   assert.deepEqual(command('codex', { mode: 'auto' }).slice(0, 2), ['--search', 'exec']);
   assert.equal(signedOut('codex', 'Error: Not logged in. Run codex login.'), true);
   assert.equal(signedOut('codex', 'Rate limit reached'), false);
-  assert.equal(signedOut('gemini', 'Not logged in'), true);
 });
 
 test('a signed-out Claude turn offers Sign in; after the CLI sign-in the same message runs again', async () => {

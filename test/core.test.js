@@ -49,7 +49,7 @@ test('a corrupt data file is kept aside and the app starts empty', () => {
 });
 
 test('CLI prompts never enter argv, so a prompt cannot act as an option', () => {
-  for (const cli of ['claude', 'codex', 'gemini']) {
+  for (const cli of ['claude', 'codex']) {
     const args = command(cli, { model: '', effort: '', mode: 'auto', sessionId: 's1' });
     assert.ok(!args.includes('--dangerously-bypass-approvals-and-sandbox'), cli);
   }
@@ -83,13 +83,6 @@ test('GitHub Copilot: chosen session id, streamed text, reasoning, and tool resu
   assert.throws(() => apply('copilot', { type: 'session.error', data: { message: 'Quota exceeded' } }, new Draft()), /Quota/);
 });
 
-test('Gemini delta chunks join into one text block', () => {
-  const draft = new Draft();
-  for (const content of ['Hel', 'lo wor', 'ld']) apply('gemini', { type: 'message', role: 'assistant', content, delta: true }, draft);
-  apply('gemini', { type: 'result', status: 'success' }, draft);
-  assert.deepEqual(draft.final(), [{ type: 'text', text: 'Hello world' }]);
-});
-
 test('Claude Code stream: deltas, tool calls, and tool results', () => {
   const draft = new Draft();
   assert.equal(apply('claude', { type: 'system', subtype: 'init', session_id: 'abc' }, draft), 'abc');
@@ -107,7 +100,6 @@ test('Claude Code stream: deltas, tool calls, and tool results', () => {
 test('Claude Code ask mode: the prompt is a stdin message, and approval prompts come back as control requests', async () => {
   const args = command('claude', { mode: 'ask' });
   assert.deepEqual(args.slice(args.indexOf('--input-format'), args.indexOf('--input-format') + 4), ['--input-format', 'stream-json', '--permission-prompt-tool', 'stdio']);
-  assert.throws(() => validateSettings({ preset: 'gemini' }, { model: '', mode: 'ask' }), /access mode/);
   // The fake CLI goes in $HOME/.local/bin, which comes first on the search path.
   const home = tmp('orin-home-'), bin = path.join(home, '.local/bin'), savedHome = process.env.HOME;
   fs.mkdirSync(bin, { recursive: true });
@@ -287,7 +279,7 @@ test('CLI replay: edits as diffs, changed files, omitted turns, and a limit from
 });
 
 test('settings validation accepts listed CLI models and any API model id', () => {
-  assert.throws(() => validateSettings({ preset: 'gemini' }, { model: '', effort: 'high', mode: 'auto' }));
+  assert.throws(() => validateSettings({ preset: 'gemini' }, { model: '', mode: 'auto' }), /Unknown connection/);
   assert.throws(() => validateSettings({ preset: 'claude-code' }, { model: 'made-up', effort: '', mode: 'auto' }));
   assert.equal(validateSettings({ preset: 'copilot' }, { model: 'gpt-6-luna', effort: '', mode: 'auto' }).model, 'gpt-6-luna');
   assert.deepEqual(validateSettings({ preset: 'ollama' }, { model: 'qwen3:8b', effort: '', mode: 'ask' }), { model: 'qwen3:8b', effort: '', mode: 'ask' });

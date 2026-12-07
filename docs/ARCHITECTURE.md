@@ -14,7 +14,7 @@ electron/main.js
   │   ├─ draft.js      the only stream reducer: events → message parts
   │   └─ providers/
   │       ├─ catalog.js     presets for every route, access modes, settings validation
-  │       ├─ cli.js         Claude Code / Codex / Gemini / Copilot CLI: argv, prompt on stdin, JSON event parsing
+  │       ├─ cli.js         Claude Code / Codex / Copilot CLI: argv, prompt on stdin, JSON event parsing
   │       ├─ claude-session.js  one Claude Code process per conversation: control requests, background tasks, wake-up turns
   │       ├─ codex-server.js  Codex Ask first through `codex app-server` JSON-RPC
   │       ├─ copilot-acp.js   Copilot Ask first through `copilot --acp` (Agent Client Protocol)
@@ -90,7 +90,7 @@ Orin uses these facts as follows:
 - Quitting asks first when tasks run, because the tasks end with Orin. The install handoff then fails safely and replaces nothing.
 - Deleting the conversation ends its process and tasks.
 
-Codex, Gemini, and Copilot send no such task events, so their turns do not change.
+Codex, Copilot, and Antigravity send no such task events, so their turns do not change.
 
 ## Overseer
 
@@ -140,7 +140,7 @@ The sidebar search filters all conversations (Chat and Code): titles match in th
 
 ## Model menus
 
-Each connection is a model family in the picker; a family closes and opens (saved in `localStorage`). Every ready family reloads: Claude Code and the Gemini CLI from the models.dev catalog (`claudeModels`, `geminiModels`), Codex from `codex app-server`, Antigravity from the model option of an empty `agy acp` session (closed and deleted after), API connections from their `/models` endpoint. A family can be removed from the menu (`preferences.hiddenFamilies`, `models:hide-family`) and brought back with "Show N removed families". The connection stays: Settings lists it, and conversations that use it keep it; the conversation's own family always shows in its menu.
+Each connection is a model family in the picker; a family closes and opens (saved in `localStorage`). Every ready family reloads: Claude Code from the models.dev catalog (`claudeModels`), Codex from `codex app-server`, Antigravity from the model option of an empty `agy acp` session (closed and deleted after), API connections from their `/models` endpoint. A family can be removed from the menu (`preferences.hiddenFamilies`, `models:hide-family`) and brought back with "Show N removed families". The connection stays: Settings lists it, and conversations that use it keep it; the conversation's own family always shows in its menu.
 
 ## Voice input
 

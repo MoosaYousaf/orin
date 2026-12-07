@@ -27,13 +27,12 @@ function setup() {
 }
 
 test('review: provider switches never promote API tool access to unrestricted CLI access', () => {
-  for (const preset of [presets['claude-code'], presets.codex, presets.copilot, presets.gemini]) {
+  for (const preset of [presets['claude-code'], presets.codex, presets.copilot, presets.antigravity]) {
     assert.notEqual(mapMode('full', preset, presets.anthropic), 'full');
     assert.equal(mapMode('full', preset, presets.codex), 'full');
   }
   const args = cli.command('claude', { mode: 'ask' });
   assert.equal(args[args.indexOf('--permission-mode') + 1], 'default');
-  assert.ok(!cli.completeArgs('gemini', 'test').includes('--resume'));
 });
 
 test('review: Stop resolves approvals and questions without running the tool', async () => {

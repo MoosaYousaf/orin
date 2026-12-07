@@ -7,7 +7,7 @@ const { mapMode } = require('../electron/runner');
 const connections = [
   { id: 'claude-code', preset: 'claude-code', name: 'Claude Code', route: 'subscription', ready: true },
   { id: 'codex', preset: 'codex', name: 'Codex', route: 'subscription', ready: true },
-  { id: 'gemini', preset: 'gemini', name: 'Gemini CLI', route: 'subscription', ready: false },
+  { id: 'antigravity', preset: 'antigravity', name: 'Antigravity', route: 'subscription', ready: false },
   { id: 'k1', preset: 'openai', name: 'OpenAI', route: 'key', ready: true }
 ];
 const modelsOf = id => (presets[id]?.models || [{ id: 'gpt-x-mini', label: 'mini' }]);
@@ -17,7 +17,7 @@ const limits = readings => async cli => readings[cli] || null;
 const decide = (text, extra = {}) => overseer.decide({ text, workspaceKind: 'code', list, readLimits: limits({}), prefs: { router: 'rules' }, ...extra });
 
 test('overseer: candidates skip CLI defaults, missing or unused CLIs, paid keys (unless allowed), and excluded models', () => {
-  assert.ok(list.every(c => c.model && c.on && c.connectionId !== 'gemini' && c.connectionId !== 'k1'));
+  assert.ok(list.every(c => c.model && c.on && c.connectionId !== 'antigravity' && c.connectionId !== 'k1'));
   assert.equal(list.length, 8);
   assert.ok(overseer.candidates({ connections, modelsOf, presets, used, prefs: { allowPaid: true } }).some(c => c.connectionId === 'k1'));
   assert.ok(!overseer.candidates({ connections, modelsOf, presets, used, prefs: { exclude: ['codex::gpt-6-luna'] } }).some(c => c.id === 'codex::gpt-6-luna'));
@@ -97,7 +97,7 @@ test('overseer: access modes map to the closest mode of each provider', () => {
   assert.equal(mapMode('auto', presets['claude-code']), 'auto');
   assert.equal(mapMode('auto', presets.anthropic), 'ask');
   assert.equal(mapMode('full', presets.anthropic), 'full');
-  assert.equal(mapMode('ask', presets.gemini), 'default');
+  assert.equal(mapMode('ask', { ...presets.copilot, asks: false }), 'default');
 });
 
 test('overseer: a turn routes through the router model, runs on the chosen model, and the next same task skips the router', async () => {

@@ -167,7 +167,7 @@ function SkillsPanel({ workspaceId }) {
   const [skills, setSkills] = useState(null);
   useEffect(() => { call('skills', workspaceId).then(setSkills, toast); }, [workspaceId]);
   if (!skills) return <p className="muted pad">Loading skills…</p>;
-  if (!skills.length) return <p className="muted pad">No skills found. Skills installed for Claude Code, Codex, or Gemini CLI appear here, and those agents load them on their own.</p>;
+  if (!skills.length) return <p className="muted pad">No skills found. Skills installed for Claude Code or Codex, or in the workspace's .agents/skills folder for Antigravity, appear here, and those agents load them on their own.</p>;
   return (
     <ul className="skills">
       {skills.map(s => <li key={s.path}><div className="skill-name">{s.name}<span className="badge">{s.source}</span></div>{s.description ? <div className="skill-desc">{s.description}</div> : null}</li>)}

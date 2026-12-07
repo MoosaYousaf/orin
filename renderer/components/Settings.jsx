@@ -100,7 +100,7 @@ function ModelsPane() {
 }
 
 // Subscription CLIs, grouped by state: ready (with the plan and its usage windows) and not installed.
-const VENDOR = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google', copilot: 'GitHub', agy: 'Google' };
+const VENDOR = { claude: 'Anthropic', codex: 'OpenAI', copilot: 'GitHub', agy: 'Google' };
 const SIGN_IN = ['claude', 'codex'];
 function PlanUsage({ connection, cli }) {
   const reading = useLimits(connection.id, cli);

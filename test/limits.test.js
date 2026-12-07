@@ -55,8 +55,8 @@ test('limits: one shared refresh, a fresh cache, and the last good numbers kept 
   const changes = [];
   const limits = new Limits({ cliPath: () => '/bin/gh', onChange: (cli, r) => changes.push([cli, r.error || r.windows[0].used]),
     sources: { claude: async ({ gh }) => { calls++; assert.equal(gh, '/bin/gh'); await new Promise(r => setTimeout(r, 10)); if (fail) throw new Error('offline'); return { plan: 'P', windows: [{ id: 'w', used: 10 * calls }] }; } } });
-  assert.equal(limits.supports('gemini'), false);
-  assert.equal(await limits.get('gemini'), null);
+  assert.equal(limits.supports('agy'), false);
+  assert.equal(await limits.get('agy'), null);
   const [a, b] = await Promise.all([limits.get('claude'), limits.get('claude')]);
   assert.equal(a, b);
   assert.equal(calls, 1);
