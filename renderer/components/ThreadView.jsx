@@ -58,7 +58,7 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
       const article = [...(column.current?.querySelectorAll('.msg') || [])].find(el => el.dataset.messageId === searchTarget.messageId);
       if (!article) return;
       pinned.current = false;
-      const ranges = find(article, searchTarget.query);
+      const ranges = find(article, searchTarget.query, { opacity: false });
       (ranges[0]?.startContainer.parentElement || article).scrollIntoView({ block: 'center' });
       if (window.CSS?.highlights) CSS.highlights.set('orin-sidebar-search', new Highlight(...ranges));
     });

@@ -82,6 +82,9 @@ const stopTmux = () => {
   fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`, process.env.ORIN_TMUX_SOCKET), { force: true });
 };
 const { app, BrowserWindow, Menu, nativeTheme, dialog, systemPreferences, clipboard } = require('electron');
+// The smoke window often sits behind other windows. Chromium then throttles timers, animation frames, and resize
+// observers of the page, and steps that wait for a layout pass time out at random.
+for (const flag of ['disable-renderer-backgrounding', 'disable-background-timer-throttling', 'disable-backgrounding-occluded-windows']) app.commandLine.appendSwitch(flag);
 // The microphone first answers "denied", so voice input shows its permission message without a macOS prompt.
 let microphone = 'denied';
 systemPreferences.getMediaAccessStatus = () => microphone;
