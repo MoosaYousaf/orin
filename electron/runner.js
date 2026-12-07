@@ -15,6 +15,8 @@ const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
 const { replayLimit } = require('./providers/transcript');
 const codexServer = require('./providers/codex-server');
+// CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
+const CONNECTOR_CLIS = new Set(['claude', 'codex', 'agy']);
 const agyAcp = require('./providers/agy-acp');
 
 const UPDATE_MS = 60;
@@ -252,7 +254,7 @@ class Runner {
         // Claude Code takes Orin's instructions as a system prompt; other CLIs have no such option, so they go in the prompt.
         const claude = preset.cli === 'claude';
         result = await cli.run({ ...common, preset, history, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : FILE_OUTPUT, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? FILE_OUTPUT : '', cwd: workspace.path,
-          mcpServers: claude ? await this.mcp.claudeConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs(),
+          mcpServers: CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs(),
           onSession: id => { if (id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
           question: request => this.question(threadId, { server: preset.name, ...request }),

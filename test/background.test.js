@@ -12,7 +12,7 @@ const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 const textOf = message => message.parts.filter(p => p.type === 'text').map(p => p.text).join('');
 
 // A runner on a fake Claude Code that has background tasks. `next` waits for an event the runner sends.
-function setup({ mcp = { enabledConfigs: () => [], claudeConfigs: async () => [] } } = {}) {
+function setup({ mcp = { enabledConfigs: () => [], cliConfigs: async () => [] } } = {}) {
   const home = tmp('orin-bg-home-'), bin = path.join(home, '.local/bin'), saved = process.env.HOME;
   fs.mkdirSync(bin, { recursive: true });
   fs.copyFileSync(path.join(__dirname, 'fixtures/fake-claude-tasks.cjs'), path.join(bin, 'claude'));
@@ -66,7 +66,7 @@ test('background tasks: a finished task wakes the session, and its reply is save
 test('background tasks: the next message goes into the same process, settings wait, and Stop ends a task without a wake-up', async () => {
   // Each turn gets a new connector config, as after a token refresh; the waiting process is still reused.
   let refresh = 0;
-  const t = setup({ mcp: { enabledConfigs: () => [], claudeConfigs: async () => [{ name: 'docs', transport: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: `Bearer ${++refresh}` } }] } });
+  const t = setup({ mcp: { enabledConfigs: () => [], cliConfigs: async () => [{ name: 'docs', transport: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: `Bearer ${++refresh}` } }] } });
   try {
     const first = await t.turn('hold');
     const pid = textOf(first).split('=')[1];
@@ -123,7 +123,7 @@ test('background tasks: Stop of a reply keeps the process and its tasks; the lon
 
 test('background tasks: a wake-up turn during the preparation of the next message is saved before that reply', async () => {
   let slow = false;
-  const t = setup({ mcp: { enabledConfigs: () => [], claudeConfigs: async () => { if (slow) await new Promise(r => setTimeout(r, 800)); return []; } } });
+  const t = setup({ mcp: { enabledConfigs: () => [], cliConfigs: async () => { if (slow) await new Promise(r => setTimeout(r, 800)); return []; } } });
   try {
     const first = await t.turn('bg 300');
     const pid = textOf(first).split('=')[1];

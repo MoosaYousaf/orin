@@ -24,11 +24,11 @@ function setup({ model, effort, mode }) {
   };
 }
 
-function run({ thread, approve, ...rest }) {
+function run({ thread, approve, mcpServers = [], ...rest }) {
   const { model = '', effort = '', mode = 'ask' } = thread;
   const policy = MODES[mode] || MODES.ask;
   return acp.run({ ...rest, model, effort, name: 'Antigravity', args: ['acp'], setup: setup({ model, effort, mode: MODES[mode] ? mode : 'ask' }),
-    approve: policy.answer ? undefined : approve, answer: policy.answer });
+    approve: policy.answer ? undefined : approve, answer: policy.answer, mcp: capabilities => acp.acpMcp(mcpServers, capabilities) });
 }
 
 // The models the signed-in account can use: the model option of a new session, which agy fills from the account's plan.

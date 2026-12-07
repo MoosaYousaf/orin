@@ -54,10 +54,10 @@ class Mcp {
     return { ...server, ...(this.secrets.get(`mcp:${id}`) || {}) };
   }
   enabledConfigs() { return this.store.data.mcpServers.filter(s => s.enabled).map(s => this.config(s.id)); }
-  // Claude runs headlessly, so it cannot complete its own /mcp sign-in prompt. Reuse the sign-in
-  // the user approved in Orin. Credentials only enter the CLI's private temporary config, never the renderer.
+  // CLIs run headlessly, so they cannot complete their own MCP sign-in prompts. Reuse the sign-in the user approved
+  // in Orin. Credentials go only to the CLI (a private temporary file, the environment, or stdin), never to argv or the renderer.
   // signIn(server) asks the user and resolves true to open the browser sign-in; onSkip(server, reason) reports a connector left out.
-  async claudeConfigs({ signIn, onSkip } = {}) {
+  async cliConfigs({ signIn, onSkip } = {}) {
     const configs = [];
     for (const server of this.enabledConfigs()) {
       if (!server.oauth || server.transport === 'stdio') { configs.push(server); continue; }

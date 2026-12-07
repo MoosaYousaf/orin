@@ -26,7 +26,7 @@ function cliPath(name, refresh = false) {
   return found;
 }
 
-// OAuth configs are resolved by Mcp.claudeConfigs after the user's Orin sign-in. Unresolved ones stay out.
+// OAuth configs are resolved by Mcp.cliConfigs after the user's Orin sign-in. Unresolved ones stay out.
 function claudeMcpConfig(servers) {
   const mcpServers = {};
   for (const s of servers) {
@@ -36,8 +36,45 @@ function claudeMcpConfig(servers) {
   return { mcpServers };
 }
 
+// Orin connectors for Codex: `-c mcp_servers.<name>.…` overrides. Secret values never enter argv: they go in the
+// environment under ORIN_MCP_SECRET_* names, and argv names only the variables. The model's own shell commands may still
+// see them, unless Codex's shell_environment_policy default excludes (names with KEY, SECRET, or TOKEN) apply. The model
+// can call the connector anyway. A stdio server gets its own variable names through a /bin/sh wrapper,
+// so two servers can use the same name; HTTP headers use env_http_headers.
+function codexMcp(servers = []) {
+  const args = [], env = {}, used = new Set();
+  const toml = value => JSON.stringify(value);
+  servers.forEach((s, i) => {
+    if (s.oauth && s.transport !== 'stdio') return;
+    // The orin_ prefix keeps an override from merging into a server of the same name in ~/.codex/config.toml.
+    let key = `orin_${String(s.name || 'connector').replace(/[^A-Za-z0-9_-]/g, '_')}`;
+    while (used.has(key)) key += '_';
+    used.add(key);
+    const set = (field, value) => args.push('-c', `mcp_servers.${key}.${field}=${value}`);
+    const secret = (part, value) => { const name = `ORIN_MCP_SECRET_${i}_${part}`; env[name] = String(value); return name; };
+    if (s.transport === 'stdio') {
+      const vars = Object.entries(s.env || {}).map(([name, value], j) => [name, secret(`E${j}`, value)]);
+      if (vars.length) {
+        // env takes any variable name; the name is single-quoted, the value comes from the private variable.
+        const assign = vars.map(([name, from]) => `'${name.replace(/'/g, "'\\''")}'="$${from}"`).join(' ');
+        set('command', toml('/bin/sh'));
+        set('args', toml(['-c', `exec /usr/bin/env ${assign} "$0" "$@"`, s.command, ...(s.args || [])]));
+        set('env_vars', toml(vars.map(([, from]) => from)));
+      } else {
+        set('command', toml(s.command));
+        set('args', toml(s.args || []));
+      }
+    } else {
+      set('url', toml(s.url));
+      const headers = Object.entries(s.headers || {});
+      if (headers.length) set('env_http_headers', `{${headers.map(([name, value], j) => `${toml(name)}=${toml(secret(`H${j}`, value))}`).join(',')}}`);
+    }
+  });
+  return { args, env };
+}
+
 // The prompt always goes through stdin, so prompt text can never be parsed as a CLI option.
-function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '' }) {
+function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [] }) {
   const modelArgs = model ? ['--model', model] : [];
   if (cli === 'claude') {
     // The prompt goes to stdin as a stream-json message, and permission prompts and questions come back as control requests.
@@ -48,7 +85,7 @@ function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpCo
   if (cli === 'codex') {
     const access = { default: [], read: ['--sandbox', 'read-only', '-c', 'approval_policy="never"'], auto: ['--sandbox', 'workspace-write', '-c', 'approval_policy="never"'], full: ['--dangerously-bypass-approvals-and-sandbox'] }[mode];
     // --search is a top-level option: the model's own web search tool, which needs no sandbox network access.
-    return ['--search', 'exec', '--json', '--skip-git-repo-check', ...access, ...modelArgs, ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...(sessionId ? ['resume', sessionId] : []), '-'];
+    return ['--search', ...mcpArgs, 'exec', '--json', '--skip-git-repo-check', ...access, ...modelArgs, ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...(sessionId ? ['resume', sessionId] : []), '-'];
   }
   if (cli === 'copilot') {
     const access = { default: [], read: ['--deny-tool=write', '--deny-tool=shell'], auto: ['--allow-tool=write'], full: ['--allow-all'] }[mode];
@@ -219,11 +256,13 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
     : thread.catchUp != null && thread.catchUp < history.length ? catchUpPrompt(history.slice(thread.catchUp), prompt, replayLimit) : prompt;
   const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
   if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background: hooks });
-  if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve });
-  if (preset.cli === 'codex' && thread.mode === 'ask') return codexServer.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve, question });
+  if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve, mcpServers });
+  const codexConfig = preset.cli === 'codex' ? codexMcp(mcpServers) : { args: [], env: {} };
+  Object.assign(env, codexConfig.env);
+  if (preset.cli === 'codex' && thread.mode === 'ask') return codexServer.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve, question, config: codexConfig.args });
   if (preset.cli === 'copilot' && thread.mode === 'ask') return copilotAcp.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve });
   if (preset.cli === 'copilot' && !resume) { resume = crypto.randomUUID(); onSession(resume); }
-  const child = track(spawn(executable, command(preset.cli, { ...thread, sessionId: resume, system }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
+  const child = track(spawn(executable, command(preset.cli, { ...thread, sessionId: resume, system, mcpArgs: codexConfig.args }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
   child.stdin.on('error', () => {});
   child.stdin.end(input);
   let pending = '', stderr = '', failure = null;
@@ -311,4 +350,4 @@ const children = new Set();
 function track(child) { children.add(child); child.once('exit', () => children.delete(child)); child.once('error', () => children.delete(child)); return child; }
 function closeAll() { for (const child of children) child.kill('SIGKILL'); children.clear(); sessions.clear(); }
 
-module.exports = { closeAll, background, claudeMcpConfig, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };
+module.exports = { closeAll, background, claudeMcpConfig, codexMcp, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };

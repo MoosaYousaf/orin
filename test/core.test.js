@@ -476,3 +476,49 @@ test('git: a repository config cannot run a command through core.fsmonitor', asy
     assert.equal(fs.existsSync(marker), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('connectors: a Codex run calls an Orin stdio connector; secrets reach it through the environment, never argv', async () => {
+  const home = tmp('orin-home-'), bin = path.join(home, '.local/bin'), savedHome = process.env.HOME;
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fixtures/fake-codex-mcp.cjs'), path.join(bin, 'codex'));
+  fs.chmodSync(path.join(bin, 'codex'), 0o755);
+  process.env.HOME = home; process.env.FAKE_CODEX_ROOT = path.join(__dirname, '..');
+  const secret = 'sk-orin-test "quoted" $HOME';
+  const servers = [
+    { name: 'notes', transport: 'stdio', command: process.execPath, args: [path.join(__dirname, 'fixtures/notes-server.cjs')], env: { NOTES_KEY: secret } },
+    { name: 'docs', transport: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer tok-secret' } },
+    { name: 'oauth-only', transport: 'http', url: 'https://example.invalid/o', oauth: true }];
+  try {
+    cli.cliPath('codex', true);
+    const draft = new Draft();
+    await cli.run({ preset: presets.codex, thread: { mode: 'auto', model: '', effort: '' }, history: [], prompt: 'read the plan note', cwd: home, mcpServers: servers, draft, signal: new AbortController().signal, onSession() {} });
+    const text = draft.parts.filter(p => p.type === 'text').map(p => p.text).join('');
+    assert.match(text, new RegExp(`orin_notes: Note plan: ship on Friday \\(key ${secret.replace(/[$"()]/g, '\\$&')}\\)`));
+    assert.match(text, /orin_docs: http https:\/\/example\.invalid\/mcp \{"Authorization"="ORIN_MCP_SECRET_1_H0"\}/);
+    assert.doesNotMatch(text.split('\n')[0], /sk-orin-test|tok-secret|oauth-only/);
+    assert.equal(draft.parts.find(p => p.type === 'tool').name, 'orin_notes.read_note');
+  } finally { process.env.HOME = savedHome; delete process.env.FAKE_CODEX_ROOT; cli.cliPath('codex', true); }
+});
+
+test('connectors: an ACP agent gets stdio connectors, and HTTP ones only when it declares HTTP support', () => {
+  const servers = [{ name: 'notes', transport: 'stdio', command: 'node', args: ['n.cjs'], env: { KEY: 'v' } }, { name: 'docs', transport: 'http', url: 'https://x/mcp', headers: { Authorization: 'Bearer t' } }, { name: 'o', transport: 'http', url: 'https://o', oauth: true }];
+  assert.deepEqual(acp.acpMcp(servers, {}), [{ name: 'notes', command: 'node', args: ['n.cjs'], env: [{ name: 'KEY', value: 'v' }] }]);
+  assert.deepEqual(acp.acpMcp(servers, { mcpCapabilities: { http: true } }).map(s => s.name), ['notes', 'docs']);
+  assert.deepEqual(acp.acpMcp(servers, { mcpCapabilities: { http: true } })[1].headers, [{ name: 'Authorization', value: 'Bearer t' }]);
+});
+
+test('connectors: Antigravity receives Orin stdio connectors in session/new', async () => {
+  const home = tmp('orin-home-'), bin = path.join(home, '.local/bin'), log = path.join(home, 'agy.log'), savedHome = process.env.HOME;
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fixtures/fake-agy.cjs'), path.join(bin, 'agy'));
+  fs.chmodSync(path.join(bin, 'agy'), 0o755);
+  fs.writeFileSync(log, '');
+  process.env.HOME = home; process.env.FAKE_AGY_LOG = log;
+  try {
+    cli.cliPath('agy', true);
+    await cli.run({ preset: presets.antigravity, thread: { mode: 'full', model: '', effort: '' }, history: [], prompt: 'write', cwd: home, draft: new Draft(), signal: new AbortController().signal, onSession() {},
+      mcpServers: [{ name: 'notes', transport: 'stdio', command: 'node', args: ['n.cjs'], env: { KEY: 'v' } }, { name: 'docs', transport: 'http', url: 'https://x/mcp', headers: {} }] });
+    const line = fs.readFileSync(log, 'utf8').split('\n').find(l => l.startsWith('mcp '));
+    assert.deepEqual(JSON.parse(line.slice(4)), [{ name: 'notes', command: 'node', args: ['n.cjs'], env: [{ name: 'KEY', value: 'v' }] }]);
+  } finally { delete process.env.FAKE_AGY_LOG; process.env.HOME = savedHome; cli.cliPath('agy', true); }
+});

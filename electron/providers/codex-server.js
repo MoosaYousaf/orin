@@ -27,8 +27,8 @@ function apply(method, params, draft) {
   else if (method === 'turn/completed' && params.turn?.status === 'failed') throw new Error(params.turn.error?.message || 'Codex turn failed.');
 }
 
-function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, question }) {
-  const child = spawn(executable, ['app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, question, config = [] }) {
+  const child = spawn(executable, [...config, 'app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
   const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + '\n'); };
   const calls = new Map(); // request id -> { resolve, reject }

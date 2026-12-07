@@ -11,6 +11,7 @@ const log = line => fs.appendFileSync(process.env.FAKE_AGY_LOG, line + '\n');
 let prompt = null;
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line);
+  if ((m.method === 'session/new' || m.method === 'session/load') && m.params.mcpServers?.length) log(`mcp ${JSON.stringify(m.params.mcpServers)}`);
   if (m.method === 'initialize') out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
   else if (m.method === 'session/new') out({ id: m.id, result: { sessionId: 'g-new', configOptions: [{ id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }] }] } });
   else if (m.method === 'session/close') { log(`close ${m.params.sessionId}`); out({ id: m.id, result: {} }); }

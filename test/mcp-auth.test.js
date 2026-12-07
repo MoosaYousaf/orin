@@ -96,15 +96,15 @@ test('Claude gets approved OAuth connectors and refreshed tokens through its pri
   try {
     // Skip leaves the connector out of the turn and says why; Sign in runs the browser sign-in and includes it.
     const skipped = [];
-    assert.deepEqual(await mcp.claudeConfigs({ signIn: async () => false, onSkip: (s, reason) => skipped.push(`${s.name}: ${reason}`) }), []);
+    assert.deepEqual(await mcp.cliConfigs({ signIn: async () => false, onSkip: (s, reason) => skipped.push(`${s.name}: ${reason}`) }), []);
     assert.deepEqual(skipped, ['OpenMarkets: sign-in skipped']);
     const asked = [];
-    const signedIn = await mcp.claudeConfigs({ signIn: async s => { asked.push(s.name); return true; } });
+    const signedIn = await mcp.cliConfigs({ signIn: async s => { asked.push(s.name); return true; } });
     assert.deepEqual(asked, ['OpenMarkets']);
     assert.equal(signedIn[0].headers.Authorization, 'Bearer first-access');
     assert.equal(mcp.statuses().charts.state, 'connected');
     token = 'refreshed-access'; // The old access token is now rejected by the remote server.
-    const configs = await mcp.claudeConfigs();
+    const configs = await mcp.cliConfigs();
     assert.ok(refreshes >= 1);
     const config = claudeMcpConfig(configs).mcpServers.OpenMarkets;
     assert.deepEqual(config, { type: 'http', url: base + '/', headers: { Authorization: 'Bearer refreshed-access' } });
@@ -113,7 +113,7 @@ test('Claude gets approved OAuth connectors and refreshed tokens through its pri
     assert.ok(calls.includes('tools/list'));
     assert.deepEqual((await mcp.tools()).map(t => t.qualified), ['openmarkets__chart_status']);
     store.data.mcpServers[0].enabled = false;
-    assert.deepEqual(await mcp.claudeConfigs(), []);
+    assert.deepEqual(await mcp.cliConfigs(), []);
   } finally { await mcp.closeAll(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
@@ -157,7 +157,7 @@ function reply() {
     const workspace = store.addWorkspace(fs.mkdtempSync(path.join(os.tmpdir(), 'orin-signin-ws-')));
     const thread = store.addThread(workspace.id, { connectionId: 'claude-code', model: 'claude-opus-5-5', effort: '', mode: 'full' });
     let done;
-    const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { enabledConfigs: () => [], claudeConfigs: async () => [] }, send: (c, v) => { if (c === 'run-state' && !v.running) done(v); } });
+    const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { enabledConfigs: () => [], cliConfigs: async () => [] }, send: (c, v) => { if (c === 'run-state' && !v.running) done(v); } });
     const turn = async options => { const end = new Promise(r => { done = r; }); runner.start(thread.id, options); await end; return store.thread(thread.id).messages; };
     let messages = await turn({ text: 'split the indicator' });
     assert.equal(messages.at(-1).signIn, 'claude-code');

@@ -46,7 +46,15 @@ const effortArgs = (model, effort) => effort && model && model !== 'auto' ? ['--
 
 // args, name, setup(request, session, sessionId), and answer are for other ACP agents; the defaults are Copilot's.
 // answer: 'allow' or 'deny' for every permission request when there is no approve (a mode without "Ask first").
-function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup }) {
+// Orin connectors for an ACP agent (session/new and session/load). stdio is in every ACP agent; HTTP only when the agent
+// declares mcpCapabilities.http. The values go through stdin.
+function acpMcp(servers = [], capabilities = {}) {
+  const pairs = obj => Object.entries(obj || {}).map(([name, value]) => ({ name, value: String(value) }));
+  return servers.flatMap(s => (s.transport === 'stdio' ? [{ name: s.name, command: s.command, args: s.args || [], env: pairs(s.env) }]
+    : !s.oauth && capabilities.mcpCapabilities?.http ? [{ type: 'http', name: s.name, url: s.url, headers: pairs(s.headers) }] : []));
+}
+
+function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup, mcp = () => [] }) {
   args ||= ['--acp', '--disable-client-telemetry', ...(model ? ['--model', model] : []), ...effortArgs(model, effort)];
   const child = spawn(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
@@ -115,15 +123,15 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
   signal.addEventListener('abort', stop, { once: true });
 
   const turn = (async () => {
-    await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'orin', title: 'Orin', version: '1' } });
+    const init = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'orin', title: 'Orin', version: '1' } });
     let session;
     if (resume) {
       loading = true;
-      session = await request('session/load', { sessionId: resume, cwd, mcpServers: [] });
+      session = await request('session/load', { sessionId: resume, cwd, mcpServers: mcp(init?.agentCapabilities || {}) });
       loading = false;
       sessionId = resume;
     } else {
-      session = await request('session/new', { cwd, mcpServers: [] });
+      session = await request('session/new', { cwd, mcpServers: mcp(init?.agentCapabilities || {}) });
       sessionId = session.sessionId;
     }
     onSession(sessionId);
@@ -146,4 +154,4 @@ async function copilotSetup(request, session, sessionId) {
   if (session?.configOptions?.some(o => o.id === 'allow_all' && o.currentValue === 'on')) await request('session/set_config_option', { sessionId, configId: 'allow_all', value: 'off' });
 }
 
-module.exports = { effortArgs, apply, choose, run };
+module.exports = { acpMcp, effortArgs, apply, choose, run };
