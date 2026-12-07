@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { tail, lastMatch } = require('./providers/usage');
+const codexServer = require('./providers/codex-server');
 
 // Plan limits of the CLI subscriptions: how much of each usage window is used, and when it resets.
 // Shape: { plan, windows: [{ id, label, used (percent), left?, total?, resetsAt (ms) }], note?, at, error? }.
@@ -34,8 +35,20 @@ async function claude({ token = claudeToken, fetch = globalThis.fetch } = {}) {
   return { plan: auth.subscriptionType ? `Claude ${auth.subscriptionType[0].toUpperCase()}${auth.subscriptionType.slice(1)}` : 'Claude', windows, note: extra };
 }
 
+// A Codex reading from either source. Windows that reset already read 0. Times are Unix seconds.
+function codexReading({ plan, windows, credits }, now) {
+  return {
+    plan: plan ? `ChatGPT ${plan[0].toUpperCase()}${plan.slice(1)}` : 'Codex',
+    windows: windows.filter(w => w.window).map(({ id, window: w }) => {
+      const resetsAt = w.resetsAt ? w.resetsAt * 1000 : null, reset = resetsAt && resetsAt < now;
+      return { id, label: span(w.minutes), used: reset ? 0 : percent(w.used), resetsAt: reset ? null : resetsAt };
+    }),
+    note: credits?.has && !credits.unlimited && Number(credits.balance) ? `Credits: ${Math.floor(Number(credits.balance))}` : ''
+  };
+}
+
 // Codex writes rate_limits with every token_count event of its session logs. The newest log has the newest numbers.
-function codex({ home = process.env.CODEX_HOME || path.join(process.env.HOME || '', '.codex'), now = Date.now() } = {}) {
+function codexLogs(home, now) {
   const root = path.join(home, 'sessions');
   const newest = dir => { try { return fs.readdirSync(dir).sort().reverse(); } catch { return []; } };
   const logs = [];
@@ -47,15 +60,31 @@ function codex({ home = process.env.CODEX_HOME || path.join(process.env.HOME || 
   for (const file of logs.slice(0, 20)) {
     const limits = lastMatch(tail(file), e => e.type === 'event_msg' && e.payload?.type === 'token_count' && e.payload.rate_limits?.primary && e.payload.rate_limits);
     if (!limits) continue;
-    // A window that reset after the log was written starts again at 0.
-    const windows = ['primary', 'secondary'].filter(k => limits[k]).map(k => {
-      const w = limits[k], resetsAt = w.resets_at ? w.resets_at * 1000 : null;
-      return { id: k, label: span(w.window_minutes), used: resetsAt && resetsAt < now ? 0 : percent(w.used_percent), resetsAt: resetsAt && resetsAt < now ? null : resetsAt };
-    });
-    const credits = limits.credits?.has_credits && !limits.credits.unlimited && Number(limits.credits.balance) ? `Credits: ${Math.floor(Number(limits.credits.balance))}` : '';
-    return { plan: limits.plan_type ? `ChatGPT ${limits.plan_type[0].toUpperCase()}${limits.plan_type.slice(1)}` : 'Codex', windows, note: credits };
+    const win = w => w && { used: w.used_percent, minutes: w.window_minutes, resetsAt: w.resets_at };
+    return codexReading({ plan: limits.plan_type, windows: [{ id: 'primary', window: win(limits.primary) }, { id: 'secondary', window: win(limits.secondary) }],
+      credits: limits.credits && { has: limits.credits.has_credits, unlimited: limits.credits.unlimited, balance: limits.credits.balance } }, now);
   }
-  throw new Error('Codex usage shows after the first Codex reply.');
+  return null;
+}
+
+// First the account itself through `codex app-server` (account/rateLimits/read: no model call, works before any reply).
+// When that fails (an older Codex, offline), the newest session log.
+async function codex({ home = process.env.CODEX_HOME || path.join(process.env.HOME || '', '.codex'), now = Date.now(), live = null } = {}) {
+  let failure = null;
+  if (live) {
+    try {
+      const limits = await live();
+      if (limits?.primary) {
+        const win = w => w && { used: w.usedPercent, minutes: w.windowDurationMins, resetsAt: w.resetsAt };
+        return codexReading({ plan: limits.planType, windows: [{ id: 'primary', window: win(limits.primary) }, { id: 'secondary', window: win(limits.secondary) }],
+          credits: limits.credits && { has: limits.credits.hasCredits, unlimited: limits.credits.unlimited, balance: limits.credits.balance } }, now);
+      }
+      failure = 'Codex returned no usage windows for this account';
+    } catch (error) { failure = `Codex could not read the plan usage (${String(error.message || error).split('\n')[0]})`; }
+  }
+  const logged = codexLogs(home, now);
+  if (logged) return logged;
+  throw new Error(`${failure ? `${failure}, and` : 'Codex is not installed where Orin can run it, and'} no Codex session log has usage yet. Orin reads it again each time Settings opens and after each Codex reply.`);
 }
 
 // GitHub's Copilot account endpoint, through the gh sign-in. Quotas are monthly.
@@ -82,6 +111,11 @@ class Limits {
     this.loading = new Map(); // cli -> promise
   }
   supports(cli) { return !!this.sources[cli]; }
+  // A free account read through the CLI itself, where the CLI has one.
+  live(cli) {
+    const executable = cli === 'codex' && this.cliPath('codex');
+    return executable ? () => codexServer.rateLimits({ executable, env: { ...process.env, PATH: require('./providers/cli').searchPath().join(path.delimiter) } }) : null;
+  }
   async get(cli, { force = false } = {}) {
     if (!this.supports(cli)) return null;
     const cached = this.cache.get(cli);
@@ -89,7 +123,7 @@ class Limits {
     if (!this.loading.has(cli)) {
       const job = (async () => {
         let reading;
-        try { reading = { ...await this.sources[cli]({ gh: this.cliPath('gh') }), at: Date.now() }; }
+        try { reading = { ...await this.sources[cli]({ gh: this.cliPath('gh'), live: this.live(cli) }), at: Date.now() }; }
         catch (error) { reading = { ...(cached && !cached.error ? cached : { windows: [] }), error: error.message || String(error), at: Date.now() }; }
         this.cache.set(cli, reading);
         this.onChange(cli, reading);

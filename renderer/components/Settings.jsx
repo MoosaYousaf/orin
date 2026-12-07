@@ -104,7 +104,7 @@ const VENDOR = { claude: 'Anthropic', codex: 'OpenAI', copilot: 'GitHub', agy: '
 const SIGN_IN = ['claude', 'codex'];
 function PlanUsage({ connection, cli }) {
   const reading = useLimits(connection.id, cli);
-  if (!reading) return <span className="plan-note">No plan reading for this CLI.</span>;
+  if (!reading) return <span className="plan-note">{connection.name} has no free source of plan usage that Orin can read.</span>;
   if (reading.error && !reading.windows?.length) return <span className="plan-note">{reading.error}</span>;
   return (
     <div className="plan-windows">
