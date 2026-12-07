@@ -7,6 +7,8 @@ import { call } from '../store.js';
 // Orin's commands run in the app for every model; file commands go to the model (Claude Code runs its own).
 export const BUILTINS = [
   { name: 'clear', description: 'Start a new conversation with the same model. This one stays in the sidebar.' },
+  // send: the command goes to the model as a message; the main process handles it.
+  { name: 'compact', description: 'Summarize the earlier turns to free context. API, local models, and Claude Code.', hint: '[focus]', send: true },
   { name: 'model', description: 'Choose the model.' },
   { name: 'effort', description: 'Choose the effort level.' },
   { name: 'access', description: 'Choose the access mode.' },
@@ -19,7 +21,7 @@ export const BUILTINS = [
 ];
 export const builtin = text => {
   const match = text.trim().match(/^\/(\w+)(?:\s+([\s\S]*))?$/);
-  const command = match && BUILTINS.find(c => c.name === match[1]);
+  const command = match && BUILTINS.find(c => c.name === match[1] && !c.send);
   return command ? { name: command.name, args: (match[2] || '').trim() } : null;
 };
 

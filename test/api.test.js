@@ -141,3 +141,54 @@ test('suggested replies: one extra request after an API reply, saved on that rep
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('/compact: an API thread summarizes with the same model, then continues from the summary only', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-compact-'));
+  const requests = [];
+  // Echoes the last user message, except that a summary request gets a fixed summary.
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      const request = JSON.parse(body);
+      requests.push(request);
+      const last = request.messages.at(-1).content;
+      const reply = /^Summarize this conversation/.test(last) ? 'SUMMARY: the user is planning a Friday release.' : `echo ${last}`;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: reply }, finish_reason: 'stop' }] })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const store = new Store(path.join(root, 'data.json'));
+  const secrets = memorySecrets();
+  const mcp = new Mcp({ store, secrets, openExternal: () => {}, onChange: () => {} });
+  let done;
+  const runner = new Runner({ store, secrets, mcp, send: (channel, value) => { if (channel === 'run-state' && !value.running) done(value); } });
+  const turn = text => { const end = new Promise(r => { done = r; }); runner.start(thread.id, { text }); return end; };
+  store.data.connections.push({ id: 'k', preset: 'custom', name: 'Fake', baseURL: `http://127.0.0.1:${server.address().port}/v1` });
+  const workspace = store.addWorkspace(root);
+  const thread = store.addThread(workspace.id, { connectionId: 'k', model: 'fake-model', effort: '', mode: 'ask' });
+  try {
+    assert.throws(() => runner.start(thread.id, { text: '/compact' }), /nothing to compact/);
+    for (const text of ['one', 'two', 'three']) await turn(text);
+    await turn('/compact the release');
+    const compacted = store.thread(thread.id).messages.at(-1);
+    assert.equal(compacted.compact, true);
+    assert.equal(compacted.parts.at(-1).text, 'SUMMARY: the user is planning a Friday release.');
+    const summaryRequest = requests.at(-1);
+    assert.equal(summaryRequest.tools, undefined);
+    assert.match(summaryRequest.messages.at(-1).content, /Focus: the release/);
+    assert.ok(summaryRequest.messages.some(m => m.content === 'echo two'));
+    await turn('four');
+    const next = requests.at(-1).messages.filter(m => m.role !== 'system');
+    assert.deepEqual(next.map(m => m.role), ['user', 'assistant', 'user']);
+    assert.match(next[0].content, /^Summary of the earlier conversation:\n\nSUMMARY: the user is planning a Friday release\.$/);
+    assert.equal(next[2].content, 'four');
+    assert.ok(!JSON.stringify(next).includes('echo two'));
+    assert.equal(store.thread(thread.id).messages.at(-1).parts.at(-1).text, 'echo four');
+    // A second /compact summarizes from the first summary on.
+    await turn('/compact');
+    assert.match(requests.at(-1).messages.find(m => m.role === 'user').content, /^Summary of the earlier conversation/);
+  } finally { server.close(); }
+});

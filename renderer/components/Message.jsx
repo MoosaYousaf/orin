@@ -274,6 +274,7 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
         {message.signIn && onSignIn && !busy ? <SignInButton onSignIn={() => onSignIn(message)} /> : null}
         {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}
       {!message.parts.length && !message.error ? <div className="muted">No response.</div> : null}
+      {message.compact ? <div className="msg-note">Earlier turns are summarized. From here the model sees this summary and the turns after it.</div> : null}
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}
       {textOf(message) ? <div className="msg-actions start"><CopyAction message={message} /><DownloadAction message={message} /></div> : null}
     </article>

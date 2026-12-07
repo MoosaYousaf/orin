@@ -30,8 +30,19 @@ function userContent(message, format, texts = new Map()) {
   return [...images.map(i => ({ type: 'image_url', image_url: { url: `data:${i.mediaType};base64,${i.data}` } })), { type: 'text', text }];
 }
 
+// /compact on an API or local model saves the model's summary as a reply with compact: true. Later turns start from
+// the newest summary: it becomes the first user message, and only the turns after it follow.
+const COMPACT = /^\/compact(?:\s|$)/;
+const compactPrompt = instructions => ['Summarize this conversation so far, so that it can continue from your summary alone. Keep the goals, decisions, facts, open questions, file names, and code that later turns need. Leave out greetings and repeated text. Write the summary only.', instructions ? `Focus: ${instructions}` : ''].filter(Boolean).join('\n\n');
+const sinceCompact = messages => messages.slice(Math.max(0, messages.findLastIndex(m => m.compact)));
+
 function toProvider(messages, format, texts) {
   const out = [];
+  const start = messages.findLastIndex(m => m.compact);
+  if (start >= 0) {
+    out.push({ role: 'user', content: `Summary of the earlier conversation:\n\n${textOf(messages[start].parts)}` }, { role: 'assistant', content: 'Understood. I will continue from this summary.' });
+    messages = messages.slice(start + 1);
+  }
   for (const message of messages) {
     if (message.role === 'user') out.push({ role: 'user', content: userContent(message, format, texts) });
     else if (message.native?.format === format && message.native.messages?.length) out.push(...message.native.messages);
@@ -97,4 +108,4 @@ function catchUpPrompt(missed, prompt, limit = 40000) {
   return `While you were away, this conversation continued with other models. The missed turns follow; check the current files before changing them.\n\n${transcript(missed, limit)}\n\nUser: ${prompt}`;
 }
 
-module.exports = { toProvider, replayPrompt, catchUpPrompt, replayLimit, textOf, summary };
+module.exports = { toProvider, replayPrompt, catchUpPrompt, replayLimit, textOf, summary, COMPACT, compactPrompt, sinceCompact };

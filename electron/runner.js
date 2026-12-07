@@ -13,7 +13,7 @@ const openai = require('./providers/openai');
 const { contextWindow } = require('./providers/usage');
 const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
-const { replayLimit } = require('./providers/transcript');
+const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
 const codexServer = require('./providers/codex-server');
 // CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
 const CONNECTOR_CLIS = new Set(['claude', 'codex', 'agy']);
@@ -206,8 +206,18 @@ class Runner {
     const { connection, preset } = this.resolve(thread.connectionId);
     if (!connection.ready) throw new Error(`${connection.name}: ${connection.detail}.`);
     if (preset.kind !== 'cli' && !thread.model) throw new Error('Choose a model first.');
+    // /compact: Claude Code runs its own; API and local models summarize the earlier turns with the same model.
+    let compact = null;
+    if (COMPACT.test(text)) {
+      if (preset.kind === 'cli' && preset.cli !== 'claude') throw new Error(`${preset.name} manages its own context. /compact works with Claude Code, API, and local models.`);
+      if (preset.kind !== 'cli') {
+        if (editMessageId || images.length || attached.length) throw new Error('Send /compact on its own, without files or an edit.');
+        if (!sinceCompact(thread.messages).some(m => m.role === 'assistant' && !m.compact && !m.error)) throw new Error('There is nothing to compact yet.');
+        compact = text.replace(COMPACT, '').trim();
+      }
+    }
     // @path mentions of workspace files go with the message like attachments, read where they are.
-    for (const part of commands.mentions(text, workspace.path)) if (!attached.some(p => p.path === part.path)) attached.push(part);
+    if (compact == null) for (const part of commands.mentions(text, workspace.path)) if (!attached.some(p => p.path === part.path)) attached.push(part);
 
     if (editMessageId) {
       this.assertNoTasks(threadId);
@@ -222,14 +232,15 @@ class Runner {
     this.runs.set(threadId, { controller, draft, startedAt: Date.now() });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: true, startedAt: this.runs.get(threadId).startedAt });
-    this.execute({ threadId, thread, workspace, connection, preset, history, text, attached, draft, controller, userId: user.id });
+    this.execute({ threadId, thread, workspace, connection, preset, history, text, attached, draft, controller, userId: user.id, compact });
   }
 
-  async execute({ threadId, thread, workspace, connection, preset, history, text, attached = [], draft, controller, userId }) {
+  async execute({ threadId, thread, workspace, connection, preset, history, text, attached = [], draft, controller, userId, compact = null }) {
     // The Overseer picks this turn's model before anything runs. A failed route keeps the current model.
     let route = null;
     // A conversation with background tasks keeps its process, so the Overseer does not move it.
-    if (thread.overseer && !this.tasks.has(threadId)) {
+    // A /compact turn stays on its model, because the summary must come from the model that continues.
+    if (thread.overseer && !this.tasks.has(threadId) && compact == null) {
       route = await this.route(threadId, { text, workspace, files: attached.length, history, signal: controller.signal }).catch(() => null);
       if (route) ({ connection, preset } = this.resolve((thread = this.store.thread(threadId)).connectionId));
     }
@@ -239,7 +250,7 @@ class Runner {
     const checkpoint = chat ? null : await git.snapshot(workspace.path).catch(() => null);
     if (checkpoint) this.store.patchMessage(threadId, userId, { checkpoint });
     // A /name file command or skill becomes its prompt text. The message shows what the user typed.
-    const expanded = await commands.expand(text, workspace.path, preset.cli).catch(() => null);
+    const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli).catch(() => null);
     if (expanded) { this.store.patchMessage(threadId, userId, { prompt: expanded }); text = expanded; }
     const ticker = this.ticker(threadId, draft);
     const finish = message => this.endRun(threadId, { thread, draft, ticker, message: message && { ...(route ? { route: { reason: route.reason, by: route.by, effort: thread.effort } } : {}), ...message } });
@@ -265,7 +276,7 @@ class Runner {
         // A small local model misuses Orin's own tools (a 0.5B model asked about 50 junk questions in a row), and their
         // text costs about 1,600 tokens of prompt on every first turn. Local models get only the connectors the user added.
         const local = connection.id === LOCAL_ID;
-        const tools = [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])])];
+        const tools = compact != null ? [] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])])];
         const system = [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, workspace.kind === 'project' ? await projects.apiContext(workspace) : ''].filter(Boolean).join('\n\n');
         const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.
@@ -274,7 +285,8 @@ class Runner {
         finally { if (local) this.local.engine.done(); }
       }
       const stopped = controller.signal.aborted;
-      saved = finish(stopped && !draft.parts.length ? null : { parts: draft.final(), native: result?.native, ...(stopped ? { stopped: true } : {}) });
+      // A stopped summary is not a summary: it stays a normal reply, so later turns still see the full history.
+      saved = finish(stopped && !draft.parts.length ? null : { parts: draft.final(), native: result?.native, ...(stopped ? { stopped: true } : compact != null ? { compact: true } : {}) });
       this.afterReply(threadId, connection, preset, saved);
     } catch (error) {
       // A user stop is not a failure: keep whatever arrived and mark it stopped.
@@ -302,7 +314,7 @@ class Runner {
   // Optional short helper requests provide up to three suggestions.
   // Suggestions from a local model would load it again and take minutes on a small Mac, so they are skipped.
   afterReply(threadId, connection, preset, saved) {
-    if (saved && !saved.stopped && !saved.error && connection.id !== LOCAL_ID && !['copilot', 'agy'].includes(preset.cli) && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
+    if (saved && !saved.stopped && !saved.error && !saved.compact && connection.id !== LOCAL_ID && !['copilot', 'agy'].includes(preset.cli) && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
   }
 
   // Claude Code keeps its process while background tasks run (claude-session.js). The renderer shows the tasks,
