@@ -41,7 +41,7 @@ function claudeMcpConfig(servers) {
 // see them, unless Codex's shell_environment_policy default excludes (names with KEY, SECRET, or TOKEN) apply. The model
 // can call the connector anyway. A stdio server gets its own variable names through a /bin/sh wrapper,
 // so two servers can use the same name; HTTP headers use env_http_headers.
-function codexMcp(servers = []) {
+function codexMcp(servers = [], mode = 'auto') {
   const args = [], env = {}, used = new Set();
   const toml = value => JSON.stringify(value);
   servers.forEach((s, i) => {
@@ -51,6 +51,8 @@ function codexMcp(servers = []) {
     while (used.has(key)) key += '_';
     used.add(key);
     const set = (field, value) => args.push('-c', `mcp_servers.${key}.${field}=${value}`);
+    // A connector the user turned on in Orin runs without asking in Auto and Full, as Codex runs its own tools there.
+    if (mode === 'auto' || mode === 'full') set('default_tools_approval_mode', toml('approve'));
     const secret = (part, value) => { const name = `ORIN_MCP_SECRET_${i}_${part}`; env[name] = String(value); return name; };
     if (s.transport === 'stdio') {
       const vars = Object.entries(s.env || {}).map(([name, value], j) => [name, secret(`E${j}`, value)]);
@@ -72,6 +74,11 @@ function codexMcp(servers = []) {
   });
   return { args, env };
 }
+
+// Tools Claude Code may use without a permission prompt. In Auto, Orin refuses prompts, so the connectors the user turned on
+// in Orin are allowed by name (Claude names their tools mcp__<server>__<tool>); the planner adds its own server.
+const mcpName = name => String(name).replace(/[^A-Za-z0-9_-]/g, '_');
+const claudeAllowed = (thread, servers = []) => [...new Set([...(thread.allowed || []), ...(thread.mode === 'auto' ? servers.map(s => `mcp__${mcpName(s.name)}`) : [])])];
 
 // The prompt always goes through stdin, so prompt text can never be parsed as a CLI option.
 function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [], disallowed = [], allowed = [] }) {
@@ -233,7 +240,7 @@ async function claudeTurn({ preset, thread, input, resume, system, cwd, env, exe
     }
     const cleanup = () => { if (configDir) fs.rmSync(configDir, { recursive: true, force: true }); };
     let child;
-    try { child = track(spawn(executable, command('claude', { ...thread, sessionId: resume, mcpConfig, system }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })); }
+    try { child = track(spawn(executable, command('claude', { ...thread, sessionId: resume, mcpConfig, system, allowed: claudeAllowed(thread, mcpServers) }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })); }
     catch (error) { cleanup(); throw error; }
     const id = thread.id;
     session = new ClaudeSession({
@@ -264,7 +271,7 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
   if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
   if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background: hooks });
   if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve, mcpServers });
-  const codexConfig = preset.cli === 'codex' ? codexMcp(mcpServers) : { args: [], env: {} };
+  const codexConfig = preset.cli === 'codex' ? codexMcp(mcpServers, thread.mode) : { args: [], env: {} };
   Object.assign(env, codexConfig.env);
   if (preset.cli === 'codex' && thread.mode === 'ask') return codexServer.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve, question, config: codexConfig.args });
   if (preset.cli === 'copilot' && thread.mode === 'ask') return copilotAcp.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve });
@@ -357,4 +364,4 @@ const children = new Set();
 function track(child) { children.add(child); child.once('exit', () => children.delete(child)); child.once('error', () => children.delete(child)); return child; }
 function closeAll() { for (const child of children) child.kill('SIGKILL'); children.clear(); sessions.clear(); }
 
-module.exports = { closeAll, background, claudeMcpConfig, codexMcp, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };
+module.exports = { closeAll, background, claudeMcpConfig, codexMcp, claudeAllowed, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };

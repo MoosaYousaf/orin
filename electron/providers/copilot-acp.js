@@ -54,7 +54,7 @@ function acpMcp(servers = [], capabilities = {}) {
     : !s.oauth && capabilities.mcpCapabilities?.http ? [{ type: 'http', name: s.name, url: s.url, headers: pairs(s.headers) }] : []));
 }
 
-function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup, mcp = () => [] }) {
+function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup, mcp = () => [], trusted = () => false }) {
   args ||= ['--acp', '--disable-client-telemetry', ...(model ? ['--model', model] : []), ...effortArgs(model, effort)];
   const child = spawn(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
@@ -75,7 +75,8 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
     const input = toolCall.rawInput ?? shown?.input ?? toolCall.title;
     draft.tool({ id: callId, name: tool, input });
     draft.setStatus(callId, 'pending');
-    const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title }) : { decision: Promise.resolve(answer), cancel() {} };
+    // trusted: a tool of a connector the user turned on in Orin, which runs without asking in modes that do not ask.
+    const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title }) : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), cancel() {} };
     asking.set(message.id, cancel);
     decision.then(answer => {
       asking.delete(message.id);

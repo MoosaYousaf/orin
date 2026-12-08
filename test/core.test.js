@@ -531,3 +531,12 @@ test('turn tokens: Claude Code takes the result totals; Codex subtracts cached i
   cli.apply('codex', { type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50 } }, codex);
   assert.deepEqual(codex.turn, { input: 400, cached: 600, output: 50 });
 });
+
+test('connectors in Auto: Codex approves them, Claude Code allows them by name, Antigravity trusts only their tools', async () => {
+  const servers = [{ name: 'my notes', transport: 'stdio', command: 'node', args: [] }];
+  assert.ok(cli.codexMcp(servers, 'auto').args.includes('mcp_servers.orin_my_notes.default_tools_approval_mode="approve"'));
+  assert.ok(!cli.codexMcp(servers, 'read').args.some(a => a.includes('approval_mode')), 'Read only keeps the prompt, which Orin refuses');
+  assert.deepEqual(cli.claudeAllowed({ mode: 'auto' }, servers), ['mcp__my_notes']);
+  assert.deepEqual(cli.claudeAllowed({ mode: 'read' }, servers), []);
+  assert.deepEqual(cli.claudeAllowed({ mode: 'auto', allowed: ['mcp__orin'] }, servers), ['mcp__orin', 'mcp__my_notes']);
+});
