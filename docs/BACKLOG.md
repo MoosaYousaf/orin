@@ -23,6 +23,28 @@ Rules:
 
 Status values: `ready`, `in progress`, `done (<commit>)`, `blocked: <reason>`, `needs-decision`.
 
+## Pre-install fixes (2026-12-07)
+
+Every known kink, fixed one by one before the next install. Status: `todo`, `done (<commit>)`, `user check` (only the user can verify it), or `no fix: <reason>`.
+
+| ID | Kink | Fix | Status |
+|---|---|---|---|
+| K1 | Planner: engineer conversations show in the sidebar as normal conversations and clutter it. | Hide engineer conversations from the sidebar list; open them from the run panel. | done (46b4265) |
+| K2 | Planner: deleting a planner conversation, an engineer conversation, or the workspace leaves worktrees and branches, or a running engineer. | Discard the run (stop the engineer, remove worktrees and branches) on delete. | done (46b4265) |
+| K3 | Planner: Claude Code engineers in Auto cannot run shell commands, so they cannot run tests. | Rank Claude Code engineers after other engineers of the same strength unless the access mode is Full; say so in the result. | done (46b4265) |
+| K4 | Global `:focus-visible` sets `border-radius: 6px`, so a focused element changes its corner shape (an odd highlight). | Remove the radius from the global rule; the outline follows each element's own corners. Guard in `styles.test.js`. | done (46b4265) |
+| K5 | Terminal: the tmux status bar uses tmux's default green, against the monochrome theme. | Set a monochrome status style on Orin's own tmux session only. | done (46b4265) |
+| K6 | File viewer: the PDF toolbar shows the blob id instead of the file name. | Serve the PDF from a private `orin-file:` URL whose path ends in the file name. | done (46b4265) |
+| K7 | Smoke: one stalled page call (a disposed PDF frame) hung the smoke run for 10 minutes. | A time limit on every page call in the smoke helpers. | todo |
+| K8 | Smoke: steps time out at random when the Mac is busy (load average above 10). | Scale wait times with the load average. | todo |
+| K9 | Unit: the background-task tests time out under load (B21). | Same scaling for their event waits. | todo |
+| K10 | Per-turn token totals are not saved (B20), so the planner budget counts bytes and B13 is blocked. | Save `usage.turn` (input, cached, output, summed over a tool loop) for API and Claude Code replies. | todo |
+| K11 | Antigravity Read only: not verified that agy's plan mode blocks edits. | One tiny live agy turn in Read only that asks for a file edit. | todo |
+| K12 | Codex and Antigravity connectors (B8) are tested only with fake CLIs. | One tiny live turn each that calls a stdio test connector. | todo |
+| K13 | Antigravity signed-out error patterns are guesses. | Only a signed-out agy can show the real text. | user check |
+| K14 | Attach → Take screenshot is not verified (needs Screen Recording permission for Orin). | Try it after the install. | user check |
+| K15 | Full-screen Show in Finder file sheet is not verified. | Try it after the install. | user check |
+
 ## Items
 
 | ID | Item | Done when | Size | Status |
