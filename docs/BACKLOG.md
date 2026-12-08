@@ -41,8 +41,8 @@ Every known kink, fixed one by one before the next install. Status: `todo`, `don
 | K10 | Per-turn token totals are not saved (B20), so the planner budget counts bytes and B13 is blocked. | Save `usage.turn` (input, cached, output, summed over a tool loop) for API and Claude Code replies. | done (a6ea8e4) |
 | K11 | Antigravity Read only: not verified that agy's plan mode blocks edits. | One tiny live agy turn in Read only that asks for a file edit. | done (live 2026-12-07: agy tried a shell command, Orin declined it, no file was made) |
 | K12 | Codex and Antigravity connectors (B8) are tested only with fake CLIs. | One tiny live turn each that calls a stdio test connector. | done (4e235e3; live: Codex, Antigravity Full and Auto, and Claude Code Auto each read the test note, with the secret from the environment or stdin) |
-| K13 | Antigravity signed-out error patterns are guesses. | Only a signed-out agy can show the real text. | user check |
-| K14 | Attach → Take screenshot is not verified (needs Screen Recording permission for Orin). | Try it after the install. | user check |
+| K13 | Antigravity signed-out error patterns are guesses. | Only a signed-out agy can show the real text. | done (measured: agy with no sign-in fails with \"Authentication required\"; Orin's pattern matches and shows the `agy` command) |
+| K14 | Attach → Take screenshot is not verified (needs Screen Recording permission for Orin). | Try it after the install. | no fix: removed at the user's request (without Screen Recording permission it captured only the wallpaper) |
 | K15 | Full-screen Show in Finder file sheet is not verified. | Try it after the install. | user check |
 | K16 | Found by K12: in Auto, Codex refused connector calls (`approval_policy=never`), and Claude Code and Antigravity ask permission for connector tools, which Orin refuses outside Ask first. | Auto and Full approve the connectors the user turned on in Orin: Codex `default_tools_approval_mode="approve"`, Claude Code `--allowedTools mcp__<name>`, Antigravity trusts only those tools. Read only still refuses. | done (4e235e3) |
 

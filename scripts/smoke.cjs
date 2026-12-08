@@ -378,7 +378,7 @@ app.whenReady().then(async () => {
     await shot(win, '1h-composer-tile');
     // The + menu: add files, then skills and commands as lists of their own.
     await click(win, '.composer-row [aria-label="Add files and more"]');
-    await until(win, `[...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent).join('|') === 'Upload files⌘U|Add from workspace@|Take screenshot|Skills|Commands/'`, 'the + menu lists uploads, then skills and commands');
+    await until(win, `[...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent).join('|') === 'Upload files⌘U|Add from workspace@|Skills|Commands/'`, 'the + menu lists uploads, then skills and commands');
     await shot(win, '1h-add-menu');
     await clickText(win, '.menu .menu-item', 'Commands');
     await until(win, `(() => { const items = [...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent); return items[0] === 'Commands' && items.includes('/rename'); })()`, 'Commands opens in place with a Back row');

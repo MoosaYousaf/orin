@@ -5,7 +5,6 @@ const { isUtf8 } = require('node:buffer');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
-const { execFile } = require('node:child_process');
 const { Store } = require('./store');
 const { Secrets } = require('./secrets');
 const { Mcp, serverUrl } = require('./mcp');
@@ -459,18 +458,6 @@ const handlers = {
   },
   'files:attach': (threadId, paths) => files.attach(store.thread(threadId).id, (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && path.isAbsolute(p))),
   'files:attach-data': (threadId, file) => files.attachData(store.thread(threadId).id, file || {}),
-  // macOS's own screenshot tool: drag over an area, or press Space and click a window. Escape cancels, and no file is made.
-  'files:screenshot': async threadId => {
-    if (process.platform !== 'darwin') throw new Error('Screenshots need macOS.');
-    const id = store.thread(threadId).id;
-    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'orin-shot-'));
-    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' at ').replace(/:/g, '.');
-    const target = path.join(dir, `Screenshot ${stamp}.png`);
-    try {
-      await new Promise(resolve => execFile('screencapture', ['-i', '-x', target], () => resolve()));
-      return fs.existsSync(target) ? await files.attach(id, [target]) : [];
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  },
   'files:snippet': (threadId, name, text) => files.write(store.thread(threadId).id, name, String(text ?? ''), { raw: true }),
   'files:info': async (threadId, list) => {
     const thread = store.thread(threadId), root = store.workspace(thread.workspaceId).path;
@@ -481,7 +468,9 @@ const handlers = {
     activeWindow()?.previewFile(full, path.basename(full));
   },
   'files:thumb': async (threadId, file) => {
-    const png = await files.thumb(store.thread(threadId).id, await threadFile(threadId, file));
+    // A tile can ask after its conversation or file is gone (deleted while thumbnails load); it then shows its icon.
+    if (!store.data.threads.some(t => t.id === threadId)) return null;
+    const png = await files.thumb(threadId, await threadFile(threadId, file)).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
     return png ? `data:image/png;base64,${png.toString('base64')}` : null;
   },
   'files:view': async (threadId, file) => { const view = await files.view(store.thread(threadId).id, await threadFile(threadId, file)); return view.kind === 'pdf' ? { ...view, data: undefined, url: serveFile(view.path) } : view; },

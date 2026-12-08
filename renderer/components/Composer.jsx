@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Camera, Sparkles, SquareSlash, ChevronLeft } from 'lucide-react';
+import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, focusPane } from '../store.js';
 import { CommandMenu, useMenuItems, trigger, builtin, BUILTINS } from './CommandMenu.jsx';
@@ -10,7 +10,6 @@ import { useLimits, refreshLimits, level, leftText, resetText, WARN } from '../l
 
 const MAX_IMAGE = 5 * 1024 * 1024; // the API limit for one image
 const MAX_FILES = 10;
-const MAC = /Mac/.test(navigator.platform); // screenshots use macOS's screencapture
 const readData = file => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve({ name: file.name || 'Pasted file', data: String(reader.result).split(',')[1] || '' });
@@ -223,7 +222,6 @@ export function Composer({ thread, workspace, modelLabel }) {
     }
   });
   const pick = guard(async () => add(await call('files:pick', thread.id)));
-  const screenshot = guard(async () => add(await call('files:screenshot', thread.id)));
   // File > Attach Files (⌘U) reaches the composer of the active pane.
   useEffect(() => {
     const onAttach = e => { if (e.detail === thread.id) pick(); };
@@ -332,7 +330,7 @@ export function Composer({ thread, workspace, modelLabel }) {
       </div>
       <VoiceStatus threadId={thread.id} />
       <div className="composer-row">
-        <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onScreenshot={MAC ? screenshot : null} onCommand={item => command(item)} />
+        <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onCommand={item => command(item)} />
         <MicButton threadId={thread.id} />
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
         <span className="grow" />
@@ -349,7 +347,7 @@ export function Composer({ thread, workspace, modelLabel }) {
 
 // The + menu: add files, then Orin's commands and the workspace's skills and commands as lists of their own.
 // The lists open in place with a Back row, so the menu never needs a second popover.
-function AddButton({ workspace, onUpload, onMention, onScreenshot, onCommand }) {
+function AddButton({ workspace, onUpload, onMention, onCommand }) {
   const [anchor, setAnchor] = useState(null);
   const [page, setPage] = useState('main');
   const [commands, setCommands] = useState(null);
@@ -370,7 +368,6 @@ function AddButton({ workspace, onUpload, onMention, onScreenshot, onCommand }) 
         {page === 'main' ? <>
           <MenuItem icon={Paperclip} hint="⌘U" onClick={run(onUpload)}>Upload files</MenuItem>
           {onMention ? <MenuItem icon={AtSign} hint="@" onClick={run(onMention)}>Add from workspace</MenuItem> : null}
-          {onScreenshot ? <MenuItem icon={Camera} onClick={run(onScreenshot)}>Take screenshot</MenuItem> : null}
           <MenuSeparator />
           <MenuItem icon={Sparkles} more onClick={() => setPage('skills')}>Skills</MenuItem>
           <MenuItem icon={SquareSlash} more hint="/" onClick={() => setPage('commands')}>Commands</MenuItem>

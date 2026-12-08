@@ -171,7 +171,7 @@ const SIGNED_OUT = {
   claude: /OAuth session expired|Not logged in|Please run \/login|Login expired|Failed to authenticate|Invalid API key · Please run/i,
   codex: /Not logged in|codex login|401 Unauthorized|refresh token .*(expired|already been used|revoked)|token_expired|re-?authenticate/i,
   copilot: /Not authenticated|Not logged in|please (run|use) \/login|authentication required|401 Unauthorized|Sign in to GitHub/i,
-  // A guess from the agy ACP auth methods; a signed-out agy was not seen yet.
+  // Measured 2026-12-08 with agy 1.5.25 and no sign-in (an empty HOME): the turn fails with "Authentication required".
   agy: /not authenticated|authentication required|auth(entication)? (is )?required|Log in with Google|not logged in|please (log|sign) in/i
 };
 const PRESET_NAMES = { claude: 'Claude Code', codex: 'Codex' };
