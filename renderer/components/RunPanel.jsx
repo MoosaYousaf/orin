@@ -22,6 +22,7 @@ export function RunPanel({ threadId }) {
         <dt>Planner reading</dt><dd>{read}% of its budget</dd>
         <dt>Top tasks</dt><dd>{run.used.top} of {run.limits.top}</dd>
         <dt>Tasks</dt><dd>{run.tasks.length} of {run.limits.dispatches}</dd>
+        {run.tasks.some(t => t.tokens) ? <><dt>Engineer tokens</dt><dd>{run.tasks.reduce((n, t) => n + (t.tokens ? t.tokens.input + t.tokens.cached + t.tokens.output : 0), 0).toLocaleString()}</dd></> : null}
       </dl>
       {run.plan ? <details className="run-plan" open={!run.tasks.length}><summary>Plan</summary><pre>{run.plan}</pre></details> : null}
       <ol className="run-tasks">

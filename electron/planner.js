@@ -234,6 +234,7 @@ class Planner {
     task.status = reply?.error ? 'failed' : reply?.stopped || !reply ? 'stopped' : 'done';
     task.summary = reply ? textOf(reply.parts || []).slice(0, SUMMARY_MAX) : '';
     task.stat = change.stat;
+    if (reply?.usage?.turn) task.tokens = reply.usage.turn;
     task.merged = false;
     this.changed(run);
     return this.text(run, [

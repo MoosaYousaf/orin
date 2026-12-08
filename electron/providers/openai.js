@@ -42,7 +42,11 @@ async function run({ thread, baseURL, history, attachments, apiKey, system, tool
     const calls = [];
     for await (const chunk of stream) {
       // The usage chunk comes last and has no choices.
-      if (chunk.usage) draft.usage = { used: (chunk.usage.prompt_tokens || 0) + (chunk.usage.completion_tokens || 0), window: null };
+      if (chunk.usage) {
+        const cached = chunk.usage.prompt_tokens_details?.cached_tokens || 0;
+        draft.usage = { used: (chunk.usage.prompt_tokens || 0) + (chunk.usage.completion_tokens || 0), window: null };
+        draft.addTurn({ input: (chunk.usage.prompt_tokens || 0) - cached, cached, output: chunk.usage.completion_tokens || 0 });
+      }
       const choice = chunk.choices?.[0];
       if (!choice) continue;
       const delta = choice.delta || {};

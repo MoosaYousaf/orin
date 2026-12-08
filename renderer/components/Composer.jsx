@@ -28,7 +28,7 @@ const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 
 function UsageRing({ thread, preset }) {
   const cli = preset?.cli || null;
   const limits = useLimits(thread.connectionId, cli);
-  const usage = thread.messages.findLast(m => m.role === 'assistant' && m.usage)?.usage;
+  const usage = thread.messages.findLast(m => m.role === 'assistant' && m.usage?.used != null)?.usage;
   const contextShare = usage?.window ? Math.max(0, Math.min(1, usage.used / usage.window)) : 0;
   const context = !usage ? 'Context: shows after the first reply.'
     : usage.window ? `Context: ${tokens(usage.used)} of ${tokens(usage.window)} tokens (${Math.round(contextShare * 100)}%)`

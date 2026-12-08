@@ -327,7 +327,7 @@ class Runner {
     const startedAt = this.runs.get(threadId)?.startedAt;
     this.runs.delete(threadId);
     for (const [id, entry] of this.approvals) if (entry.threadId === threadId) this.answer(id, null);
-    const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage ? { usage: { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } } : {}), ...message });
+    const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage || draft.turn ? { usage: { ...(draft.usage ? { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } : {}), ...(draft.turn ? { turn: draft.turn } : {}) } } : {}), ...message });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: false, error: message?.error });
     for (const resolve of this.waiting.get(threadId) || []) resolve(saved || null);

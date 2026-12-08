@@ -522,3 +522,12 @@ test('connectors: Antigravity receives Orin stdio connectors in session/new', as
     assert.deepEqual(JSON.parse(line.slice(4)), [{ name: 'notes', command: 'node', args: ['n.cjs'], env: [{ name: 'KEY', value: 'v' }] }]);
   } finally { delete process.env.FAKE_AGY_LOG; process.env.HOME = savedHome; cli.cliPath('agy', true); }
 });
+
+test('turn tokens: Claude Code takes the result totals; Codex subtracts cached input from input', () => {
+  const claude = new Draft();
+  cli.apply('claude', { type: 'result', is_error: false, result: 'ok', usage: { input_tokens: 5, cache_creation_input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 40 } }, claude);
+  assert.deepEqual(claude.turn, { input: 105, cached: 900, output: 40 });
+  const codex = new Draft();
+  cli.apply('codex', { type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 50 } }, codex);
+  assert.deepEqual(codex.turn, { input: 400, cached: 600, output: 50 });
+});

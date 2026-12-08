@@ -7,6 +7,12 @@ class Draft {
     this.streamed = new Set(); // message ids whose text already arrived as deltas
     this.suggestions = []; // replies the user could send next, when the provider makes them
     this.usage = null; // { used, window }: context tokens of the last model call, when the provider reports them
+    this.turn = null; // { input, cached, output }: tokens of the whole turn, summed over its model calls
+  }
+  // One model call's tokens. input excludes cached input; cached is input read from the prompt cache.
+  addTurn({ input = 0, cached = 0, output = 0 }) {
+    const t = this.turn || { input: 0, cached: 0, output: 0 };
+    this.turn = { input: t.input + Math.max(0, input), cached: t.cached + Math.max(0, cached), output: t.output + Math.max(0, output) };
   }
   last(type) { const part = this.parts.at(-1); return part?.type === type ? part : null; }
   // append=false replaces the current block of that type (used for CLIs that resend whole messages).

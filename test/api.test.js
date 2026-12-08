@@ -29,6 +29,8 @@ function fakeOpenAI() {
         chunk({ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'notes__read_note', arguments: '{"name":' } }] } });
         chunk({ delta: { tool_calls: [{ index: 0, function: { arguments: '"plan"}' } }] }, finish_reason: 'tool_calls' });
       }
+      // The usage chunk comes last with no choices; each of the two calls reports its own tokens.
+      res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 40 } } })}\n\n`);
       res.end('data: [DONE]\n\n');
     });
   });
@@ -68,6 +70,9 @@ test('an OpenAI-compatible model calls an MCP tool after approval and the reply 
     assert.deepEqual(reply.parts.map(p => p.type), ['tool', 'text']);
     assert.equal(reply.parts[0].output, 'Note plan: ship on Friday');
     assert.equal(reply.parts[1].text, 'The note says ship on Friday.');
+    // Two model calls in the tool loop: the turn totals are their sum; cached input is counted apart.
+    assert.deepEqual(reply.usage.turn, { input: 120, cached: 80, output: 20 });
+    assert.equal(reply.usage.used, 110);
     // The run start goes out with run-state, and the saved reply keeps how long the turn took.
     assert.equal(typeof events.find(([c, v]) => c === 'run-state' && v.running)[1].startedAt, 'number');
     assert.ok(Number.isInteger(reply.duration) && reply.duration >= 0);

@@ -124,6 +124,9 @@ function apply(cli, event, draft) {
       if (!draft.hasText() && event.result) draft.write('text', event.result);
       const window = Math.max(0, ...Object.values(event.modelUsage || {}).map(m => m.contextWindow || 0));
       if (draft.usage && window) draft.usage.window = window;
+      // The result carries the whole turn's tokens (subagents included).
+      const u = event.usage;
+      if (u) { draft.turn = null; draft.addTurn({ input: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0 }); }
       return event.session_id;
     }
   } else if (cli === 'codex') {
@@ -137,6 +140,8 @@ function apply(cli, event, draft) {
       else if (item.type === 'file_change') { draft.tool({ id: item.id, name: 'File change', input: item.changes }); draft.toolResult(item.id, { output: item.status || 'applied' }); }
       else if (item.type === 'mcp_tool_call') { draft.tool({ id: item.id, name: `${item.server}.${item.tool}`, input: item.arguments }); draft.toolResult(item.id, { output: asText(item.result?.content), isError: item.status === 'failed' }); }
     }
+    // Codex counts cached input inside input_tokens.
+    if (event.type === 'turn.completed' && event.usage) draft.addTurn({ input: (event.usage.input_tokens || 0) - (event.usage.cached_input_tokens || 0), cached: event.usage.cached_input_tokens || 0, output: event.usage.output_tokens || 0 });
     if (event.type === 'turn.failed') throw new Error(event.error?.message || 'Codex turn failed.');
     if (event.type === 'error') throw new Error(event.message || 'Codex error.');
   } else if (cli === 'copilot') {
