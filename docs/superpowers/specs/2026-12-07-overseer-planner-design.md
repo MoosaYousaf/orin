@@ -176,6 +176,8 @@ The run stops and asks the user when it reaches a limit. Defaults are guesses; t
 | Engineer access `auto` | The planner conversation's access mode | The user's access choice carries to the engineers. Claude Code engineers in Auto cannot run shell commands without approval. |
 | Task branch `orin/run-<id>/<n>` | `orin/run-<id>-task-<n>` | Git cannot store a ref that is both a file and a folder. |
 
+Live check (2026-12-07, one run on a throwaway repository): the Opus planner called `write_plan`, `dispatch` (strength fast), `merge`, and `finish`, read 0 bytes itself, and did no work of its own. Orin picked GPT-6 Luna on Codex. The run took 57 seconds; after Apply the repository's test passed. The first attempt found that Claude Code asks permission for MCP tools outside Ask first, so the planner tools are pre-allowed (`--allowedTools mcp__orin`).
+
 ## Decisions for the user (answered 2026-12-07)
 
 1. Run budget default: 20% of a week (recommended) or a fixed number of dispatches only.

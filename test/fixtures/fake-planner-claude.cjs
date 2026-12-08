@@ -11,7 +11,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   const event = JSON.parse(line);
   if (event.type !== 'user') return;
   out({ type: 'system', subtype: 'init', session_id: 'planner-session' });
-  const log = [`disallowed=${arg('--disallowedTools')}`, `timeout=${process.env.MCP_TOOL_TIMEOUT}`, `prompt=${/You are the planner/.test(arg('--append-system-prompt') || '')}`];
+  const log = [`disallowed=${arg('--disallowedTools')}`, `allowed=${arg('--allowedTools')}`, `timeout=${process.env.MCP_TOOL_TIMEOUT}`, `prompt=${/You are the planner/.test(arg('--append-system-prompt') || '')}`];
   try {
     const config = JSON.parse(fs.readFileSync(arg('--mcp-config'), 'utf8')).mcpServers.orin;
     const client = new Client({ name: 'fake-planner', version: '1' });

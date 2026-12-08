@@ -41,6 +41,7 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
     await end;
     const log = store.thread(thread.id).messages.at(-1).parts.map(p => p.text).join('');
     assert.match(log, /disallowed=Edit,Write,MultiEdit,NotebookEdit,Bash,Read,Grep,Glob,LS,Task,WebFetch/);
+    assert.match(log, /allowed=mcp__orin\n/);
     assert.match(log, /timeout=2700000/);
     assert.match(log, /prompt=true/);
     assert.match(log, /write_plan: Plan saved\./);

@@ -15,6 +15,8 @@ const { textOf } = require('./providers/transcript');
 // no edit, write, shell, or file tools of its own (PLANNER_DISALLOWED), only Orin's tools below, and its own reading has
 // a small budget. It names a strength; Orin picks the engineer model.
 
+// Orin's planner tools run without a permission prompt in every access mode (non-Ask modes refuse prompts).
+const PLANNER_ALLOWED = ['mcp__orin'];
 const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
 const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20 };
 const RANK = { fast: 0, mid: 1, top: 2 };
@@ -262,4 +264,4 @@ class Planner {
   }
 }
 
-module.exports = { Planner, PLANNER_PROMPT, PLANNER_DISALLOWED, DEFAULTS, weekUse };
+module.exports = { Planner, PLANNER_PROMPT, PLANNER_DISALLOWED, PLANNER_ALLOWED, DEFAULTS, weekUse };

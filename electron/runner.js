@@ -14,7 +14,7 @@ const { contextWindow } = require('./providers/usage');
 const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
-const { PLANNER_PROMPT, PLANNER_DISALLOWED } = require('./planner');
+const { PLANNER_PROMPT, PLANNER_DISALLOWED, PLANNER_ALLOWED } = require('./planner');
 const codexServer = require('./providers/codex-server');
 // CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
 const CONNECTOR_CLIS = new Set(['claude', 'codex', 'agy']);
@@ -281,7 +281,7 @@ class Runner {
         if (thread.planner) {
           if (!claude || !this.planner) throw new Error('Planner mode runs on Claude Code.');
           plannerServer = await this.planner.connector(await this.planner.ensure(threadId));
-          common.thread = thread = { ...thread, disallowed: PLANNER_DISALLOWED };
+          common.thread = thread = { ...thread, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED };
         }
         result = await cli.run({ ...common, preset, history, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : FILE_OUTPUT, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
           mcpServers: [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
