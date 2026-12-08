@@ -17,6 +17,7 @@ const { cliPath, searchPath: cliSearchPath, login: cliLogin } = require('./provi
 const git = require('./git');
 const github = require('./github');
 const { Files, safeName, mediaType } = require('./files');
+const transfer = require('./transfer');
 const { Speech, localeFor } = require('./speech');
 const { skills } = require('./skills');
 const commands = require('./commands');
@@ -286,6 +287,25 @@ const handlers = {
     try { runner.setThreadSettings(thread.id, chat ? { ...base, mode: 'ask' } : base); } catch {}
     if (chat) store.data.preferences.lastModel = last;
     changed(); return threadView(thread.id);
+  },
+  // Export: JSON keeps text, tool calls, and files, so it can be imported; Markdown is a readable copy.
+  'thread:export': async (id, format) => {
+    const thread = store.thread(id), markdown = format === 'markdown';
+    const target = await dialog.showSaveDialog(activeWindow(), { defaultPath: path.join(app.getPath('downloads'), safeName(`${thread.title}.${markdown ? 'md' : 'json'}`)) });
+    if (target.canceled || !target.filePath) return null;
+    fs.writeFileSync(target.filePath, markdown ? transfer.toMarkdown(thread) : transfer.toJson(thread));
+    return target.filePath;
+  },
+  // Import makes a new conversation in the workspace. No provider session exists for it, so the next turn replays the transcript.
+  'thread:import': async workspaceId => {
+    const picked = await dialog.showOpenDialog(activeWindow(), { properties: ['openFile'], filters: [{ name: 'Orin conversation', extensions: ['json'] }] });
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    if (fs.statSync(picked.filePaths[0]).size > 200 * 1024 * 1024) throw new Error('The export is larger than 200 MB.');
+    const { title, messages } = transfer.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
+    const { id } = handlers['thread:new'](workspaceId);
+    store.update(id, { title, replay: true, messages: transfer.writeFiles(messages, files.dir(id, 'in')).map(m => ({ id: crypto.randomUUID(), at: Date.now(), ...m })) });
+    changed(); send('thread-changed', { threadId: id });
+    return id;
   },
   'thread:pin': (id, pinned) => { store.thread(id).pinned = !!pinned; store.save(); changed(); },
   // ids: one sidebar list in its new order. Ranks start at the current time, so new threads still sort above them.
@@ -576,7 +596,7 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:close', (event, id) => { ownClient(event, id); return terminal.close(id); });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Orin', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit' }] },
-    { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { type: 'separator' }, { role: 'close' }] },
+    { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { label: 'Import Conversation…', click: () => focused('import') }, { type: 'separator' }, { role: 'close' }] },
     // The standard Edit menu plus Find, which searches the conversation in the active pane.
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }, { type: 'separator' },
       { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => focused('find-open') }, { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => focused('find-next') }, { label: 'Find Previous', accelerator: 'CmdOrCtrl+Shift+G', click: () => focused('find-prev') },

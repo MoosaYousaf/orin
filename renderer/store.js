@@ -189,6 +189,7 @@ export function start() {
     if (action === 'attach' && state.ui.threadId) window.dispatchEvent(new CustomEvent('orin-attach', { detail: state.ui.threadId }));
     if (action.startsWith('find-')) window.dispatchEvent(new CustomEvent('orin-find', { detail: action.slice(5) }));
     if (action === 'focus-off' && state.ui.focus) setUi({ focus: false });
+    if (action === 'import') guard(importThread)();
   });
   refresh().catch(toast);
 }
@@ -215,6 +216,19 @@ export const askConfirm = ({ title, message = '', confirmLabel = 'OK', danger = 
 export function closeDialog(result) {
   state.dialog?.resolve(result);
   set({ dialog: dialogQueue.shift() || null });
+}
+
+// File → Import Conversation: into the current workspace (or the first one), then open it.
+export async function importThread() {
+  const workspaceId = state.ui.workspaceId || state.app.workspaces[0]?.id;
+  if (!workspaceId) throw new Error('Add a workspace first.');
+  const id = await call('thread:import', workspaceId);
+  if (id) { await openThread(id); toast('Conversation imported. The next message sends the transcript to the model.'); }
+}
+
+export async function exportThread(thread, format) {
+  const file = await call('thread:export', thread.id, format);
+  if (file) toast(`Saved ${file.split('/').pop()}.`);
 }
 
 export async function deleteThread(thread) {

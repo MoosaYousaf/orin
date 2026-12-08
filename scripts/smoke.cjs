@@ -92,6 +92,9 @@ systemPreferences.askForMediaAccess = async () => false;
 // Save dialogs answer with a fixed path, so downloads run without a person.
 let saveTarget = null;
 dialog.showSaveDialog = async () => ({ canceled: !saveTarget, filePath: saveTarget });
+let openTarget = null;
+const realOpen = dialog.showOpenDialog.bind(dialog);
+dialog.showOpenDialog = async (...args) => (openTarget ? { canceled: false, filePaths: [openTarget] } : realOpen(...args));
 // Local models: a fake Hugging Face answers search, file lists, and downloads.
 let hfServer;
 const hfReady = require('../test/fixtures/fake-hf.cjs').server().then(({ srv, base }) => { hfServer = srv; process.env.ORIN_HF_BASE = base; });
@@ -641,7 +644,22 @@ app.whenReady().then(async () => {
       })()`);
       if (fs.existsSync(path.join(process.env.ORIN_USER_DATA, 'Files', removedThread))) throw new Error('Workspace deletion returned before private attachments were removed');
     } finally { fsp.rm = removeFiles; }
-    process.stdout.write('Smoke passed: home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
+    // Export as JSON from the thread menu, then File → Import Conversation makes a new conversation with the same messages and files.
+    saveTarget = path.join(ghBin, 'export.json');
+    await win.webContents.executeJavaScript(`${find('.thread-row', 'Quarterly table')}.querySelector('.thread-more').click()`);
+    await clickText(win, '.menu .menu-item', 'Export as JSON');
+    for (let i = 0; i < 50 && !fs.existsSync(saveTarget); i++) await sleep(100);
+    const exported = JSON.parse(fs.readFileSync(saveTarget, 'utf8'));
+    if (exported.format !== 'orin-conversation' || !exported.messages.some(m => m.parts.some(p => p.type === 'file' && p.name === 'brief.txt' && Buffer.from(p.data, 'base64').toString() === 'Q3 figures'))) throw new Error('the JSON export misses the attached file');
+    saveTarget = null; openTarget = path.join(ghBin, 'export.json');
+    win.webContents.send('menu', 'import');
+    await until(win, `[...document.querySelectorAll('.thread-row .thread-title')].filter(e => e.textContent.startsWith('Quarterly table')).length === 2 && /Make a table of the totals/.test(document.querySelector('.pane .thread')?.textContent || '') && [...document.querySelectorAll('.pane .tile')].some(e => e.textContent.includes('brief.txt'))`, 'an imported conversation opens with the same messages and files');
+    openTarget = null;
+    const imported = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.title === 'Quarterly table' && t.replay)?.id)`);
+    if (!imported) throw new Error('the imported conversation is not marked to replay its transcript');
+    await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(imported)})`);
+    await until(win, `[...document.querySelectorAll('.thread-row .thread-title')].filter(e => e.textContent.startsWith('Quarterly table')).length === 1`, 'the imported copy is deleted');
+    process.stdout.write('Smoke passed: home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {
