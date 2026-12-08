@@ -28,8 +28,9 @@ function setup({ mcp = { enabledConfigs: () => [], cliConfigs: async () => [] } 
     events.push({ channel, value });
     for (const w of waiters.slice()) if (w.test(channel, value)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(value); }
   };
+  // The fake CLI processes start slowly on a busy Mac, so waits grow with the load (1x to 4x).
   const next = (test, ms = 4000) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('timed out waiting for an event')), ms);
+    const timer = setTimeout(() => reject(new Error('timed out waiting for an event')), ms * Math.min(4, Math.max(1, os.loadavg()[0] / os.cpus().length)));
     waiters.push({ test, resolve: v => { clearTimeout(timer); resolve(v); } });
   });
   const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp, send });

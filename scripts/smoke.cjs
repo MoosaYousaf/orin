@@ -101,8 +101,10 @@ const hfReady = require('../test/fixtures/fake-hf.cjs').server().then(({ srv, ba
 require('../electron/main.js');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Waits grow with the load on the Mac (1x to 4x), so a busy machine does not fail steps at random.
+const slow = () => Math.min(4, Math.max(1, require('node:os').loadavg()[0] / require('node:os').cpus().length));
 async function until(win, script, label, timeout = 5000) {
-  const end = Date.now() + timeout;
+  const end = Date.now() + timeout * slow();
   while (Date.now() < end) { if (await win.webContents.executeJavaScript(script)) return; await sleep(100); }
   const detail = await win.webContents.executeJavaScript(`JSON.stringify(window.__pick || null)`).catch(() => null);
   throw new Error(`Timed out: ${label}${detail && detail !== "null" ? ` ${detail}` : ""}`);
@@ -139,6 +141,9 @@ app.whenReady().then(async () => {
     await hfReady;
     await sleep(300);
     const win = BrowserWindow.getAllWindows()[0];
+    // A page call that never answers (a disposed frame) fails the step instead of hanging the whole run.
+    const exec = win.webContents.executeJavaScript.bind(win.webContents);
+    win.webContents.executeJavaScript = (code, ...rest) => { let timer; return Promise.race([exec(code, ...rest), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`A page call did not answer in time: ${String(code).slice(0, 100)}`)), 30000 * slow()); })]).finally(() => clearTimeout(timer)); };
     if (win.webContents.isLoading()) await new Promise(r => win.webContents.once('did-finish-load', r));
     win.webContents.on('console-message', (_e, level, message) => { if (level >= 3) errors.push(message); });
     await until(win, `!!document.querySelector('.sidebar .ws-name')`, 'sidebar renders');
