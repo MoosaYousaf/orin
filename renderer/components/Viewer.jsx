@@ -78,7 +78,7 @@ function Content({ view, file, threadId }) {
       <img className="viewer-image" src={view.data} alt={file.name || 'Attached image'} onClick={() => setZoom(!zoom)} title={zoom ? 'Fit to window' : 'Actual size'} />
     </div>
   );
-  if (view.kind === 'pdf') return <PdfFrame data={view.data} name={file.name} />;
+  if (view.kind === 'pdf') return view.url ? <div className="viewer-page pdf"><iframe src={view.url} title={file.name} /></div> : <PdfFrame data={view.data} name={file.name} />;
   // Scripts stay off in documents. The page inherits Orin's policy, so it cannot load anything from outside.
   if (view.kind === 'html') return <div className="viewer-page"><iframe sandbox="" srcDoc={PAGE_MARGIN + view.html} title={file.name} /></div>;
   if (view.kind === 'text') {

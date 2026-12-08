@@ -14,6 +14,7 @@ export function RunPanel({ threadId }) {
   const apply = guard(async () => { if (await askConfirm({ title: 'Apply this run to your branch?', message: 'Orin merges the run branch into the branch you have checked out. A checkpoint is saved first.', confirmLabel: 'Apply' })) { await call('planner:apply', run.id); toast('Run applied to your branch.'); } });
   const discard = guard(async () => { if (await askConfirm({ title: 'Discard this run?', message: 'Its worktrees and branches are deleted. Your branch does not change.', confirmLabel: 'Discard', danger: true })) await call('planner:discard', run.id); });
   const read = Math.round((run.used.plannerRead / run.limits.plannerRead) * 100);
+  const closed = run.state === 'applied' || run.state === 'discarded';
   return (
     <div className="run">
       <div className={`run-state ${run.state}`}>{STATE[run.state] || run.state}</div>
@@ -26,10 +27,12 @@ export function RunPanel({ threadId }) {
       <ol className="run-tasks">
         {run.tasks.map(t => (
           <li key={t.n} className={`run-task ${t.status}`}>
-            <button className="run-task-head" onClick={guard(() => openThread(t.threadId))} title="Open the engineer's conversation">
-              <span className="run-task-title">{t.n}. {t.title}</span>
-              <span className="run-task-meta">{TASK[t.status] || t.status}{t.merged ? ' · merged' : ''} · {t.engineer.label} · {t.strength}</span>
-            </button>
+            {(() => {
+              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{TASK[t.status] || t.status}{t.merged ? ' · merged' : ''} · {t.engineer.label} · {t.strength}</span></>;
+              // After Apply or Discard the engineer conversations are gone; the summary stays here.
+              return closed ? <div className="run-task-head">{body}</div> : <button className="run-task-head" onClick={guard(() => openThread(t.threadId))} title="Open the engineer's conversation">{body}</button>;
+            })()}
+            {closed && t.summary ? <p className="run-summary">{t.summary.slice(0, 400)}</p> : null}
             {t.stat ? <pre className="run-stat">{t.stat.split('\n').at(-1)}</pre> : null}
           </li>
         ))}

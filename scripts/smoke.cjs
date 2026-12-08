@@ -38,7 +38,7 @@ const legacyImage = { type: 'image', mediaType: 'image/png', name: 'old.png', da
 fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.stringify({
   version: 2, workspaces: [{ id: 'w1', name: 'orin', path: folder }], connections: [],
   mcpServers: [{ id: 'notes', name: 'Notes', transport: 'stdio', command: 'node', args: [path.join(__dirname, '../test/fixtures/notes-server.cjs')], url: '', oauth: false, enabled: false }], modelCache: {}, preferences: { theme: 'system', systemPrompt: '', lastModel: null },
-  threads: [{ id: 't1', workspaceId: 'w1', title: 'Parse the release notes', connectionId: 'claude-code', model: 'claude-opus-5-5', effort: 'high', mode: 'auto', sessionId: null, replay: false, createdAt: now, updatedAt: now, messages: [
+  threads: [{ id: 't-eng', workspaceId: 'w1', title: 'Task 1: Hidden engineer work', connectionId: 'codex', model: '', effort: '', mode: 'auto', sessionId: null, replay: false, createdAt: now - 120000, updatedAt: now - 120000, runId: 'r0', task: 1, messages: [] }, { id: 't1', workspaceId: 'w1', title: 'Parse the release notes', connectionId: 'claude-code', model: 'claude-opus-5-5', effort: 'high', mode: 'auto', sessionId: null, replay: false, createdAt: now, updatedAt: now, messages: [
     { id: 'm1', at: now, role: 'user', parts: [text('Find every breaking change in CHANGELOG.md and summarize them.')] },
     { id: 'm2', at: now, role: 'assistant', connectionId: 'claude-code', model: 'claude-opus-5-5', usage: { used: 45200, window: 1000000 }, suggestions: ['Show the migration steps', 'Check the 1.x releases too'], parts: [
       { type: 'thinking', text: 'Read the changelog first, then group the entries by version.' },
@@ -280,9 +280,14 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     // The active conversation row has only its background, no bar on its left edge.
     await until(win, `getComputedStyle(document.querySelector('.thread-row.active')).boxShadow === 'none'`, 'the active row has no left bar');
+    // Engineer conversations of a planner run stay out of the sidebar list; search still finds them.
+    await until(win, `document.querySelectorAll('.ws-list .thread-row').length > 0 && ![...document.querySelectorAll('.ws-list .thread-row')].some(r => r.textContent.includes('Hidden engineer'))`, 'engineer conversations stay out of the sidebar list');
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'Hidden engineer'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(win, `[...document.querySelectorAll('.ws-list .thread-row')].some(r => r.textContent.includes('Hidden engineer'))`, 'search finds an engineer conversation');
     // The sidebar search finds conversations by title and by message text, across Chat and Code.
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'release notes'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === '1 result' && document.querySelector('.ws-list .thread-row .thread-title')?.textContent.startsWith('Parse the release notes')`, 'sidebar search finds a title');
+    if (await win.webContents.executeJavaScript(`[...document.querySelectorAll('.ws-list .thread-row')].some(r => r.textContent.includes('Hidden engineer'))`)) throw new Error('an engineer conversation shows in the search for another title');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'Config moved'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === '1 result'`, 'sidebar search finds message text');
     await until(win, `document.querySelector('.ws-list .thread-snippet')?.textContent.includes('Config moved')`, 'sidebar search shows the matching message excerpt');
@@ -343,7 +348,7 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.viewer .viewer-name')?.textContent === 'report.docx' && /3 of 5/.test(document.querySelector('.viewer-meta').textContent) && /Line 120/.test(document.querySelector('.viewer-page iframe')?.srcdoc || '')`, 'a Word file opens in the viewer as the whole document', 10000);
     await shot(win, '1g-viewer-docx');
     await win.webContents.executeJavaScript(`document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
-    await until(win, `document.querySelector('.viewer .viewer-name')?.textContent === 'guide.pdf' && /^blob:/.test(document.querySelector('.viewer-page.pdf iframe')?.src || '')`, 'the right arrow moves to the PDF, which opens in the PDF viewer');
+    await until(win, `document.querySelector('.viewer .viewer-name')?.textContent === 'guide.pdf' && /^orin-file:\\/\\/[0-9a-f]{32}\\/guide\\.pdf$/.test(document.querySelector('.viewer-page.pdf iframe')?.src || '')`, 'the right arrow moves to the PDF, which opens in the PDF viewer');
     await sleep(1500);
     await shot(win, '1g-viewer-pdf');
     await win.webContents.executeJavaScript(`document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))`);
@@ -636,6 +641,8 @@ app.whenReady().then(async () => {
     await clickText(win, '.sidebar-foot .foot-btn', 'Terminal');
     await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Terminal button has no edge bar');
     await until(win, `document.querySelector('.foot-btn.on')?.textContent.includes('Terminal') && document.querySelector('.crumb-title')?.textContent === 'tmux' && /\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 30000);
+    { const tmuxBin = require('../electron/terminal').tmuxPath(); const style = execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'display', '-p', '-t', 'orin', '#{status-style}'], { encoding: 'utf8' }).trim();
+      if (style !== 'bg=default,fg=colour244') throw new Error(`the tmux status bar is not monochrome: ${style}`); }
     await win.webContents.executeJavaScript(`(() => { const data = new DataTransfer(); data.setData('text/plain', 'echo orin-smoke-input'); document.querySelector('.xterm-helper-textarea').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); })()`);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'typed text reaches tmux', 10000);
     await shot(win, '11-terminal');

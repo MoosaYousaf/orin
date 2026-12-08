@@ -32,7 +32,7 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
     const thread = store.addThread(workspace.id, { connectionId: 'claude-code', model: '', effort: '', mode: 'auto' });
     let done = new Map();
     const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { enabledConfigs: () => [], cliConfigs: async () => [] }, send: (c, v) => { if (c === 'run-state' && !v.running) done.get(v.threadId)?.(v); } });
-    planner = runner.planner = new Planner({ store, runner, limits: null, dir: path.join(home, 'Runs') });
+    planner = runner.planner = new Planner({ store, runner, limits: null, dir: path.join(home, 'Runs'), removeThread: id => { if (store.data.threads.some(t => t.id === id)) store.removeThread(id); } });
     runner.setThreadSettings(thread.id, { planner: true });
     assert.equal(store.thread(thread.id).planner, true);
     assert.equal(store.thread(thread.id).model, 'claude-opus-5-5');
@@ -64,8 +64,35 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
     assert.match(fs.readFileSync(path.join(repo, 'engineer.txt'), 'utf8'), /done by the engineer in task-1/);
     assert.equal(sh(repo, 'branch', '--list', 'orin/*'), '');
     assert.equal(planner.list(thread.id)[0].state, 'applied');
+    assert.ok(!store.data.threads.some(t => t.id === run.tasks[0].threadId), 'the engineer conversation ends with the run');
+    // A second run that is discarded removes its worktrees and branches, and the user's checkout keeps the applied work.
+    const second = await planner.ensure(thread.id);
+    assert.notEqual(second.id, run.id);
+    const extra = await require('../electron/worktree').startTask(second, 1);
+    second.tasks.push({ n: 1, ...extra, threadId: 'none' });
+    await planner.discard(second.id);
+    assert.equal(sh(repo, 'branch', '--list', 'orin/*'), '');
+    assert.ok(!fs.existsSync(extra.worktree));
+    assert.ok(fs.existsSync(path.join(repo, 'engineer.txt')));
     // The server refuses a wrong token and a browser origin.
     const url = `http://127.0.0.1:${planner.port}/mcp`;
     assert.equal((await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer nope' } })).status, 403);
   } finally { planner?.close(); process.env.HOME = savedHome; delete process.env.FAKE_ORIN_ROOT; cli.cliPath('claude', true); cli.cliPath('codex', true); }
+});
+
+test('planner: engineer choice takes the strength or the next stronger one, avoids full plans, and ranks the planner plan last', async () => {
+  const list = [
+    { connectionId: 'claude-code', model: 'claude-haiku-5-5', cli: 'claude', tier: 'fast', label: 'Haiku', price: 4 },
+    { connectionId: 'codex', model: 'gpt-6-luna', cli: 'codex', tier: 'fast', label: 'Luna', price: 2 },
+    { connectionId: 'codex', model: 'gpt-6.1-sol', cli: 'codex', tier: 'mid', label: 'Sol', price: 10 },
+    { connectionId: 'claude-code', model: 'claude-opus-5-5', cli: 'claude', tier: 'top', label: 'Opus', price: 75 }];
+  const readings = { claude: { windows: [{ id: 'seven_day', used: 10 }] }, codex: { windows: [{ id: 'secondary', used: 95 }] } };
+  const planner = new Planner({ store: null, runner: { overseerCandidates: () => list }, limits: { supports: () => true, get: async cli => readings[cli] }, dir: tmp('orin-pick-') });
+  assert.equal((await planner.pick('fast', 'claude')).model, 'claude-haiku-5-5', 'Codex is above 90%, so Haiku');
+  readings.codex.windows[0].used = 20;
+  assert.equal((await planner.pick('fast', 'claude')).model, 'gpt-6-luna', 'another plan than the planner first');
+  assert.equal((await planner.pick('mid', 'claude')).model, 'gpt-6.1-sol');
+  assert.equal((await planner.pick('top', 'claude')).model, 'claude-opus-5-5', 'Opus is an engineer for top tasks');
+  list.splice(2, 1);
+  assert.equal((await planner.pick('mid', 'claude')).model, 'claude-opus-5-5', 'no mid model: the next stronger one');
 });

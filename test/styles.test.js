@@ -20,3 +20,9 @@ test('styles: selected and active states use no side border or edge pseudo-eleme
     || (/::?(before|after)/.test(r.selector) && /(^|;)\s*(left|right)\s*:\s*0/.test(r.body) && /width\s*:\s*[1-4]px/.test(r.body))));
   assert.deepEqual(bad.map(r => r.selector), []);
 });
+
+test('styles: a focus ring never changes the shape of the element it marks', () => {
+  // A pseudo-element (a tooltip bubble) has its own shape; only the focused element itself counts.
+  const bad = rules.filter(r => r.selector.split(',').some(part => /:focus(-visible|-within)?\b/.test(part) && !/::?(before|after)/.test(part)) && /(^|;)\s*border-radius\s*:/.test(r.body));
+  assert.deepEqual(bad.map(r => r.selector), []);
+});

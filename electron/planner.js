@@ -34,8 +34,8 @@ const save = run => fs.writeFileSync(path.join(run.dir, 'run.json'), JSON.string
 const weekUse = reading => Math.max(0, ...(reading?.windows || []).filter(w => /week|seven_day|secondary/i.test(`${w.id} ${w.label}`)).map(w => w.used || 0));
 
 class Planner {
-  constructor({ store, runner, limits, dir, send = () => {} }) {
-    Object.assign(this, { store, runner, limits, dir, send });
+  constructor({ store, runner, limits, dir, send = () => {}, removeThread = () => {} }) {
+    Object.assign(this, { store, runner, limits, dir, send, removeThread });
     this.runs = new Map(); // id -> run
     this.server = null;
     this.port = 0;
@@ -239,8 +239,11 @@ class Planner {
     return this.text(run, [
       `Task ${task.n} (${task.engineer.label}): ${task.status}${reply?.error ? ` — ${reply.error}` : ''}`,
       `Engineer summary:\n${task.summary || '(none)'}`,
-      change.stat ? `Diff stat:\n${change.stat}\n\nDiff:\n${change.patch}` : 'No file changes.'
-    ].join('\n\n'));
+      change.stat ? `Diff stat:\n${change.stat}\n\nDiff:\n${change.patch}` : 'No file changes.',
+      // Claude Code refuses shell commands without approval outside Full access, so its "tests pass" is not checked.
+      this.store.thread(task.threadId).connectionId === 'claude-code' && this.store.thread(task.threadId).mode !== 'full'
+        ? 'Note: this Claude Code engineer could not run shell commands in this access mode, so it could not run tests. Check its claims, or send verification to a Codex engineer.' : ''
+    ].filter(Boolean).join('\n\n'));
   }
 
   // The user's choice at the end. Apply makes a checkpoint first, so Rewind can undo it.
@@ -251,14 +254,17 @@ class Planner {
     const result = await worktree.apply(run);
     if (!result.applied) throw new Error(`The run conflicts with your branch in: ${result.conflicts.join(', ') || result.error}. Your branch is unchanged.`);
     await worktree.discard(run, run.tasks.map(t => t.branch));
+    // The engineer conversations end with the run; their summaries stay in run.json.
+    for (const t of run.tasks) this.removeThread(t.threadId);
     run.state = 'applied'; this.changed(run);
     return this.view(run);
   }
   async discard(id) {
     const run = this.runs.get(id);
     if (!run) throw new Error('Run not found.');
-    if (this.live.has(id)) this.runner.stop(this.live.get(id));
+    if (this.live.has(id)) { const engineer = this.live.get(id); this.runner.stop(engineer); await this.runner.done(engineer); }
     await worktree.discard(run, run.tasks.map(t => t.branch));
+    for (const t of run.tasks) this.removeThread(t.threadId);
     run.state = 'discarded'; this.changed(run);
     return this.view(run);
   }

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage, nativeTheme, clipboard, nativeImage, Notification, globalShortcut, screen, session, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage, nativeTheme, clipboard, nativeImage, Notification, globalShortcut, screen, session, systemPreferences, protocol } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { isUtf8 } = require('node:buffer');
@@ -249,6 +249,7 @@ const handlers = {
     const workspace = store.workspace(id);
     if (workspace.kind === 'chats') throw new Error('The Chats list cannot be removed.');
     const threadIds = store.data.threads.filter(t => t.workspaceId === id).map(t => t.id);
+    for (const run of planner.list()) if (run.workspaceId === id && !['applied', 'discarded'].includes(run.state)) await planner.discard(run.id);
     await Promise.all(threadIds.map(threadId => files.remove(threadId)));
     store.removeWorkspace(id);
     // A project folder belongs to Orin, so it goes with the project. A code folder stays on disk.
@@ -330,7 +331,14 @@ const handlers = {
     changed(); send('thread-changed', { threadId: id });
   },
   'thread:rename': (id, title) => { store.update(id, { title: String(title).trim().slice(0, 100) || 'Conversation' }); changed(); },
-  'thread:delete': id => { if (runner.runs.has(id)) throw new Error('Stop the reply first.'); runner.endBackground(id); store.removeThread(id); files.remove(id).catch(() => {}); changed(); },
+  'thread:delete': async id => {
+    if (runner.runs.has(id)) throw new Error('Stop the reply first.');
+    const thread = store.thread(id), open = run => run && !['applied', 'discarded'].includes(run.state);
+    if (thread.task != null && open(planner.runs.get(thread.runId))) throw new Error('This engineer works for a planner run. Apply or discard the run first.');
+    // A planner conversation takes its open runs with it: their engineers stop and their worktrees and branches go.
+    for (const run of planner.list(id)) if (open(run)) await planner.discard(run.id);
+    runner.endBackground(id); store.removeThread(id); files.remove(id).catch(() => {}); changed();
+  },
   'thread:rewind': async (id, messageId, options) => { const result = await runner.rewind(id, messageId, options); changed(); send('thread-changed', { threadId: id }); if (options?.code) send('git-changed', store.thread(id).workspaceId); return result; },
   'thread:fork': (id, messageId) => { const branch = store.fork(id, messageId); changed(); return branch.id; },
   'thread:settings': (id, next) => { runner.setThreadSettings(id, next); changed(); send('thread-changed', { threadId: id }); },
@@ -476,7 +484,7 @@ const handlers = {
     const png = await files.thumb(store.thread(threadId).id, await threadFile(threadId, file));
     return png ? `data:image/png;base64,${png.toString('base64')}` : null;
   },
-  'files:view': async (threadId, file) => files.view(store.thread(threadId).id, await threadFile(threadId, file)),
+  'files:view': async (threadId, file) => { const view = await files.view(store.thread(threadId).id, await threadFile(threadId, file)); return view.kind === 'pdf' ? { ...view, data: undefined, url: serveFile(view.path) } : view; },
   'files:open': async (threadId, file) => {
     const full = await threadFile(threadId, file);
     if (/\.(command|terminal|fileloc|inetloc|app|workflow|scpt|sh|bash|zsh|py|rb|pl|js|mjs|cjs)$/i.test(full) || (fs.statSync(full).mode & 0o111)) return shell.showItemInFolder(full);
@@ -532,7 +540,24 @@ const handlers = {
   'window:fullscreen': on => { const win = BrowserWindow.getFocusedWindow(); if (win && win.isFullScreen() !== !!on) win.setFullScreen(!!on); }
 };
 
+// The file viewer's PDFs load from orin-file://<token>/<name>.pdf, so Chromium's PDF toolbar shows the file name (a blob URL
+// shows its id). A token names one file the user opened in the viewer, lives 10 minutes, and is unguessable.
+protocol.registerSchemesAsPrivileged([{ scheme: 'orin-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+const served = new Map(); // token -> { file, at }
+function serveFile(file) {
+  const now = Date.now();
+  for (const [token, entry] of served) if (now - entry.at > 10 * 60 * 1000) served.delete(token);
+  const token = crypto.randomBytes(16).toString('hex');
+  served.set(token, { file, at: now });
+  return `orin-file://${token}/${encodeURIComponent(path.basename(file))}`;
+}
+
 app.whenReady().then(() => {
+  protocol.handle('orin-file', request => {
+    const entry = served.get(new URL(request.url).hostname);
+    if (!entry || !fs.existsSync(entry.file)) return new Response('Not found', { status: 404 });
+    return new Response(fs.readFileSync(entry.file), { headers: { 'Content-Type': mediaType(entry.file) } });
+  });
   store = new Store(dataFile());
   secrets = new Secrets(path.join(app.getPath('userData'), 'orin-secrets.json'), safeStorage);
   mcp = new Mcp({ store, secrets, openExternal: url => shell.openExternal(url), onChange: changed });
@@ -556,7 +581,7 @@ app.whenReady().then(() => {
     if (jobs.some(j => lastStates.get(j.id) !== j.state) || lastStates.size !== jobs.length) { lastStates.clear(); for (const j of jobs) lastStates.set(j.id, j.state); changed(); }
   } });
   runner = new Runner({ store, secrets, mcp, send, files, limits, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
-  planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send });
+  planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } } });
   runner.planner = planner;
   market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id) });
   // Chats used to run read-only whatever their saved access mode said. Once, they move to Ask first (or the closest mode

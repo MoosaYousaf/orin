@@ -162,11 +162,13 @@ export function Sidebar() {
   const threads = useStore(s => s.app.threads);
   const view = useStore(s => s.ui.view);
   const sorted = threads.toSorted((a, b) => sortKey(b) - sortKey(a));
+  // Engineer conversations of a planner run open from the run panel; the lists show only their planner conversation. Search still finds them.
+  const listed = sorted.filter(t => t.task == null);
   const shown = workspaces.filter(w => inView(w, view)).toSorted((a, b) => (a.kind === 'chats') - (b.kind === 'chats'));
   const chats = workspaces.find(w => w.kind === 'chats');
   const terminal = useStore(s => s.ui.terminal);
   const market = useStore(s => s.ui.market);
-  const pinned = sorted.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
+  const pinned = listed.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
   const newProject = guard(async () => { const name = await askText('Project name'); if (name === null) return; const p = await call('project:create', name); openProject(p.id); });
   const newWorkspace = guard(async () => { const w = await call('workspace:choose'); if (w) setUi({ workspaceId: w.id }); });
   const [query, setQuery] = useState('');
@@ -195,7 +197,7 @@ export function Sidebar() {
       <nav className="ws-list">
         {query.trim() ? <SearchResults query={query} threads={sorted} workspaces={workspaces} /> : <>
           {pinned.length ? <Pinned threads={pinned} /> : null}
-          {shown.map(w => <Workspace key={w.id} workspace={w} threads={sorted.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
+          {shown.map(w => <Workspace key={w.id} workspace={w} threads={listed.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
           {view === 'code' && !shown.length ? <div className="ws-empty">Add a folder with New Workspace.</div> : null}
         </>}
       </nav>
