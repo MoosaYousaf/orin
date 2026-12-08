@@ -146,6 +146,7 @@ app.whenReady().then(async () => {
     await shot(win, '1-home');
     await clickText(win, '.sidebar-foot .foot-btn', 'Market');
     await until(win, `document.querySelectorAll('.market-row').length === 2 && document.querySelector('.market-count')?.textContent.includes('2 models')`, 'Market lists both catalogs');
+    await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Market button has no edge bar');
     await click(win, '.market-filters [aria-label="Weights"]');
     await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="Weights"]'); el.value = 'open'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await until(win, `document.querySelectorAll('.market-row').length === 1 && document.querySelector('.market-row')?.textContent.includes('Open Test')`, 'Market filters open weights');
@@ -617,6 +618,7 @@ app.whenReady().then(async () => {
     await until(win, `(${JSON.stringify(listed)}).at(-1) === [...[...document.querySelectorAll('.ws')].find(w => w.querySelectorAll('.thread-row').length > 1).querySelectorAll('.thread-row .thread-title')][0].textContent`, 'dragging a conversation reorders the list');
     // Terminal: the sidebar button opens tmux in xterm.js; pasted text reaches the shell and shows on screen.
     await clickText(win, '.sidebar-foot .foot-btn', 'Terminal');
+    await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Terminal button has no edge bar');
     await until(win, `document.querySelector('.foot-btn.on')?.textContent.includes('Terminal') && document.querySelector('.crumb-title')?.textContent === 'tmux' && /\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 30000);
     await win.webContents.executeJavaScript(`(() => { const data = new DataTransfer(); data.setData('text/plain', 'echo orin-smoke-input'); document.querySelector('.xterm-helper-textarea').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); })()`);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'typed text reaches tmux', 10000);
