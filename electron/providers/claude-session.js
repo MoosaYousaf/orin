@@ -12,7 +12,8 @@ const SKIPPED = 'The user skipped the questions.';
 const EXIT_GRACE_MS = 400; // how long a turn waits for the output pipes after the CLI exits
 // close: after the last task ends, how long stdin stays open for a wake-up turn or the next message.
 // maxWait: the longest idle wait for background tasks; then Orin stops them.
-// discard: after a stop, events of the interrupted turn are dropped until its result, for at most this long.
+// discard: after a stop, events of the interrupted turn are dropped until its result, for at most this long. Claude Code
+// 2.1.314 sends that result about 30 ms after `interrupt` (measured), so this is only a fallback.
 // Tests make them shorter.
 const TIMING = { close: 5000, maxWait: 30 * 60 * 1000, discard: 10000 };
 const TURN_START = new Set(['stream_event', 'assistant', 'user']);
