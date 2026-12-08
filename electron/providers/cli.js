@@ -74,13 +74,13 @@ function codexMcp(servers = []) {
 }
 
 // The prompt always goes through stdin, so prompt text can never be parsed as a CLI option.
-function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [] }) {
+function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [], disallowed = [] }) {
   const modelArgs = model ? ['--model', model] : [];
   if (cli === 'claude') {
     // The prompt goes to stdin as a stream-json message, and permission prompts and questions come back as control requests.
     // In "ask" Orin shows the permission prompts; in the other modes it denies them, as the CLI does without a person.
     const permission = { ask: ['--permission-mode', 'default'], default: ['--permission-mode', 'default'], read: ['--permission-mode', 'plan'], auto: ['--permission-mode', 'acceptEdits'], full: ['--permission-mode', 'bypassPermissions'] }[mode];
-    return ['-p', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...permission, ...modelArgs, ...(effort ? ['--effort', effort] : []), ...(sessionId ? ['--resume', sessionId] : []), ...(mcpConfig ? ['--mcp-config', mcpConfig] : []), ...(system ? ['--append-system-prompt', system] : [])];
+    return ['-p', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...permission, ...modelArgs, ...(effort ? ['--effort', effort] : []), ...(sessionId ? ['--resume', sessionId] : []), ...(mcpConfig ? ['--mcp-config', mcpConfig] : []), ...(system ? ['--append-system-prompt', system] : []), ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : [])];
   }
   if (cli === 'codex') {
     const access = { default: [], read: ['--sandbox', 'read-only', '-c', 'approval_policy="never"'], auto: ['--sandbox', 'workspace-write', '-c', 'approval_policy="never"'], full: ['--dangerously-bypass-approvals-and-sandbox'] }[mode];
@@ -203,7 +203,7 @@ const EXIT_GRACE_MS = 400;
 const sessions = new Map(); // thread id -> ClaudeSession
 
 async function claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background }) {
-  const key = JSON.stringify([thread.model || '', thread.effort || '', thread.mode, cwd, system || '', mcpServers || []]);
+  const key = JSON.stringify([thread.model || '', thread.effort || '', thread.mode, cwd, system || '', mcpServers || [], thread.disallowed || []]);
   let session = thread.id ? sessions.get(thread.id) : null;
   // A wake-up turn that began while this message was being prepared ends first; its reply is saved before this one.
   while (session?.busy) {
@@ -255,6 +255,8 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
   const input = thread.replay || (!thread.sessionId && history.length) ? replayPrompt(history, prompt, replayLimit)
     : thread.catchUp != null && thread.catchUp < history.length ? catchUpPrompt(history.slice(thread.catchUp), prompt, replayLimit) : prompt;
   const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
+  // A planner's dispatch tool call lasts as long as an engineer's run.
+  if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
   if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background: hooks });
   if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve, mcpServers });
   const codexConfig = preset.cli === 'codex' ? codexMcp(mcpServers) : { args: [], env: {} };

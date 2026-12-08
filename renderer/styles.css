@@ -804,3 +804,20 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .plan-window.full .plan-bar i { background: var(--danger, #e5484d); }
 .plan-left { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .plan-note { padding-left: 25px; font-size: 12px; color: var(--text-3); }
+
+/* Planner run panel: plan, tasks, budget use, Apply and Discard. Selection and the live task use background and text only. */
+.run { display: grid; gap: 12px; padding: 12px; font-size: 13px; }
+.run-state { font-weight: 600; }
+.run-state.running { color: var(--accent); }
+.run-ledger { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; color: var(--text-2); font-size: 12.5px; }
+.run-ledger dt { color: var(--text-3); }
+.run-ledger dd { margin: 0; }
+.run-plan summary { cursor: pointer; color: var(--text-2); }
+.run-plan pre, .run-stat { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); color: var(--text-2); margin: 6px 0 0; }
+.run-tasks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.run-task-head { display: grid; gap: 2px; width: 100%; text-align: left; padding: 6px 8px; border-radius: 7px; }
+.run-task-head:hover { background: var(--hover); }
+.run-task.running .run-task-head { background: var(--selected); }
+.run-task-meta { font-size: 12px; color: var(--text-3); }
+.run-task.failed .run-task-meta { color: var(--danger); }
+.run-summary { margin: 0; color: var(--text-2); white-space: pre-wrap; }

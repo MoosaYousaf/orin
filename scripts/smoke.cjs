@@ -475,6 +475,22 @@ app.whenReady().then(async () => {
     await shot(win, '2a-overseer');
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('.picker-pop .pick-item:not(.overseer-item)')].find(b => !b.disabled && !b.classList.contains('muted')).click()`);
     await until(win, `!document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer')`, 'a model picked by hand turns Overseer off');
+    // Planner: a code conversation can turn it on from the model menu. The chip names it, and the header gets the run panel.
+    await click(win, '.chip[title="Choose a model"]');
+    await clickText(win, '.picker-pop .overseer-item', 'Planner');
+    await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Planner · Opus') && !!document.querySelector('.top-actions [title="Planner run"]')`, 'Planner turns on with Opus');
+    await click(win, '.top-actions [title="Planner run"]');
+    await until(win, `/The run starts with your first message/.test(document.querySelector('.panel')?.textContent || '')`, 'the run panel explains an empty run');
+    const plannerThread = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.planner)?.id)`);
+    win.webContents.send('planner', { id: 'smoke-run', threadId: plannerThread, state: 'finished', createdAt: Date.now(), plan: '# Goal', summary: 'Added the file.', result: { stat: ' a.txt | 1 +' },
+      used: { plannerRead: 50000, top: 1 }, limits: { plannerRead: 200000, top: 2, dispatches: 25 },
+      tasks: [{ n: 1, title: 'Write the file', status: 'done', merged: true, strength: 'fast', engineer: { label: 'GPT-6 Luna · Codex' }, threadId: plannerThread, stat: ' 1 file changed, 1 insertion(+)' }] });
+    await until(win, `(() => { const p = document.querySelector('.panel'); return /Finished: apply or discard/.test(p.textContent) && /25% of its budget/.test(p.textContent) && /GPT-6 Luna · Codex · fast/.test(p.textContent) && [...p.querySelectorAll('.btn')].some(b => b.textContent === 'Apply to my branch'); })()`, 'a finished run shows its tasks, budget use, and Apply');
+    await shot(win, '2b-planner');
+    await click(win, '.top-actions [title="Planner run"]');
+    await click(win, '.chip[title="Choose a model"]');
+    await clickText(win, '.picker-pop .overseer-item', 'Planner');
+    await until(win, `!document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Planner')`, 'Planner turns off');
     await click(win, '.sidebar-foot .foot-btn:last-child');
     await until(win, `!!document.querySelector('.settings .row')`, 'settings opens');
     // Subscriptions have their own page, grouped by state, with plan usage for ready CLIs.
@@ -661,7 +677,7 @@ app.whenReady().then(async () => {
     if (!imported) throw new Error('the imported conversation is not marked to replay its transcript');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(imported)})`);
     await until(win, `[...document.querySelectorAll('.thread-row .thread-title')].filter(e => e.textContent.startsWith('Quarterly table')).length === 1`, 'the imported copy is deleted');
-    process.stdout.write('Smoke passed: home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
+    process.stdout.write('Smoke passed: home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

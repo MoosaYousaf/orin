@@ -1,6 +1,6 @@
 # Overseer phase 2: a planner and engineers
 
-Status: design, waiting for approval. Date: 2026-12-07. Replaces `2026-12-04-overseer-helpers-design.md` (read-only helpers).
+Status: v1 built (2026-12-07); defaults approved: run budget 20% of a week, Opus planner. Date: 2026-12-07. Replaces `2026-12-04-overseer-helpers-design.md` (read-only helpers).
 
 ## Intent
 
@@ -166,7 +166,17 @@ The run stops and asks the user when it reaches a limit. Defaults are guesses; t
 | The planner budget is too small for real planning | The setting is visible; the measurements tune the default. |
 | Provider terms change | Orin runs only the official CLIs with the user's own sign-in. Recheck the terms before release. |
 
-## Decisions for the user
+## v1 as built: differences from this design
+
+| Design | v1 | Why |
+|---|---|---|
+| Planner on Claude Code, Codex, or an API model | Claude Code only (Opus default, Fable if chosen) | Codex's read-only sandbox still lets it read files with shell commands, so its reading budget cannot be enforced. API planners come later. |
+| Planner budget in tokens | Planner budget in bytes read through `read_file` and `search` (200 KB) | Orin does not record per-turn token totals yet (B20). The planner has no other way to read files: Read, Grep, Glob, LS, Task, and WebFetch are disallowed too. |
+| Run budget from token use | Run budget from the growth of weekly plan readings since the run started | Plan readings are what the subscriptions limit. |
+| Engineer access `auto` | The planner conversation's access mode | The user's access choice carries to the engineers. Claude Code engineers in Auto cannot run shell commands without approval. |
+| Task branch `orin/run-<id>/<n>` | `orin/run-<id>-task-<n>` | Git cannot store a ref that is both a file and a folder. |
+
+## Decisions for the user (answered 2026-12-07)
 
 1. Run budget default: 20% of a week (recommended) or a fixed number of dispatches only.
 2. The planner model default: Opus (recommended for cost) or Fable.

@@ -18,6 +18,7 @@ const git = require('./git');
 const github = require('./github');
 const { Files, safeName, mediaType } = require('./files');
 const transfer = require('./transfer');
+const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
 const { skills } = require('./skills');
 const commands = require('./commands');
@@ -43,7 +44,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, secrets, mcp, runner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
+let store, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -307,6 +308,10 @@ const handlers = {
     changed(); send('thread-changed', { threadId: id });
     return id;
   },
+  // Planner runs: the run page lists them; Apply merges a finished run into the user's branch, Discard removes it.
+  'planner:runs': threadId => planner.list(threadId),
+  'planner:apply': async id => { const run = await planner.apply(id); changed(); return run; },
+  'planner:discard': async id => { const run = await planner.discard(id); changed(); return run; },
   'thread:pin': (id, pinned) => { store.thread(id).pinned = !!pinned; store.save(); changed(); },
   // ids: one sidebar list in its new order. Ranks start at the current time, so new threads still sort above them.
   'thread:reorder': ids => {
@@ -551,6 +556,8 @@ app.whenReady().then(() => {
     if (jobs.some(j => lastStates.get(j.id) !== j.state) || lastStates.size !== jobs.length) { lastStates.clear(); for (const j of jobs) lastStates.set(j.id, j.state); changed(); }
   } });
   runner = new Runner({ store, secrets, mcp, send, files, limits, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send });
+  runner.planner = planner;
   market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id) });
   // Chats used to run read-only whatever their saved access mode said. Once, they move to Ask first (or the closest mode
   // of their provider), so no old chat gets more access than before without a prompt.
@@ -632,4 +639,4 @@ app.on('before-quit', event => {
     if ((win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) !== 0) { event.preventDefault(); return; }
     quitConfirmed = true;
   }
-  terminal?.closeAll(); speech?.cancel(); engine?.close(); runner?.stopAll(); mcp?.closeAll(); store?.flush(); });
+  terminal?.closeAll(); speech?.cancel(); engine?.close(); runner?.stopAll(); planner?.close(); mcp?.closeAll(); store?.flush(); });

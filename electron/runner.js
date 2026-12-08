@@ -14,6 +14,7 @@ const { contextWindow } = require('./providers/usage');
 const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
+const { PLANNER_PROMPT, PLANNER_DISALLOWED } = require('./planner');
 const codexServer = require('./providers/codex-server');
 // CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
 const CONNECTOR_CLIS = new Set(['claude', 'codex', 'agy']);
@@ -64,6 +65,8 @@ function validAnswers(questions, answers) {
 class Runner {
   constructor({ store, secrets, mcp, send, files, limits, catalog, local }) {
     Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local });
+    this.waiting = new Map(); // threadId -> resolvers of done()
+    this.planner = null; // set by main: the planner runs (electron/planner.js)
     this.runs = new Map(); // threadId -> { controller, draft }
     this.helpers = new Set();
     this.approvals = new Map(); // approvalId -> resolve
@@ -142,10 +145,18 @@ class Runner {
   // Changing provider parks the CLI session (switchSessions); a provider with no parked session gets the transcript.
   // overseer: true lets the Overseer choose the model of each turn; choosing a model by hand turns it off.
   // baseMode keeps the access mode the user chose, so a route through a provider without that mode does not lose it.
+  // planner: true makes the conversation a planner run (electron/planner.js) on Claude Code, Opus unless Fable is chosen.
   setThreadSettings(threadId, next) {
     const thread = this.store.thread(threadId);
     if (this.runs.has(threadId)) throw new Error('Wait for the current reply to finish.');
     this.assertNoTasks(threadId);
+    if (next.planner) {
+      if (this.store.workspace(thread.workspaceId).kind !== 'code') throw new Error('Planner mode needs a code workspace.');
+      const keep = thread.connectionId === 'claude-code' && /opus|fable/.test(thread.model);
+      next = { ...next, connectionId: 'claude-code', model: next.model && /opus|fable/.test(next.model) ? next.model : keep ? thread.model : 'claude-opus-5-5', overseer: false };
+    }
+    const plannerOn = 'planner' in next ? !!next.planner : !!thread.planner && !next.overseer && (next.connectionId ?? thread.connectionId) === 'claude-code';
+    if (plannerOn !== !!thread.planner) this.store.update(threadId, { planner: plannerOn });
     const connectionId = next.connectionId ?? thread.connectionId;
     const { connection, preset } = this.resolve(connectionId);
     const mode = mapMode(next.mode ?? thread.baseMode ?? thread.mode, preset, 'mode' in next ? preset : { kind: thread.baseKind || this.resolve(thread.connectionId).preset.kind });
@@ -201,7 +212,8 @@ class Runner {
     });
     if (this.runs.has(threadId)) throw new Error('This conversation is already running.');
     const thread = this.store.thread(threadId);
-    const workspace = this.store.workspace(thread.workspaceId);
+    // An engineer conversation of a planner run works in its task worktree, not the workspace folder.
+    const workspace = { ...this.store.workspace(thread.workspaceId), ...(thread.worktree ? { path: thread.worktree } : {}) };
     if (!fs.existsSync(workspace.path)) throw new Error('The workspace folder is missing.');
     const { connection, preset } = this.resolve(thread.connectionId);
     if (!connection.ready) throw new Error(`${connection.name}: ${connection.detail}.`);
@@ -240,7 +252,7 @@ class Runner {
     let route = null;
     // A conversation with background tasks keeps its process, so the Overseer does not move it.
     // A /compact turn stays on its model, because the summary must come from the model that continues.
-    if (thread.overseer && !this.tasks.has(threadId) && compact == null) {
+    if (thread.overseer && !thread.planner && !this.tasks.has(threadId) && compact == null) {
       route = await this.route(threadId, { text, workspace, files: attached.length, history, signal: controller.signal }).catch(() => null);
       if (route) ({ connection, preset } = this.resolve((thread = this.store.thread(threadId)).connectionId));
     }
@@ -264,8 +276,15 @@ class Runner {
       if (preset.kind === 'cli') {
         // Claude Code takes Orin's instructions as a system prompt; other CLIs have no such option, so they go in the prompt.
         const claude = preset.cli === 'claude';
-        result = await cli.run({ ...common, preset, history, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : FILE_OUTPUT, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? FILE_OUTPUT : '', cwd: workspace.path,
-          mcpServers: CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs(),
+        // Planner mode: the planner gets Orin's planner tools and none of its own file, edit, or shell tools.
+        let plannerServer = null;
+        if (thread.planner) {
+          if (!claude || !this.planner) throw new Error('Planner mode runs on Claude Code.');
+          plannerServer = await this.planner.connector(await this.planner.ensure(threadId));
+          common.thread = thread = { ...thread, disallowed: PLANNER_DISALLOWED };
+        }
+        result = await cli.run({ ...common, preset, history, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : FILE_OUTPUT, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
+          mcpServers: [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
           question: request => this.question(threadId, { server: preset.name, ...request }),
@@ -300,6 +319,8 @@ class Runner {
     let sent = -1;
     return setInterval(() => { if (draft.version !== sent) { sent = draft.version; this.send('run-update', { threadId, parts: draft.parts }); } }, UPDATE_MS);
   }
+  // Resolves with the saved reply (or null) when the conversation's current run ends.
+  done(threadId) { return this.runs.has(threadId) ? new Promise(resolve => this.waiting.set(threadId, [...(this.waiting.get(threadId) || []), resolve])) : Promise.resolve(null); }
   // Ends a run and saves its reply (or nothing, for a stop before any output).
   endRun(threadId, { thread, draft, ticker, message }) {
     clearInterval(ticker);
@@ -309,6 +330,8 @@ class Runner {
     const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage ? { usage: { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } } : {}), ...message });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: false, error: message?.error });
+    for (const resolve of this.waiting.get(threadId) || []) resolve(saved || null);
+    this.waiting.delete(threadId);
     return saved;
   }
   // Optional short helper requests provide up to three suggestions.

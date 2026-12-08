@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { X, ExternalLink, Plus, Minus, GitBranch, GitPullRequest, Check, Circle, ChevronDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askText } from '../store.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
+import { RunPanel } from './RunPanel.jsx';
 
 const REVIEW = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' };
 
@@ -178,13 +179,14 @@ function SkillsPanel({ workspaceId }) {
 export function SidePanel() {
   const panel = useStore(s => s.ui.panel);
   const workspaceId = useStore(s => s.ui.workspaceId);
+  const threadId = useStore(s => s.ui.threadId);
   return (
     <aside className="panel">
       <div className="panel-head drag">
-        <h2>{panel === 'git' ? 'Changes' : 'Skills'}</h2>
+        <h2>{panel === 'git' ? 'Changes' : panel === 'run' ? 'Planner run' : 'Skills'}</h2>
         <button className="icon-btn no-drag" title="Close" onClick={() => setUi({ panel: null })}><X size={15} /></button>
       </div>
-      <div className="panel-body">{workspaceId ? (panel === 'git' ? <GitPanel key={workspaceId} workspaceId={workspaceId} /> : <SkillsPanel key={workspaceId} workspaceId={workspaceId} />) : null}</div>
+      <div className="panel-body">{panel === 'run' ? (threadId ? <RunPanel key={threadId} threadId={threadId} /> : null) : workspaceId ? (panel === 'git' ? <GitPanel key={workspaceId} workspaceId={workspaceId} /> : <SkillsPanel key={workspaceId} workspaceId={workspaceId} />) : null}</div>
     </aside>
   );
 }

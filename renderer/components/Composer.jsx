@@ -315,7 +315,7 @@ export function Composer({ thread, workspace, modelLabel }) {
           <div className="ghost-mirror" ref={mirror} aria-hidden="true"><span>{text}</span>{rest ? <span className="ghost-rest">{rest}</span> : null}</div>
           <textarea
             ref={input} autoFocus rows={1} value={text} className={ghost ? 'ghost' : ''}
-            placeholder={ghost || `Message ${thread.overseer ? 'Overseer' : modelLabel.split(' · ')[0]}… (/ for commands, @ for files)`}
+            placeholder={ghost || `Message ${thread.overseer ? 'Overseer' : thread.planner ? 'the planner' : modelLabel.split(' · ')[0]}… (/ for commands, @ for files)`}
             aria-autocomplete="list" aria-expanded={!!menu}
             onChange={e => { update(e.target.value); follow(e.target.value, e.target.selectionStart); }}
             onSelect={e => { setAtEnd(e.target.selectionStart === e.target.value.length); if (menu || e.target.value.includes('@') || e.target.value.startsWith('/')) follow(e.target.value, e.target.selectionStart); }}
@@ -336,7 +336,7 @@ export function Composer({ thread, workspace, modelLabel }) {
         <MicButton threadId={thread.id} />
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
         <span className="grow" />
-        <ModelPicker thread={thread} label={thread.overseer ? `Overseer · ${modelLabel.split(' · ')[0]}` : modelLabel} disabled={running || waiting} openKey={`${thread.id}:model`} />
+        <ModelPicker thread={thread} label={thread.overseer ? `Overseer · ${modelLabel.split(' · ')[0]}` : thread.planner ? `Planner · ${modelLabel.split(' · ')[0]}` : modelLabel} disabled={running || waiting} openKey={`${thread.id}:model`} />
         {/* The Overseer sets the effort of each turn itself. */}
         {preset?.efforts?.length > 1 && !thread.overseer ? (
           <OptionPicker options={preset.efforts.map(e => ({ id: e, label: e ? cap(e) : 'Default effort' }))} value={thread.effort} disabled={running || waiting} onPick={effort => setting({ effort })} title="Effort" label="Effort" align="end" openKey={`${thread.id}:effort`} />

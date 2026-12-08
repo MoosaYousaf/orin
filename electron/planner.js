@@ -1,0 +1,265 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { z } = require('zod');
+const worktree = require('./worktree');
+const git = require('./git');
+const overseer = require('./overseer');
+const { textOf } = require('./providers/transcript');
+
+// Overseer phase 2 (docs/superpowers/specs/2026-12-07-overseer-planner-design.md): a planner model that cannot edit files
+// sends tasks to engineer models, each in its own git worktree. Delegation is enforced, not requested: the planner has
+// no edit, write, shell, or file tools of its own (PLANNER_DISALLOWED), only Orin's tools below, and its own reading has
+// a small budget. It names a strength; Orin picks the engineer model.
+
+const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
+const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20 };
+const RANK = { fast: 0, mid: 1, top: 2 };
+const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000;
+
+const PLANNER_PROMPT = `You are the planner of this coding task. Facts about your role:
+- You cannot edit, write, or run anything. You have no file or shell tools. Engineers make every change.
+- Your own reading budget is small: read_file and search cost it. Engineers have large budgets on other plans, so send exploration to an engineer too ("Find every place that…, report paths and line numbers").
+- dispatch sends one task to one engineer and returns its summary, diff, and the run ledger. Give each task: what to do, acceptance checks, and the files it may change. Engineers do not see this conversation.
+- strength: "fast" for searches, mechanical edits, and small fixes; "mid" for normal features and debugging; "top" only for the hardest design or debugging, with a reason. Top tasks are rationed.
+- Review each diff. If it is wrong, dispatch a follow-up (followup_of) with your review notes. If it is right, merge it.
+Work: 1) write_plan with the goal, steps, and decisions. 2) dispatch, review, merge, task by task. 3) finish with a summary. The user then applies or discards the result.`;
+
+const save = run => fs.writeFileSync(path.join(run.dir, 'run.json'), JSON.stringify(run, null, 2));
+const weekUse = reading => Math.max(0, ...(reading?.windows || []).filter(w => /week|seven_day|secondary/i.test(`${w.id} ${w.label}`)).map(w => w.used || 0));
+
+class Planner {
+  constructor({ store, runner, limits, dir, send = () => {} }) {
+    Object.assign(this, { store, runner, limits, dir, send });
+    this.runs = new Map(); // id -> run
+    this.server = null;
+    this.port = 0;
+    this.live = new Map(); // run id -> engineer thread id that runs now
+    fs.mkdirSync(dir, { recursive: true });
+    for (const id of fs.readdirSync(dir)) {
+      try { const run = JSON.parse(fs.readFileSync(path.join(dir, id, 'run.json'), 'utf8')); if (run.state === 'running') run.state = 'paused'; this.runs.set(run.id, run); } catch {}
+    }
+  }
+
+  view(run) {
+    const { token, ...rest } = run;
+    return rest;
+  }
+  list(threadId) { return [...this.runs.values()].filter(r => !threadId || r.threadId === threadId).map(r => this.view(r)); }
+  changed(run) { save(run); this.send('planner', this.view(run)); }
+
+  // The run of a planner conversation: the open one, or a new one from the workspace's current commit.
+  async ensure(threadId) {
+    const thread = this.store.thread(threadId);
+    const open = thread.runId && this.runs.get(thread.runId);
+    if (open && ['running', 'paused'].includes(open.state)) { open.state = 'running'; this.changed(open); return open; }
+    const workspace = this.store.workspace(thread.workspaceId);
+    if (workspace.kind !== 'code') throw new Error('Planner mode needs a code workspace.');
+    const id = crypto.randomUUID().slice(0, 8);
+    const dir = path.join(this.dir, id);
+    const git = await worktree.startRun(workspace.path, path.join(dir, 'work'), id).catch(error => { throw new Error(`Planner mode needs a git repository with at least one commit (${error.message.split('\n')[0]}).`); });
+    const start = {};
+    for (const cli of ['claude', 'codex', 'copilot']) if (this.limits?.supports(cli)) start[cli] = weekUse(await this.limits.get(cli).catch(() => null));
+    const run = { id, dir, threadId, workspaceId: workspace.id, token: crypto.randomBytes(24).toString('hex'), state: 'running', createdAt: Date.now(),
+      ...git, plan: '', tasks: [], limits: { ...DEFAULTS }, start, used: { plannerRead: 0, top: 0 }, merged: [] };
+    this.runs.set(id, run);
+    this.store.update(threadId, { runId: id });
+    this.changed(run);
+    return run;
+  }
+
+  // The connector entry that gives a planner run its tools. The token goes in a header, which the CLI gets in a private file.
+  async connector(run) {
+    await this.listen();
+    return { id: 'orin-planner', name: 'orin', transport: 'http', url: `http://127.0.0.1:${this.port}/mcp`, headers: { Authorization: `Bearer ${run.token}` }, oauth: false, enabled: true };
+  }
+
+  listen() {
+    if (this.server) return this.ready;
+    this.server = http.createServer((req, res) => this.handle(req, res).catch(error => { if (!res.headersSent) { res.writeHead(500); res.end(String(error.message)); } }));
+    this.ready = new Promise(resolve => this.server.listen(0, '127.0.0.1', () => { this.port = this.server.address().port; resolve(); }));
+    return this.ready;
+  }
+  close() { this.server?.close(); this.server = null; }
+
+  async handle(req, res) {
+    // Loopback only, a run token, and no browser origin: a web page cannot call these tools.
+    const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
+    const run = token.length === 48 ? [...this.runs.values()].find(r => r.token && crypto.timingSafeEqual(Buffer.from(r.token), Buffer.from(token))) : null;
+    if (req.headers.origin || !run || new URL(req.url, 'http://x').pathname !== '/mcp') { res.writeHead(403); res.end(); return; }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const server = this.tools(run, req);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on('close', () => { transport.close(); server.close(); });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
+  }
+
+  ledger(run) {
+    const plans = Object.entries(run.start).map(([cli, start]) => {
+      const now = weekUse(this.limits?.cache?.get(cli));
+      return `${cli} week ${now}% (run +${Math.max(0, now - start)})`;
+    });
+    const share = Math.round((run.used.plannerRead / run.limits.plannerRead) * 100);
+    return `Ledger: planner reading ${share}% of its budget; top tasks ${run.used.top}/${run.limits.top}; dispatches ${run.tasks.length}/${run.limits.dispatches}; ${plans.join(', ') || 'no plan readings'}.`;
+  }
+  runGrowth(run) { return Math.max(0, ...Object.entries(run.start).map(([cli, start]) => weekUse(this.limits?.cache?.get(cli)) - start)); }
+  text(run, value) { return { content: [{ type: 'text', text: `${value}\n\n${this.ledger(run)}` }] }; }
+  fail(run, message) { return { isError: true, content: [{ type: 'text', text: `${message}\n\n${this.ledger(run)}` }] }; }
+
+  tools(run, req) {
+    const server = new McpServer({ name: 'orin', version: '1' });
+    const guard = fn => async args => {
+      if (run.state !== 'running') return this.fail(run, `The run is ${run.state}.`);
+      try { return await fn(args); } catch (error) { return this.fail(run, error.message || String(error)); }
+    };
+    server.registerTool('write_plan', { description: 'Save the plan: goal, steps, decisions. The user sees it.', inputSchema: { plan: z.string() } },
+      guard(async ({ plan }) => { run.plan = plan.slice(0, 50000); fs.writeFileSync(path.join(run.dir, 'plan.md'), run.plan); this.changed(run); return this.text(run, 'Plan saved.'); }));
+    server.registerTool('dispatch', {
+      description: 'Send one task to one engineer and wait for it. Orin picks the cheapest model of the strength with plan room. Returns the summary, the diff, and the ledger.',
+      inputSchema: { title: z.string(), task: z.string(), checks: z.string().optional(), files: z.array(z.string()).optional(), strength: z.enum(['fast', 'mid', 'top']), reason: z.string().optional(), followup_of: z.number().int().optional() }
+    }, guard(args => this.dispatch(run, args, req)));
+    server.registerTool('status', { description: 'The tasks and the ledger.', inputSchema: {} },
+      guard(async () => this.text(run, run.tasks.map(t => `${t.n}. ${t.title} — ${t.status}${t.engineer ? ` (${t.engineer.label})` : ''}${t.merged ? ', merged' : ''}`).join('\n') || 'No tasks yet.')));
+    server.registerTool('merge', { description: 'Merge a reviewed task into the run branch.', inputSchema: { task: z.number().int() } },
+      guard(async ({ task }) => {
+        const t = run.tasks.find(x => x.n === task);
+        if (!t?.commit) throw new Error(`Task ${task} has no change to merge.`);
+        const result = await worktree.merge(run, t.branch);
+        if (!result.merged) return this.fail(run, `Merge conflict in: ${result.conflicts.join(', ') || result.error}. Dispatch a fix task.`);
+        t.merged = true; this.changed(run);
+        return this.text(run, `Task ${task} merged.`);
+      }));
+    server.registerTool('read_file', { description: 'Read a file of the run branch. Costs planner budget.', inputSchema: { path: z.string() } },
+      guard(async ({ path: file }) => {
+        const full = path.resolve(run.integration, file);
+        if (!full.startsWith(run.integration + path.sep)) throw new Error('The path is outside the repository.');
+        const text = fs.readFileSync(full, 'utf8').slice(0, READ_MAX);
+        return this.spend(run, text);
+      }));
+    server.registerTool('search', { description: 'git grep in the run branch. Costs planner budget.', inputSchema: { query: z.string() } },
+      guard(async ({ query }) => this.spend(run, (await git.git(run.integration, ['grep', '-n', '-I', '--max-count=20', '-F', '-e', query]).catch(() => 'No matches.')).slice(0, SEARCH_MAX))));
+    server.registerTool('finish', { description: 'End the run with a summary. The user then applies or discards the result.', inputSchema: { summary: z.string() } },
+      guard(async ({ summary }) => {
+        run.summary = summary.slice(0, 10000);
+        const head = (await git.git(run.integration, ['rev-parse', 'HEAD'])).trim();
+        run.result = await worktree.diff(run.integration, run.base, head);
+        run.state = 'finished'; this.changed(run);
+        return this.text(run, 'Run finished. The user decides whether to apply it.');
+      }));
+    return server;
+  }
+
+  spend(run, text) {
+    if (run.used.plannerRead >= run.limits.plannerRead) throw new Error('Planner reading budget used. Send this exploration to an engineer with dispatch (strength "fast").');
+    run.used.plannerRead += Buffer.byteLength(text);
+    this.changed(run);
+    const warn = run.used.plannerRead >= run.limits.plannerRead * 0.8 ? '\n\n[Planner reading budget is above 80%. Send further reading to engineers.]' : '';
+    return this.text(run, text + warn);
+  }
+
+  // The engineer for a strength: the given tier (or the next stronger one), plans under 90%, a plan other than the
+  // planner's first, then the least used plan, then the lower price.
+  async pick(strength, plannerCli) {
+    const list = this.runner.overseerCandidates();
+    const readings = new Map();
+    for (const cli of new Set(list.map(c => c.cli).filter(Boolean))) readings.set(cli, this.limits?.supports(cli) ? await this.limits.get(cli).catch(() => null) : null);
+    const use = c => (c.cli ? overseer.planUse(readings.get(c.cli), c.model) : 0);
+    const open = list.filter(c => use(c) < 90);
+    for (let rank = RANK[strength]; rank <= 2; rank++) {
+      const tier = Object.keys(RANK).find(k => RANK[k] === rank);
+      const fit = open.filter(c => c.tier === tier).sort((a, b) => (a.cli === plannerCli) - (b.cli === plannerCli) || use(a) - use(b) || (a.price ?? 0) - (b.price ?? 0));
+      if (fit.length) return fit[0];
+    }
+    return null;
+  }
+
+  async dispatch(run, args, req) {
+    if (this.live.has(run.id)) throw new Error('An engineer is already working. v1 runs one task at a time.');
+    const follow = args.followup_of != null ? run.tasks.find(t => t.n === args.followup_of) : null;
+    if (args.followup_of != null && !follow) throw new Error(`Task ${args.followup_of} does not exist.`);
+    if (!follow && run.tasks.length >= run.limits.dispatches) throw new Error('The run reached its dispatch limit. Finish, or ask the user to raise it.');
+    if (this.runGrowth(run) >= run.limits.week) throw new Error(`The run used ${run.limits.week}% of a weekly plan. Finish now.`);
+    if (args.strength === 'top' && !follow) {
+      if (!args.reason) throw new Error('A top task needs a reason.');
+      if (run.used.top >= run.limits.top) throw new Error(`The run used its ${run.limits.top} top tasks. Use "mid", or split the task.`);
+    }
+    const planner = this.store.thread(run.threadId);
+    const plannerCli = this.runner.resolve(planner.connectionId).preset.cli;
+    let task = follow;
+    if (!task) {
+      const engineer = await this.pick(args.strength, plannerCli);
+      if (!engineer) throw new Error(`No ready model of strength "${args.strength}" or stronger has plan room.`);
+      const n = run.tasks.length + 1;
+      const branch = await worktree.startTask(run, n);
+      const thread = this.store.addThread(run.workspaceId, { title: `Task ${n}: ${args.title}`.slice(0, 64), connectionId: engineer.connectionId, model: '', effort: '', mode: 'auto', worktree: branch.worktree, runId: run.id, task: n });
+      try { this.runner.setThreadSettings(thread.id, { connectionId: engineer.connectionId, model: engineer.model, mode: planner.baseMode ?? planner.mode }); } catch {}
+      task = { n, title: args.title, strength: args.strength, reason: args.reason || '', engineer: { connectionId: engineer.connectionId, model: engineer.model, label: engineer.label }, threadId: thread.id, ...branch, status: 'queued', rounds: 0 };
+      run.tasks.push(task);
+      if (args.strength === 'top') run.used.top++;
+    }
+    const packet = follow ? `Review notes from the planner. Change your work to address them:\n\n${args.task}` : [
+      `You are an engineer on a planned project. Do this one task in the current folder (a git worktree), then reply with a short summary of what you changed and how you checked it.`,
+      `Task: ${args.title}\n\n${args.task}`,
+      args.checks ? `Acceptance checks:\n${args.checks}` : '',
+      args.files?.length ? `Files you may change: ${args.files.join(', ')}` : '',
+      run.plan ? `Plan (context only):\n${run.plan.slice(0, 8000)}` : '',
+      `The main checkout, read-only, is at ${run.top}. Do not change files there. Do not commit; Orin commits your work.`
+    ].filter(Boolean).join('\n\n');
+    task.status = 'running'; task.rounds++;
+    this.live.set(run.id, task.threadId);
+    this.changed(run);
+    // The planner's request ends when the planner stops; the engineer stops with it.
+    const stop = () => { if (this.live.get(run.id) === task.threadId) this.runner.stop(task.threadId); };
+    req?.on('close', stop);
+    const timer = setTimeout(stop, run.limits.engineerMinutes * 60000);
+    let reply;
+    try {
+      this.runner.start(task.threadId, { text: packet });
+      reply = await this.runner.done(task.threadId);
+    } catch (error) {
+      task.status = 'failed'; task.summary = error.message; this.changed(run);
+      throw new Error(`Task ${task.n} could not start: ${error.message}`);
+    } finally { clearTimeout(timer); req?.off('close', stop); this.live.delete(run.id); }
+    const commit = await worktree.commitTask(task.worktree, `orin: task ${task.n} ${task.title}`).catch(() => null);
+    if (commit) task.commit = commit;
+    const head = task.commit || task.from;
+    const change = await worktree.diff(task.worktree, task.from, head);
+    task.status = reply?.error ? 'failed' : reply?.stopped || !reply ? 'stopped' : 'done';
+    task.summary = reply ? textOf(reply.parts || []).slice(0, SUMMARY_MAX) : '';
+    task.stat = change.stat;
+    task.merged = false;
+    this.changed(run);
+    return this.text(run, [
+      `Task ${task.n} (${task.engineer.label}): ${task.status}${reply?.error ? ` — ${reply.error}` : ''}`,
+      `Engineer summary:\n${task.summary || '(none)'}`,
+      change.stat ? `Diff stat:\n${change.stat}\n\nDiff:\n${change.patch}` : 'No file changes.'
+    ].join('\n\n'));
+  }
+
+  // The user's choice at the end. Apply makes a checkpoint first, so Rewind can undo it.
+  async apply(id) {
+    const run = this.runs.get(id);
+    if (!run || run.state !== 'finished') throw new Error('Only a finished run can be applied.');
+    run.checkpoint = await git.snapshot(run.top).catch(() => null);
+    const result = await worktree.apply(run);
+    if (!result.applied) throw new Error(`The run conflicts with your branch in: ${result.conflicts.join(', ') || result.error}. Your branch is unchanged.`);
+    await worktree.discard(run, run.tasks.map(t => t.branch));
+    run.state = 'applied'; this.changed(run);
+    return this.view(run);
+  }
+  async discard(id) {
+    const run = this.runs.get(id);
+    if (!run) throw new Error('Run not found.');
+    if (this.live.has(id)) this.runner.stop(this.live.get(id));
+    await worktree.discard(run, run.tasks.map(t => t.branch));
+    run.state = 'discarded'; this.changed(run);
+    return this.view(run);
+  }
+}
+
+module.exports = { Planner, PLANNER_PROMPT, PLANNER_DISALLOWED, DEFAULTS, weekUse };

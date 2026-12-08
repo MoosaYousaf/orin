@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Search, RefreshCw, Check, Terminal, KeyRound, HardDrive, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search, RefreshCw, Check, Terminal, KeyRound, HardDrive, X, Workflow } from 'lucide-react';
 import { Mark } from './Mark.jsx';
 import { useStore, call, guard, setUi, toast } from '../store.js';
 import { routeLabel } from '../labels.js';
@@ -99,7 +99,8 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
   const close = useCallback(() => { setOpen(false); setQuery(''); }, []);
   const ref = useDismiss(open, close);
   const connection = connections.find(c => c.id === thread.connectionId);
-  const Icon = thread.overseer ? OverseerIcon : routeIcon[connection?.route] || Terminal;
+  const Icon = thread.overseer ? OverseerIcon : thread.planner ? Workflow : routeIcon[connection?.route] || Terminal;
+  const code = useStore(s => s.app.workspaces.find(w => w.id === thread.workspaceId)?.kind === 'code');
   const pick = guard(async (connectionId, model) => { close(); await call('thread:settings', thread.id, { connectionId, model }); });
   return (
     <div className="picker" ref={ref}>
@@ -114,6 +115,12 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
               <button className={`pick-item overseer-item ${thread.overseer ? 'selected' : ''}`} onClick={guard(async () => { close(); await call('thread:settings', thread.id, { overseer: true }); })}>
                 <span className="option-text"><span className="pick-label"><Mark size={13} /> Overseer</span><span className="option-detail">Chooses the model and effort for each message, and avoids plans near their limit.</span></span>
                 {thread.overseer ? <Check size={14} className="pick-check" /> : null}
+              </button>
+            ) : null}
+            {!query.trim() && code ? (
+              <button className={`pick-item overseer-item ${thread.planner ? 'selected' : ''}`} onClick={guard(async () => { close(); await call('thread:settings', thread.id, { planner: !thread.planner }); })}>
+                <span className="option-text"><span className="pick-label"><Workflow size={13} /> Planner</span><span className="option-detail">Opus or Fable plans and reviews; engineers on your other plans make every change, each in its own git worktree.</span></span>
+                {thread.planner ? <Check size={14} className="pick-check" /> : null}
               </button>
             ) : null}
             {ORDER.map(route => {

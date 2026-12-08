@@ -37,6 +37,8 @@ electron/main.js
   ├─ models-catalog.js model catalog from models.dev (release dates, prices), once a day; Claude Code's model menu and model strength
   ├─ market.js         public Market listings from the shared models.dev catalog and OpenRouter's free API (6-hour OpenRouter cache)
   ├─ search.js         sidebar message-text search with bounded excerpts and message ids
+  ├─ planner.js        Overseer phase 2: planner runs, the planner's MCP server (127.0.0.1, one token per run), engineer choice, budgets, Apply and Discard
+  ├─ worktree.js       git worktrees and branches for planner runs: integration branch, one per task, merge, apply, discard
   ├─ transfer.js       conversation export (JSON with file bytes, Markdown) and JSON import; native provider messages are left out
   ├─ terminal.js       the Terminal page: a tmux client (`tmux new-session -A -s orin`) in a node-pty pseudo terminal
   ├─ suggest.js        suggested-replies prompt and parsing
@@ -120,6 +122,10 @@ Each saved assistant message can carry `usage: { used, window }`: the tokens of 
 ## Connectors for CLIs
 
 `Mcp.cliConfigs` gives Claude Code, Codex, and Antigravity the enabled connectors, with OAuth ones resolved to a bearer header after the user's Orin sign-in. No secret enters argv. Claude Code gets a private temporary `--mcp-config` file (mode 0600, removed after the run). Codex gets `-c mcp_servers.orin_<name>.…` overrides (`codexMcp` in `cli.js`). The prefix keeps them from merging into a server of the same name in `~/.codex/config.toml`. The secret values go in the Codex process environment as `ORIN_MCP_SECRET_*`. An HTTP header uses `env_http_headers`. A stdio server with env values runs through `/bin/sh -c 'exec /usr/bin/env NAME="$ORIN_MCP_SECRET_…" "$0" "$@"'` with `env_vars`, so the server sees its own variable names. Antigravity gets ACP `mcpServers` in `session/new` and `session/load` (`acpMcp` in `copilot-acp.js`). HTTP servers go only to an agent that declares `mcpCapabilities.http`; agy 1.5.25 does not. Copilot keeps its own `~/.copilot/mcp-config.json`.
+
+## Planner runs
+
+A conversation with `planner: true` runs on Claude Code with `--disallowedTools Edit,Write,MultiEdit,NotebookEdit,Bash,Read,Grep,Glob,LS,Task,WebFetch`, `PLANNER_PROMPT` in the system prompt, and the Orin planner server in its MCP config (the token is in a header, in the private config file). `MCP_TOOL_TIMEOUT` is 45 minutes, because `dispatch` waits for a whole engineer run. The first message makes the run: `worktree.startRun` adds branch `orin/run-<id>` in `<userData>/Runs/<id>/work/integration` from the current commit. `dispatch` picks the engineer (`Planner.pick`: the tier or the next stronger one, plans under 90%, a plan other than the planner's first, then the least used plan, then price), adds a worktree on `orin/run-<id>-task-<n>`, makes an engineer conversation with `worktree` set (the runner uses it as the folder), sends the task packet, waits with `runner.done`, commits the worktree, and returns the summary, the diff, and a ledger line. `merge` merges into the integration branch and aborts on a conflict. `finish` stores the integration diff. Apply snapshots the user's checkout, merges `orin/run-<id>` into the current branch, and removes the worktrees and branches. The run state is in `<userData>/Runs/<id>/run.json`; a run that was running when Orin quit loads as paused and continues with the next message.
 
 ## Plan limits
 

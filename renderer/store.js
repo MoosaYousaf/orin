@@ -17,6 +17,7 @@ let state = {
   ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, searchTarget: null, panes: [], sizes: [], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
+  runs: {}, // planner run id -> run (electron/planner.js view)
   voice: { state: 'idle' }, // idle | starting | listening | transcribing; threadId, level (0..1)
   viewer: null, // { threadId, files, index, back }: the file viewer (components/Viewer.jsx)
   dialog: null // { kind: 'text' | 'confirm', title, message, value, confirmLabel, danger, resolve }
@@ -157,6 +158,7 @@ export async function newThread(workspaceId, { split = false } = {}) {
 export function start() {
   api.on('changed', () => refresh().catch(toast));
   // Engine status and download progress arrive on their own, without a full refresh.
+  api.on('planner', run => set(s => ({ runs: { ...s.runs, [run.id]: run } })));
   api.on('local', patch => set(s => (s.app ? { app: { ...s.app, local: { ...s.app.local, ...patch } } } : {})));
   api.on('thread-changed', ({ threadId }) => { if (state.threads[threadId] || state.ui.threadId === threadId) loadThread(threadId).catch(toast); refresh().catch(toast); });
   api.on('tasks', ({ threadId, tasks }) => set(s => {

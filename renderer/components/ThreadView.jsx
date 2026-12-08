@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal } from 'lucide-react';
+import { PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
 import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closePane, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
 import { modelLabel } from '../labels.js';
 import { Message, LiveMessage } from './Message.jsx';
@@ -24,6 +24,7 @@ function Header({ thread, workspace, panes, index }) {
         <button className="crumb-title" onClick={rename} title="Rename">{thread.title}</button>
       </div>
       <div className="top-actions no-drag">
+        {thread.planner || thread.runId ? <button className={`icon-btn ${panel === 'run' ? 'on' : ''}`} title="Planner run" onClick={() => toggle('run')}><Workflow size={15} /></button> : null}
         <button className={`icon-btn ${panel === 'skills' ? 'on' : ''}`} title="Skills" onClick={() => toggle('skills')}><Sparkles size={15} /></button>
         <button className={`icon-btn ${panel === 'git' ? 'on' : ''}`} title="Changes" onClick={() => toggle('git')}><GitCompare size={15} /></button>
         <span className="divider" />
