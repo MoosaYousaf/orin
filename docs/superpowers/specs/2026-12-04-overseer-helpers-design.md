@@ -1,6 +1,6 @@
 # Overseer phase 2: one main model with read-only helpers
 
-Status: design, waiting for approval. Date: 2026-12-04.
+Status: replaced by `2026-12-07-overseer-planner-design.md`. Date: 2026-12-04. The delegation test showed that optional delegation is not used.
 
 ## Intent
 
