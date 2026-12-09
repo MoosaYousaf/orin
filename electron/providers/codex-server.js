@@ -126,11 +126,13 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
 }
 
 // One request to a short-lived `codex app-server`: initialize, the request, then the process ends. No model call.
-function request({ executable, env, method, params = {}, timeout = 20000, what = 'answer' }) {
+function request({ executable, env, method, params = {}, timeout = 20000, what = 'answer', paginate = false }) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, ['app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
-    const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`Codex did not ${what} in time.`)); }, timeout);
-    const end = (error, value) => { clearTimeout(timer); child.kill('SIGTERM'); error ? reject(error) : resolve(value); };
+    let ended = false;
+    const data = [], cursors = new Set();
+    const timer = setTimeout(() => end(new Error(`Codex did not ${what} in time.`)), timeout);
+    const end = (error, value) => { if (ended) return; ended = true; clearTimeout(timer); child.kill('SIGTERM'); error ? reject(error) : resolve(value); };
     const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + '\n'); };
     child.stdin.on('error', () => {});
     child.on('error', error => end(error));
@@ -142,18 +144,35 @@ function request({ executable, env, method, params = {}, timeout = 20000, what =
       pending = lines.pop();
       for (const line of lines) {
         let message; try { message = JSON.parse(line); } catch { continue; }
-        if (message.id === 1) { write({ method: 'initialized' }); write({ id: 2, method, params }); }
-        else if (message.id === 2) return message.error ? end(new Error(message.error.message || `Codex could not ${what}.`)) : end(null, message.result);
+        if (message.id === 1) {
+          if (message.error) return end(new Error(message.error.message || 'Codex initialization failed.'));
+          write({ method: 'initialized' }); write({ id: 2, method, params });
+        } else if (message.id === 2) {
+          if (message.error) return end(new Error(message.error.message || `Codex could not ${what}.`));
+          if (!paginate) return end(null, message.result);
+          if (!Array.isArray(message.result?.data)) return end(new Error('Codex returned an invalid model list.'));
+          data.push(...message.result.data);
+          const cursor = message.result.nextCursor;
+          if (!cursor) return end(null, { data });
+          if (cursors.has(cursor)) return end(new Error('Codex repeated a model list cursor.'));
+          cursors.add(cursor);
+          write({ id: 2, method, params: { ...params, cursor } });
+        }
       }
     });
     write({ id: 1, method: 'initialize', params: { clientInfo: { name: 'orin', title: 'Orin', version: '1' }, capabilities: { experimentalApi: false } } });
   });
 }
 
-// The models of the user's Codex plan (model/list).
+// The CLI's current model catalog. The catalog is not a guarantee of account entitlement.
 async function listModels(options) {
-  const result = await request({ ...options, method: 'model/list', what: 'list its models' });
-  return (result?.data || []).filter(m => !m.hidden && m.id).map(m => ({ id: m.id, label: m.displayName?.replace(/-(?=[A-Za-z]+$)/, ' ') || m.id, ...(m.description ? { description: m.description } : {}), ...(m.isDefault ? { isDefault: true } : {}) }));
+  const result = await request({ ...options, method: 'model/list', what: 'list its models', paginate: true });
+  const seen = new Set();
+  return result.data.filter(m => {
+    const id = m.model || m.id;
+    if (m.hidden || !id || seen.has(id)) return false;
+    seen.add(id); return true;
+  }).map(m => ({ id: m.model || m.id, label: m.displayName || m.model || m.id, ...(m.description ? { description: m.description } : {}), ...(m.isDefault ? { isDefault: true } : {}) }));
 }
 
 // The plan's usage windows from the ChatGPT account (account/rateLimits/read). It needs no earlier Codex reply.

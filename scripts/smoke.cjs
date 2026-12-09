@@ -506,6 +506,7 @@ app.whenReady().then(async () => {
     // Subscriptions have their own page, grouped by state, with plan usage for ready CLIs.
     await clickText(win, '.settings-nav button', 'Subscriptions');
     await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Subscriptions' && document.querySelectorAll('.sub-card').length >= 1 && [...document.querySelectorAll('.settings-body h3')].some(h => ['Ready', 'Not installed'].includes(h.textContent))`, 'the Subscriptions page lists the CLIs by state');
+    await until(win, `['Codex', 'Claude Code', 'Antigravity'].every(name => [...document.querySelectorAll('.sub-card')].some(card => card.querySelector('strong')?.textContent === name && [...card.querySelectorAll('button')].some(button => button.textContent.includes('Update to latest'))))`, 'Codex, Claude Code, and Antigravity offer CLI updates');
     await shot(win, '3c-subscriptions');
     await clickText(win, '.settings-nav button', 'Models');
     await until(win, `!!document.querySelector('.settings .row')`, 'the Models page opens again');

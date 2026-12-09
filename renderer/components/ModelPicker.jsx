@@ -48,7 +48,16 @@ function ConnectionGroup({ connection, query, current, onPick }) {
     return !was;
   });
   // CLI menus grow from the model catalog or the CLI's own list, so every group asks main for its current list.
-  useEffect(() => { if (connection.ready) call('models:list', connection.id).then(setModels, toast); }, [connection.id, connection.ready]);
+  useEffect(() => {
+    if (!connection.ready) return;
+    let active = true;
+    const show = list => { if (active) setModels(list); };
+    // Show the saved menu immediately, then ask the current Codex binary for newly released models.
+    call('models:list', connection.id).then(show, toast).then(() => {
+      if (active && preset.cli === 'codex') call('models:refresh', connection.id).then(show, () => {});
+    });
+    return () => { active = false; };
+  }, [connection.id, connection.ready, preset.cli]);
   const load = guard(async () => { setLoading(true); try { const list = await call('models:refresh', connection.id); setModels(list); toast(`${connection.name}: ${list.filter(m => m.id).length} models.`); } finally { setLoading(false); } });
   const remove = guard(() => call('models:hide-family', connection.id, true));
   const q = query.trim().toLowerCase();

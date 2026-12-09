@@ -10,6 +10,7 @@ const agyAcp = require('./agy-acp');
 const usage = require('./usage');
 const { Draft } = require('../draft');
 const { ClaudeSession } = require('./claude-session');
+const { managedPath } = require('../cli-updates');
 
 // Apps opened from Finder get a minimal PATH, so look where CLIs and npx are usually installed.
 function searchPath() {
@@ -20,6 +21,8 @@ function searchPath() {
 
 const located = new Map();
 function cliPath(name, refresh = false) {
+  const managed = managedPath(name);
+  if (managed) return managed;
   if (!refresh && located.has(name)) return located.get(name);
   const found = searchPath().map(d => path.join(d, name)).find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } }) || null;
   located.set(name, found);
@@ -189,7 +192,7 @@ function signInHint(name, error, connectionId) {
 function login(cli, { signal } = {}) {
   const executable = cliPath(cli);
   if (!executable || !LOGIN[cli]) return Promise.reject(new Error('This CLI has no sign-in command Orin can run. Sign in from Terminal.'));
-  const child = track(spawn(executable, LOGIN[cli], { cwd: os.homedir(), env: { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'], signal }));
+  const child = track(spawn(executable, LOGIN[cli], { cwd: os.homedir(), env: { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', ...(cli === 'claude' && managedPath(cli) ? { DISABLE_UPDATES: '1' } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], signal }));
   let output = '';
   const keep = chunk => { output = (output + chunk).slice(-4000); };
   child.stdout.on('data', keep); child.stderr.on('data', keep);
@@ -267,6 +270,7 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
   const input = thread.replay || (!thread.sessionId && history.length) ? replayPrompt(history, prompt, replayLimit)
     : thread.catchUp != null && thread.catchUp < history.length ? catchUpPrompt(history.slice(thread.catchUp), prompt, replayLimit) : prompt;
   const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
+  if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
   // A planner's dispatch tool call lasts as long as an engineer's run.
   if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
   if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background: hooks });
@@ -340,6 +344,7 @@ function complete({ preset, model = '', prompt, signal }) {
   if (!executable) return Promise.reject(new Error(`${preset.name} is not installed.`));
   const draft = new Draft();
   const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
+  if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
   const child = track(spawn(executable, completeArgs(preset.cli, model), { cwd: os.tmpdir(), env, stdio: ['pipe', 'pipe', 'ignore'], signal }));
   child.stdin.on('error', () => {});
   child.stdin.end(prompt);
