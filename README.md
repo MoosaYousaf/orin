@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/cover.png" alt="Orin" width="860"></p>
+<p align="center"><img src="docs/cover.png" alt="Orin: one conversation continued from Claude Code to Codex" width="860"></p>
 
 # Orin
 
@@ -118,6 +118,8 @@ npm run install:mac # build and install in /Applications
 ```
 
 `SMOKE_SHOTS=<folder> npm run smoke` saves light and dark screenshots. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the parts fit together.
+
+To refresh the README image, run `npm run build` and `npx electron scripts/render-cover.cjs`. This captures a local demo conversation in the real app and renders `docs/cover-app.png` and `docs/cover.png` at 2× resolution without using an account or making model calls. The screenshot is demo content, not a live model evaluation. `npm run icons` can also render the cover from its checked-in source image.
 
 The packaged app is unsigned for now. macOS may ask you to allow it in **System Settings → Privacy & Security**. [docs/RELEASING.md](docs/RELEASING.md) tells you how to sign, notarize, and publish a release.
 

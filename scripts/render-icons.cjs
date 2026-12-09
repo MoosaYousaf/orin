@@ -2,14 +2,17 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, nativeImage } = require('electron');
+const { capturePage } = require('./capture-page.cjs');
 
 const root = path.join(__dirname, '..');
-async function capture(file, width, height) {
+async function capture(file, width, height, scale = 1) {
   const win = new BrowserWindow({ show: false, width, height, useContentSize: true, transparent: true, frame: false });
   await win.loadFile(file);
+  await win.webContents.executeJavaScript('Promise.all([...document.images].map(image => image.decode()))');
+  await win.webContents.executeJavaScript('document.fonts.ready');
   await new Promise(r => setTimeout(r, 400));
-  const image = await win.webContents.capturePage({ x: 0, y: 0, width, height });
+  const image = scale === 1 ? await win.webContents.capturePage({ x: 0, y: 0, width, height }) : nativeImage.createFromBuffer(await capturePage(win, width, height, scale));
   win.destroy();
   return image;
 }
@@ -30,7 +33,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(set, `icon_${size}x${size}@2x.png`), master.resize({ width: size * 2, height: size * 2, quality: 'best' }).toPNG());
   }
   execFileSync('iconutil', ['-c', 'icns', set, '-o', path.join(root, 'build/icon.icns')]);
-  const cover = await capture(path.join(root, 'docs/cover.html'), 1280, 640);
+  const cover = await capture(path.join(root, 'docs/cover.html'), 1440, 1080, 2);
   fs.writeFileSync(path.join(root, 'docs/cover.png'), cover.toPNG());
   process.stdout.write('Wrote build/icon.icns, build/icon.png, docs/cover.png\n');
   app.exit(0);
