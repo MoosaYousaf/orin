@@ -10,7 +10,15 @@ const { pipeline } = require('node:stream/promises');
 
 const BASE = 'https://huggingface.co';
 const REPO = /^[A-Za-z0-9][\w.-]{0,95}\/[A-Za-z0-9][\w.-]{0,95}$/;
-const SORTS = { downloads: 'downloads', trending: 'trendingScore', new: 'lastModified', likes: 'likes' };
+const SORTS = { downloads: 'downloads', trending: 'trendingScore', likes: 'likes', updated: 'lastModified', new: 'createdAt' };
+const AUTHOR = /^[A-Za-z0-9][\w.-]{0,95}$/;
+// Fields the search asks for. gguf carries the parameter count, the architecture, and the context length.
+const EXPAND = ['author', 'downloads', 'likes', 'trendingScore', 'lastModified', 'createdAt', 'tags', 'gguf'];
+// A Q4_K_M file has about 4.85 bits per parameter: the usual download, used for the fit estimate before the file list loads.
+const Q4_BYTES = 0.61;
+// A Q2_K file has about 3 bits per parameter: the smallest usual download. When only it fits, the model is tight here.
+const Q2_BYTES = 0.37;
+const roughFit = (params, ram) => (fit(params * Q4_BYTES, ram) === 'good' ? 'good' : fit(params * Q2_BYTES, ram) !== 'no' ? 'tight' : 'no');
 const GB = 1e9;
 
 const folderOf = repo => repo.replace('/', '__');
@@ -28,12 +36,22 @@ async function getJson(fetch, url, what) {
   return response.json();
 }
 
-// sort: downloads | trending | new | likes. An empty query lists what is popular or new.
-async function search({ query = '', sort = 'trending', limit = 24, fetch = globalThis.fetch, base = BASE } = {}) {
-  const params = new URLSearchParams({ filter: 'gguf', pipeline_tag: 'text-generation', sort: SORTS[sort] || SORTS.trending, direction: '-1', limit: String(Math.min(50, limit)) });
+// sort: trending | downloads | likes | updated | new (newest first). author: one publisher, for example unsloth.
+// An empty query lists what is popular or new.
+async function search({ query = '', sort = 'trending', author = '', limit = 30, fetch = globalThis.fetch, base = BASE, ram = os.totalmem() } = {}) {
+  const params = new URLSearchParams({ filter: 'gguf', pipeline_tag: 'text-generation', sort: SORTS[sort] || SORTS.trending, direction: '-1', limit: String(Math.max(1, Math.min(100, Number(limit) || 30))) });
+  for (const field of EXPAND) params.append('expand[]', field);
   if (query.trim()) params.set('search', query.trim().slice(0, 100));
+  if (author.trim()) { if (!AUTHOR.test(author.trim())) throw new Error('That is not a Hugging Face publisher name.'); params.set('author', author.trim()); }
   const list = await getJson(fetch, `${base}/api/models?${params}`, 'the model search');
-  return list.filter(m => REPO.test(m.id || '')).map(m => ({ id: m.id, downloads: m.downloads || 0, likes: m.likes || 0, updated: m.lastModified || '' }));
+  return (Array.isArray(list) ? list : []).filter(m => REPO.test(m.id || '')).map(m => {
+    const params = Number.isFinite(m.gguf?.total) && m.gguf.total > 0 ? m.gguf.total : null;
+    const license = (Array.isArray(m.tags) ? m.tags : []).find(t => typeof t === 'string' && t.startsWith('license:'))?.slice(8) || '';
+    return { id: m.id, author: m.author || m.id.split('/')[0], downloads: m.downloads || 0, likes: m.likes || 0, trending: m.trendingScore || 0,
+      updated: m.lastModified || '', created: m.createdAt || '', params, architecture: typeof m.gguf?.architecture === 'string' ? m.gguf.architecture.slice(0, 40) : '',
+      context: Number.isFinite(m.gguf?.context_length) ? m.gguf.context_length : null, license: license.slice(0, 40),
+      estimate: params ? Math.round(params * Q4_BYTES) : null, fit: params ? roughFit(params, ram) : null };
+  });
 }
 
 const QUANT = /(?:^|[-_.])((?:IQ\d(?:_[A-Z]+)*|Q\d(?:_K)?(?:_[A-Z0-9]+)?|MXFP4|BF16|F16|F32))(?=[-_.]|$)/i;
@@ -212,4 +230,4 @@ class Downloads {
     if (part.sha256 && hash.digest('hex') !== part.sha256) { fs.rmSync(partFile, { force: true }); throw new Error(`${path.basename(part.path)} failed its SHA-256 check and was deleted. Try again.`); }
   }
 }
-module.exports = { search, files, fit, quantOf, Library, Downloads, REPO, SORTS, PREFERRED };
+module.exports = { search, files, fit, roughFit, quantOf, Library, Downloads, REPO, SORTS, PREFERRED };

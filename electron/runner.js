@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { presets, modesFor, validateSettings } = require('./providers/catalog');
+const spend = require('./spend');
 const { Draft } = require('./draft');
 const cli = require('./providers/cli');
 const anthropic = require('./providers/anthropic');
@@ -90,7 +91,8 @@ class Runner {
     const apis = this.store.data.connections.map(c => {
       const p = presets[c.preset];
       const hasKey = this.secrets.has(`key:${c.id}`);
-      return { ...c, route: p.route, kind: p.kind, hasKey, ready: !p.needsKey || hasKey, detail: p.needsKey && !hasKey ? 'API key missing' : c.baseURL || p.baseURL || 'Anthropic API' };
+      return { ...c, route: p.route, kind: p.kind, hasKey, ready: !p.needsKey || hasKey, detail: p.needsKey && !hasKey ? 'API key missing' : c.baseURL || p.baseURL || 'Anthropic API',
+        spent: spend.spent(this.store.data, c.id), capped: spend.over(this.store.data, c) };
     });
     // Downloaded models run through the local engine; this connection is always there and ready when both exist.
     const local = this.local ? [(() => {
@@ -185,7 +187,8 @@ class Runner {
   overseerCandidates({ all = false } = {}) {
     const prefs = this.store.data.preferences.overseer || {};
     const used = new Set(this.store.data.threads.flatMap(t => t.messages.filter(m => m.role === 'assistant' && !m.error && m.connectionId).map(m => m.connectionId)));
-    return overseer.candidates({ connections: this.connections(), modelsOf: id => this.models(id), presets, prefs, used, all, tierOf: this.catalog && (id => this.catalog.tier(id)), priceOf: this.catalog && (id => this.catalog.price(id)) });
+    // A connection at its monthly spend limit is not a candidate.
+    return overseer.candidates({ connections: this.connections().filter(c => !c.capped), modelsOf: id => this.models(id), presets, prefs, used, all, tierOf: this.catalog && (id => this.catalog.tier(id)), priceOf: this.catalog && (id => this.catalog.price(id)) });
   }
   // Picks this turn's model and moves the thread to it. Returns the route, or null when the thread keeps its model.
   async route(threadId, { text, workspace, files, history, signal }) {
@@ -313,8 +316,9 @@ class Runner {
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.
         const baseURL = local ? await this.local.engine.use(thread.model, { signal: controller.signal, onStatus: text => draft.write('thinking', `${text}\n`) }) : connection.baseURL || preset.baseURL;
         if (local) api.apiKey = this.local.engine.apiKey();
+        else spend.check(this.store.data, connection);
         try { result = preset.kind === 'anthropic' ? await anthropic.run(api) : await openai.run({ ...api, baseURL }); }
-        finally { if (local) this.local.engine.done(); }
+        finally { if (local) this.local.engine.done(); else this.recordSpend(connection, thread.model, draft.turn); }
       }
       const stopped = controller.signal.aborted;
       // A stopped summary is not a summary: it stays a normal reply, so later turns still see the full history.
@@ -418,9 +422,16 @@ class Runner {
   endBackground(threadId) { cli.background(threadId)?.end(); this.tasks.delete(threadId); }
   backgroundTasks() { return Object.fromEntries(this.tasks); }
 
+  // Adds the estimated cost of an API turn to the connection's month, also for a stopped or failed turn.
+  recordSpend(connection, model, turn) {
+    const usd = spend.cost(turn, this.catalog?.find(model));
+    if (usd > 0) { spend.record(this.store.data, connection.id, usd); this.store.save(); }
+  }
   // One extra request (Haiku on Claude, else the same model); CLIs run once without a session or tools. A failure only means no suggestions.
   async suggestReplies(threadId, connection, preset, reply) {
     const thread = this.store.thread(threadId);
+    // Suggestions are not counted in the spend estimate, so a connection at its limit sends none.
+    if (preset.kind !== 'cli' && spend.over(this.store.data, connection)) return;
     const user = thread.messages.findLast(m => m.role === 'user');
     const controller = new AbortController();
     this.helpers.add(controller);

@@ -386,7 +386,7 @@ const handlers = {
   'models:refresh': async id => { const { preset } = runner.resolve(id); if (preset.cli) cliPath(preset.cli, true); const models = await runner.refreshModels(id); changed(); return models; },
   // Local models: search and download from Hugging Face, and the engine that runs them. Main looks the file up again
   // on Hugging Face, so the size and the SHA-256 never come from the renderer.
-  'local:search': (query, sort) => hf.search({ query: String(query || ''), sort: String(sort || 'trending'), base: devEnv('ORIN_HF_BASE') || undefined }),
+  'local:search': (query, sort, options = {}) => hf.search({ query: String(query || ''), sort: String(sort || 'trending'), author: String(options?.author || ''), limit: Number(options?.limit) || 30, base: devEnv('ORIN_HF_BASE') || undefined }),
   'local:files': repo => hf.files(String(repo), { base: devEnv('ORIN_HF_BASE') || undefined }),
   'local:download': async (repo, file) => {
     const entry = (await hf.files(String(repo), { base: devEnv('ORIN_HF_BASE') || undefined })).find(f => f.path === file);
@@ -411,10 +411,14 @@ const handlers = {
     const origin = url => { try { return new URL(url).origin; } catch { return url; } };
     if (input.apiKey) { secrets.set(`key:${id}`, String(input.apiKey).trim()); audit('api-key-saved', { connection: id, origin: origin(baseURL) }); }
     else if (existing && origin(existing.baseURL || '') !== origin(preset.kind === 'openai' ? baseURL : '')) { secrets.set(`key:${id}`, null); audit('api-key-deleted', { connection: id, reason: 'address changed', origin: origin(baseURL) }); }
-    const record = store.upsert('connections', { id, preset: input.preset, name: String(input.name || preset.name).trim().slice(0, 60), baseURL: preset.kind === 'openai' ? baseURL : '' });
+    // An optional monthly spend limit in USD; empty or 0 removes it.
+    const limit = Number(input.monthlyLimit);
+    if (input.monthlyLimit !== undefined && input.monthlyLimit !== '' && input.monthlyLimit !== null && !(Number.isFinite(limit) && limit >= 0 && limit <= 1e6)) throw new Error('Enter a monthly limit in dollars, or leave it empty.');
+    const record = store.upsert('connections', { id, preset: input.preset, name: String(input.name || preset.name).trim().slice(0, 60), baseURL: preset.kind === 'openai' ? baseURL : '',
+      ...(input.monthlyLimit === undefined ? {} : { monthlyLimit: limit > 0 ? Math.round(limit * 100) / 100 : undefined }) });
     changed(); return record.id;
   },
-  'connection:remove': id => { audit('connection-removed', { connection: id }); store.remove('connections', id); secrets.set(`key:${id}`, null); delete store.data.modelCache[id]; changed(); },
+  'connection:remove': id => { audit('connection-removed', { connection: id }); store.remove('connections', id); secrets.set(`key:${id}`, null); delete store.data.modelCache[id]; if (store.data.spend) delete store.data.spend[id]; changed(); },
   'mcp:save': async input => {
     const existing = store.data.mcpServers.find(s => s.id === input.id) || {};
     const record = mcpRecord(input, existing);

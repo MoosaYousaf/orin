@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const { writeJson } = require('./atomic');
 
 const VERSION = 2;
-const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], mcpServers: [], modelCache: {}, preferences: { theme: 'dark', overseer: { router: 'model', allowPaid: false, exclude: [], include: [] }, suggestReplies: false, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
+const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], mcpServers: [], modelCache: {}, spend: {}, preferences: { theme: 'dark', overseer: { router: 'model', allowPaid: false, exclude: [], include: [] }, suggestReplies: false, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
 
 // Fills in fields added after a file was written. Workspaces from before Chat and Projects are code folders;
 // main marks the general Chats folder at startup.

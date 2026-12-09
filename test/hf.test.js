@@ -12,10 +12,26 @@ const settle = (downloads, id) => new Promise(resolve => { const check = () => {
 test('hf: search asks for GGUF text models, and drops ids that are not repository names', async () => {
   const { srv, seen, base } = await server();
   try {
-    const found = await hf.search({ query: ' qwen ', sort: 'new', base });
-    assert.deepEqual(found, [{ id: 'acme/tiny-GGUF', downloads: 5, likes: 2, updated: '2026-11-01T00:00:00Z' }]);
+    const found = await hf.search({ query: ' qwen ', sort: 'updated', base, ram: 8 * GB });
+    assert.deepEqual(found.map(m => m.id), ['acme/tiny-GGUF', 'bigco/huge-GGUF']);
+    assert.deepEqual(found[0], { id: 'acme/tiny-GGUF', author: 'acme', downloads: 5, likes: 2, trending: 9, updated: '2026-11-01T00:00:00Z', created: '2026-10-01T00:00:00Z',
+      params: 500e6, architecture: 'qwen3', context: 32768, license: 'apache-2.0', estimate: Math.round(500e6 * 0.61), fit: 'good' });
+    assert.equal(found[1].fit, 'no');
+    // Q4 too big but a Q2 file fits: tight. 9B on 8 GB: Q4 about 5.5 GB, Q2 about 3.3 GB.
+    assert.equal((await hf.search({ base, ram: 64 * GB }))[1].fit, 'no');
+    assert.equal(hf.roughFit(9e9, 8 * GB), 'tight');
+    assert.equal(hf.roughFit(3e9, 8 * GB), 'good');
+    assert.equal(hf.roughFit(30e9, 8 * GB), 'no');
     const q = new URL(seen.urls[0], 'http://x').searchParams;
-    assert.deepEqual([q.get('filter'), q.get('pipeline_tag'), q.get('sort'), q.get('search'), q.get('direction')], ['gguf', 'text-generation', 'lastModified', 'qwen', '-1']);
+    assert.deepEqual([q.get('filter'), q.get('pipeline_tag'), q.get('sort'), q.get('search'), q.get('direction'), q.get('limit')], ['gguf', 'text-generation', 'lastModified', 'qwen', '-1', '30']);
+    assert.ok(q.getAll('expand[]').includes('gguf') && q.getAll('expand[]').includes('downloads'));
+    // Newest is the creation date; a publisher narrows the list; the limit is capped at 100.
+    const byBig = await hf.search({ sort: 'new', author: 'bigco', limit: 500, base });
+    assert.deepEqual(byBig.map(m => m.id), ['bigco/huge-GGUF']);
+    const q2 = new URL(seen.urls.at(-1), 'http://x').searchParams;
+    assert.deepEqual([q2.get('sort'), q2.get('author'), q2.get('limit')], ['createdAt', 'bigco', '100']);
+    assert.deepEqual((await hf.search({ sort: 'downloads', base })).map(m => m.id), ['bigco/huge-GGUF', 'acme/tiny-GGUF']);
+    await assert.rejects(hf.search({ author: '../x', base }), /publisher name/);
     await assert.rejects(hf.files('acme/gated', { base }), /sign-in/);
     await assert.rejects(hf.files('../evil', { base }), /repository name/);
   } finally { srv.close(); }

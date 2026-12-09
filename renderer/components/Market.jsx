@@ -1,13 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
 import { PanelLeftOpen, RefreshCw } from 'lucide-react';
 import { call, guard, newThread, setUi, toast, useStore } from '../store.js';
+import { OpenModels } from './OpenModels.jsx';
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
 const price = n => n == null ? '—' : n < 0.01 && n !== 0 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
 const context = n => n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}K`;
 
+// Two parts: open models to download and run on this Mac, and models offered through cloud APIs.
 export function Market() {
   const sidebar = useStore(s => s.ui.sidebar);
+  const tab = useStore(s => s.ui.marketTab) || 'open';
+  return <div className="market-page">
+    <header className="topbar drag">
+      {!sidebar ? <button className="icon-btn no-drag" title="Show sidebar" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
+      <span className="crumb-title">Market</span>
+      <div className="segmented no-drag market-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'open'} className={tab === 'open' ? 'on' : ''} onClick={() => setUi({ marketTab: 'open' })}>Open models</button>
+        <button role="tab" aria-selected={tab === 'api'} className={tab === 'api' ? 'on' : ''} onClick={() => setUi({ marketTab: 'api' })}>API models</button>
+      </div>
+    </header>
+    <div className="market-scroll">
+      {tab === 'open' ? <><h1>Open models</h1><OpenModels /></> : <ApiModels />}
+    </div>
+  </div>;
+}
+
+function ApiModels() {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
@@ -33,14 +52,8 @@ export function Market() {
     const thread = await newThread();
     if (thread) await call('thread:settings', thread.id, { connectionId: model.connectionId, model: model.id });
   });
-  return <div className="market-page">
-    <header className="topbar drag">
-      {!sidebar ? <button className="icon-btn no-drag" title="Show sidebar" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
-      <span className="crumb-title">Market</span>
-      <button className="icon-btn no-drag" title="Refresh market" disabled={busy} onClick={() => load(true)}><RefreshCw size={15} className={busy ? 'spinning' : ''} /></button>
-    </header>
-    <div className="market-scroll">
-      <h1>Model Market</h1>
+  return <>
+      <div className="market-title"><h1>API models</h1><button className="icon-btn" title="Refresh market" disabled={busy} onClick={() => load(true)}><RefreshCw size={15} className={busy ? 'spinning' : ''} /></button></div>
       <p>Public model listings from models.dev and OpenRouter. Prices are USD per million input or output tokens. A ready connection lets you start a conversation.</p>
       <div className="market-filters">
         <input aria-label="Search market models" placeholder="Search models" value={query} onChange={e => { setQuery(e.target.value); setLimit(200); }} />
@@ -57,6 +70,5 @@ export function Market() {
         </div>)}
       </div>
       {limit < filtered.length ? <button className="btn market-more" onClick={() => setLimit(limit + 200)}>Show more</button> : null}
-    </div>
-  </div>;
+  </>;
 }

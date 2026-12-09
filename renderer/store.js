@@ -117,7 +117,7 @@ export function switchView(next) {
 }
 export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, workspaceId: id });
 export const openTerminal = () => setUi({ terminal: true, threadId: null, projectId: null, market: false });
-export const openMarket = () => setUi({ market: true, terminal: false, threadId: null, projectId: null });
+export const openMarket = tab => setUi({ market: true, terminal: false, threadId: null, projectId: null, ...(typeof tab === 'string' ? { marketTab: tab } : {}) });
 export async function openThread(id) {
   show(id);
   await loadThread(id);

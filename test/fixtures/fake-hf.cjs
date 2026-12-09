@@ -22,7 +22,19 @@ function server({ cut = false, badHash = false } = {}) {
   const srv = http.createServer((req, res) => {
     seen.urls.push(req.url);
     const url = new URL(req.url, 'http://x');
-    if (url.pathname === '/api/models') return res.end(JSON.stringify([{ id: 'acme/tiny-GGUF', downloads: 5, likes: 2, lastModified: '2026-11-01T00:00:00Z' }, { id: '../evil', downloads: 1 }]));
+    if (url.pathname === '/api/models') {
+      // Two repositories with GGUF metadata; the publisher filter and the sort order apply as on Hugging Face.
+      let list = [
+        { id: 'acme/tiny-GGUF', author: 'acme', downloads: 5, likes: 2, trendingScore: 9, lastModified: '2026-11-01T00:00:00Z', createdAt: '2026-10-01T00:00:00Z', tags: ['gguf', 'license:apache-2.0'], gguf: { total: 500e6, architecture: 'qwen3', context_length: 32768 } },
+        { id: 'bigco/huge-GGUF', author: 'bigco', downloads: 9000, likes: 50, trendingScore: 1, lastModified: '2026-09-01T00:00:00Z', createdAt: '2026-08-01T00:00:00Z', tags: ['gguf', 'license:mit'], gguf: { total: 400e9, architecture: 'llama', context_length: 131072 } },
+        { id: '../evil', downloads: 1 }
+      ];
+      const author = url.searchParams.get('author');
+      if (author) list = list.filter(m => m.author === author);
+      const key = url.searchParams.get('sort');
+      list.sort((x, y) => (y[key] > x[key] ? 1 : y[key] < x[key] ? -1 : 0));
+      return res.end(JSON.stringify(list));
+    }
     if (url.pathname === '/api/models/acme/tiny-GGUF/tree/main') return res.end(JSON.stringify(tree));
     if (url.pathname === '/api/models/acme/gated/tree/main') { res.statusCode = 401; return res.end('{}'); }
     if (url.pathname === '/acme/tiny-GGUF/resolve/main/tiny-Q4_K_M.gguf') {

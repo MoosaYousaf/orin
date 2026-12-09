@@ -150,6 +150,19 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.home p')?.textContent === 'One window for every model you use' && document.querySelector('.home h1')?.textContent === 'Orin' && !!document.querySelector('.home .empty-mark') && !!document.querySelector('.home .btn.primary')`, 'home shows the mark, the name, the one line, and the button');
     await shot(win, '1-home');
     await clickText(win, '.sidebar-foot .foot-btn', 'Market');
+    // The Market opens on open models from Hugging Face: sort, publisher, size, and fit filters.
+    await until(win, `document.querySelector('.market-tabs button.on')?.textContent === 'Open models' && document.querySelectorAll('.finder-name').length === 2 && document.querySelector('.finder-name').textContent === 'acme/tiny-GGUF'`, 'Market opens on open models, trending first');
+    const pick = (label, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="${label}"]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await pick('Sort', 'downloads');
+    await until(win, `document.querySelector('.finder-name')?.textContent === 'bigco/huge-GGUF'`, 'Most downloaded sorts the open models');
+    await pick('Size', '0-4');
+    await until(win, `document.querySelectorAll('.finder-name').length === 1 && document.querySelector('.finder-name').textContent === 'acme/tiny-GGUF' && document.querySelector('.finder-sub').textContent.includes('500M parameters')`, 'the size filter keeps the small model');
+    await pick('Size', '');
+    await click(win, '.market-filters [aria-label="Fits this Mac"]');
+    await until(win, `[...document.querySelectorAll('.finder-name')].every(n => n.textContent !== 'bigco/huge-GGUF') && document.querySelector('.market-count').textContent.includes('hidden')`, 'the fit filter hides the 400B model');
+    await click(win, '.market-filters [aria-label="Fits this Mac"]');
+    await shot(win, '1b-market-open');
+    await clickText(win, '.market-tabs button', 'API models');
     await until(win, `document.querySelectorAll('.market-row').length === 2 && document.querySelector('.market-count')?.textContent.includes('2 models')`, 'Market lists both catalogs');
     await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Market button has no edge bar');
     await click(win, '.market-filters [aria-label="Weights"]');
@@ -516,15 +529,23 @@ app.whenReady().then(async () => {
     // Local models: engine row, search, the file list with a fit rating, a download, and delete.
     await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'On this Mac') && document.querySelector('.local-engine')?.textContent.includes('Local engine')`, 'the Models pane shows the local engine');
     await until(win, `(() => { const row = document.querySelector('.local-engine'), buttons = [...row.querySelectorAll('.btn')].map(b => b.textContent); return /Needs developer tools/.test(row.textContent) ? buttons.includes('Copy command') && !buttons.includes('Install') && /xcode-select --install|brew install cmake/.test(row.querySelector('code')?.textContent) : buttons.some(b => b === 'Install' || b === 'Unload') || /llama\.cpp/.test(row.textContent); })()`, 'missing build tools replace Install with a command to copy');
-    await clickText(win, '.settings .btn', 'Find models');
-    await until(win, `document.querySelector('.finder-name')?.textContent === 'acme/tiny-GGUF'`, 'search lists the fake repository');
-    await click(win, '.finder-head');
-    await until(win, `document.querySelectorAll('.local-files li').length === 4 && document.querySelector('.local-files .lf-rec') && [...document.querySelectorAll('.local-files .btn')].some(b => b.disabled)`, 'files list with a recommended file and a too-big file that cannot download');
+    // Settings only manages local models; finding them happens in the Market.
+    await until(win, `!document.querySelector('.settings .finder') && [...document.querySelectorAll('.settings .btn')].some(b => b.textContent.trim() === 'Find models in the Market')`, 'Settings has no model search, only a link to the Market');
     await win.webContents.executeJavaScript(`document.querySelector('.local-engine').scrollIntoView({ block: 'start' })`);
     await sleep(200);
     await shot(win, '3b-local');
+    await clickText(win, '.settings .btn', 'Find models in the Market');
+    await until(win, `!document.querySelector('.settings') && document.querySelector('.market-tabs button.on')?.textContent === 'Open models'`, 'the link opens the Market on open models');
+    await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="Search open models"]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, 'tiny'); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await clickText(win, '.market-filters .btn', 'Search');
+    await until(win, `document.querySelector('.finder-name')?.textContent === 'acme/tiny-GGUF'`, 'search lists the fake repository');
+    await click(win, '.finder-head');
+    await until(win, `document.querySelectorAll('.local-files li').length === 4 && document.querySelector('.local-files .lf-rec') && [...document.querySelectorAll('.local-files .btn')].some(b => b.disabled)`, 'files list with a recommended file and a too-big file that cannot download');
+    await shot(win, '3c-market-files');
     await click(win, '.local-files .btn.primary');
     await until(win, `[...document.querySelectorAll('.local-files .btn')].some(b => b.textContent === 'Downloaded')`, 'the download finishes', 15000);
+    await click(win, '.sidebar-foot .foot-btn:last-child');
+    await clickText(win, '.settings-nav button', 'Models');
     await until(win, `[...document.querySelectorAll('.settings .row strong')].some(s => s.textContent === 'tiny · Q4_K_M')`, 'the downloaded model is listed');
     await win.webContents.executeJavaScript(`document.querySelector('.settings .row .icon-btn[title="Delete from this Mac"]').click()`);
     await until(win, `!!document.querySelector('.dialog .btn.danger') && document.querySelector('.dialog-title').textContent === 'Delete tiny-Q4_K_M.gguf?'`, 'delete asks first');

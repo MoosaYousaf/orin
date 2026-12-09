@@ -47,6 +47,13 @@ function ConnectionForm({ initial, onDone }) {
           <input type="password" value={form.apiKey || ''} onChange={field('apiKey')} placeholder={initial?.hasKey ? '••••••••' : 'Paste your key'} autoComplete="off" />
         </label>
       ) : null}
+      {preset.route === 'key' ? (
+        <label className="field">
+          <span>Monthly spend limit in USD (optional)</span>
+          <input type="number" min="0" step="1" value={form.monthlyLimit ?? ''} onChange={field('monthlyLimit')} placeholder="No limit" />
+        </label>
+      ) : null}
+      {preset.route === 'key' ? <p className="hint">Orin estimates cost from token counts and public prices, and stops new replies at the limit. A reply in progress can go over. Your provider's bill is the real figure.</p> : null}
       {preset.route === 'local' ? <p className="hint">Start {preset.name} first. Orin lists the models it has downloaded.</p> : null}
       <p className="hint">Keys are encrypted with your macOS Keychain and stay on this Mac.</p>
       <div className="form-actions"><button className="btn" onClick={onDone}>Cancel</button><button className="btn primary" onClick={save}>Save and test</button></div>
@@ -85,8 +92,8 @@ function ModelsPane() {
           return (
             <li key={c.id} className="row">
               <Icon size={15} />
-              <div className="row-main"><strong>{c.name}</strong><span>{c.detail}</span></div>
-              <Status ok={c.ready}>{c.ready ? routeLabel[c.route] : 'Needs key'}</Status>
+              <div className="row-main"><strong>{c.name}</strong><span>{c.detail}{c.route === 'key' && (c.spent > 0 || c.monthlyLimit) ? ` · This month: about $${(c.spent || 0).toFixed(2)}${c.monthlyLimit ? ` of $${Number(c.monthlyLimit).toFixed(2)}` : ''}` : ''}</span></div>
+              <Status ok={c.ready && !c.capped}>{c.capped ? 'Limit reached' : c.ready ? routeLabel[c.route] : 'Needs key'}</Status>
               <button className="icon-btn sm" title="Reload models" onClick={guard(async () => { const m = await call('models:refresh', c.id); toast(`${c.name}: ${m.length} models.`); })}><RefreshCw size={13} /></button>
               <button className="icon-btn sm" title="Edit" onClick={() => setEditing({ ...c, apiKey: '' })}><Pencil size={13} /></button>
               <button className="icon-btn sm" title="Remove" onClick={guard(async () => { if (await askConfirm({ title: `Remove ${c.name}?`, message: 'Its saved API key is deleted too.', confirmLabel: 'Remove', danger: true })) await call('connection:remove', c.id); })}><Trash2 size={13} /></button>
