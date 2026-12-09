@@ -384,7 +384,9 @@ test('projects: instructions files for CLIs, documents, and the API context', as
   fs.writeFileSync(path.join(src, 'scan.pdf'), '%PDF-1.7');
   assert.deepEqual(projects.addFiles(project, [path.join(src, 'terms.md'), path.join(src, 'scan.pdf'), path.join(src, 'terms.md')]), ['terms.md', 'scan.pdf', 'terms 2.md']);
   assert.deepEqual(projects.files(project).map(f => f.name), ['scan.pdf', 'terms 2.md', 'terms.md']);
-  const context = await projects.apiContext(project);
+  const { instructions, reference: context } = await projects.apiContext(project);
+  assert.match(instructions, /Answer in plain language\./);
+  assert.doesNotMatch(instructions, /Net 30/);
   assert.match(context, /<document name="terms.md">\nNet 30 payment\.\n<\/document>/);
   assert.match(context, /not included as text: scan\.pdf/);
   assert.throws(() => projects.removeFile(project, '../CLAUDE.md'), /Invalid/);
@@ -394,7 +396,7 @@ test('projects: instructions files for CLIs, documents, and the API context', as
   if (process.platform === 'darwin') {
     officeFixtures(src);
     projects.addFiles(project, ['quote.pdf', 'memo.docx', 'deck.pptx', 'rates.xlsx'].map(n => path.join(src, n)));
-    const office = await projects.apiContext(project);
+    const office = (await projects.apiContext(project)).reference;
     assert.match(office, /<document name="quote.pdf">\n\[Page 1\]\nTotal due 4200\n<\/document>/);
     assert.match(office, /<document name="memo.docx">\nShip on Friday\.\n<\/document>/);
     assert.match(office, /\[Slide 1\]\nQ3 plan\nHire two & ship[\s\S]*\[Slide 2\]\nRisks/);

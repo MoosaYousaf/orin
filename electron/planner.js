@@ -9,6 +9,7 @@ const worktree = require('./worktree');
 const git = require('./git');
 const overseer = require('./overseer');
 const { textOf } = require('./providers/transcript');
+const { writeJson } = require('./atomic');
 
 // Overseer phase 2 (docs/superpowers/specs/2026-12-07-overseer-planner-design.md): a planner model that cannot edit files
 // sends tasks to engineer models, each in its own git worktree. Delegation is enforced, not requested: the planner has
@@ -20,7 +21,10 @@ const PLANNER_ALLOWED = ['mcp__orin'];
 const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
 const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20 };
 const RANK = { fast: 0, mid: 1, top: 2 };
-const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000;
+const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 1024 * 1024;
+// Loopback responses: never cached, never sniffed as another content type.
+const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+const newToken = () => crypto.randomBytes(24).toString('hex');
 
 const PLANNER_PROMPT = `You are the planner of this coding task. Facts about your role:
 - You cannot edit, write, or run anything. You have no file or shell tools. Engineers make every change.
@@ -30,7 +34,8 @@ const PLANNER_PROMPT = `You are the planner of this coding task. Facts about you
 - Review each diff. If it is wrong, dispatch a follow-up (followup_of) with your review notes. If it is right, merge it.
 Work: 1) write_plan with the goal, steps, and decisions. 2) dispatch, review, merge, task by task. 3) finish with a summary. The user then applies or discards the result.`;
 
-const save = run => fs.writeFileSync(path.join(run.dir, 'run.json'), JSON.stringify(run, null, 2));
+// The token stays in memory: a restart pauses the run, and the next planner turn gets a new token. The file is private (0600).
+const save = run => { const { token, ...rest } = run; writeJson(path.join(run.dir, 'run.json'), rest); };
 const weekUse = reading => Math.max(0, ...(reading?.windows || []).filter(w => /week|seven_day|secondary/i.test(`${w.id} ${w.label}`)).map(w => w.used || 0));
 
 class Planner {
@@ -40,9 +45,10 @@ class Planner {
     this.server = null;
     this.port = 0;
     this.live = new Map(); // run id -> engineer thread id that runs now
+    this.starting = new Set(); // run ids with a dispatch in progress
     fs.mkdirSync(dir, { recursive: true });
     for (const id of fs.readdirSync(dir)) {
-      try { const run = JSON.parse(fs.readFileSync(path.join(dir, id, 'run.json'), 'utf8')); if (run.state === 'running') run.state = 'paused'; this.runs.set(run.id, run); } catch {}
+      try { const run = JSON.parse(fs.readFileSync(path.join(dir, id, 'run.json'), 'utf8')); if (run.state === 'running') run.state = 'paused'; delete run.token; this.runs.set(run.id, run); } catch {}
     }
   }
 
@@ -57,7 +63,7 @@ class Planner {
   async ensure(threadId) {
     const thread = this.store.thread(threadId);
     const open = thread.runId && this.runs.get(thread.runId);
-    if (open && ['running', 'paused'].includes(open.state)) { open.state = 'running'; this.changed(open); return open; }
+    if (open && ['running', 'paused'].includes(open.state)) { open.state = 'running'; open.token = newToken(); this.changed(open); return open; }
     const workspace = this.store.workspace(thread.workspaceId);
     if (workspace.kind !== 'code') throw new Error('Planner mode needs a code workspace.');
     const id = crypto.randomUUID().slice(0, 8);
@@ -65,7 +71,7 @@ class Planner {
     const git = await worktree.startRun(workspace.path, path.join(dir, 'work'), id).catch(error => { throw new Error(`Planner mode needs a git repository with at least one commit (${error.message.split('\n')[0]}).`); });
     const start = {};
     for (const cli of ['claude', 'codex', 'copilot']) if (this.limits?.supports(cli)) start[cli] = weekUse(await this.limits.get(cli).catch(() => null));
-    const run = { id, dir, threadId, workspaceId: workspace.id, token: crypto.randomBytes(24).toString('hex'), state: 'running', createdAt: Date.now(),
+    const run = { id, dir, threadId, workspaceId: workspace.id, token: newToken(), state: 'running', createdAt: Date.now(),
       ...git, plan: '', tasks: [], limits: { ...DEFAULTS }, start, used: { plannerRead: 0, top: 0 }, merged: [] };
     this.runs.set(id, run);
     this.store.update(threadId, { runId: id });
@@ -81,7 +87,11 @@ class Planner {
 
   listen() {
     if (this.server) return this.ready;
-    this.server = http.createServer((req, res) => this.handle(req, res).catch(error => { if (!res.headersSent) { res.writeHead(500); res.end(String(error.message)); } }));
+    // An internal error returns a fixed text; the message can hold paths or provider details.
+    this.server = http.createServer((req, res) => {
+      for (const [name, value] of Object.entries(HEADERS)) res.setHeader(name, value);
+      this.handle(req, res).catch(() => { if (!res.headersSent) { res.writeHead(500); res.end('Internal error.'); } });
+    });
     this.ready = new Promise(resolve => this.server.listen(0, '127.0.0.1', () => { this.port = this.server.address().port; resolve(); }));
     return this.ready;
   }
@@ -92,8 +102,14 @@ class Planner {
     const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
     const run = token.length === 48 ? [...this.runs.values()].find(r => r.token && crypto.timingSafeEqual(Buffer.from(r.token), Buffer.from(token))) : null;
     if (req.headers.origin || !run || new URL(req.url, 'http://x').pathname !== '/mcp') { res.writeHead(403); res.end(); return; }
-    let body = '';
-    for await (const chunk of req) body += chunk;
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > BODY_MAX) { res.writeHead(413); res.end(); req.destroy(); return; }
+      chunks.push(chunk);
+    }
+    const body = Buffer.concat(chunks).toString('utf8');
     const server = this.tools(run, req);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { transport.close(); server.close(); });
@@ -138,10 +154,8 @@ class Planner {
       }));
     server.registerTool('read_file', { description: 'Read a file of the run branch. Costs planner budget.', inputSchema: { path: z.string() } },
       guard(async ({ path: file }) => {
-        const full = path.resolve(run.integration, file);
-        if (!full.startsWith(run.integration + path.sep)) throw new Error('The path is outside the repository.');
-        const text = fs.readFileSync(full, 'utf8').slice(0, READ_MAX);
-        return this.spend(run, text);
+        // Links out of the worktree are refused, and the read stops at READ_MAX bytes.
+        return this.spend(run, await git.readContained(run.integration, file, READ_MAX));
       }));
     server.registerTool('search', { description: 'git grep in the run branch. Costs planner budget.', inputSchema: { query: z.string() } },
       guard(async ({ query }) => this.spend(run, (await git.git(run.integration, ['grep', '-n', '-I', '--max-count=20', '-F', '-e', query]).catch(() => 'No matches.')).slice(0, SEARCH_MAX))));
@@ -157,8 +171,10 @@ class Planner {
   }
 
   spend(run, text) {
-    if (run.used.plannerRead >= run.limits.plannerRead) throw new Error('Planner reading budget used. Send this exploration to an engineer with dispatch (strength "fast").');
-    run.used.plannerRead += Buffer.byteLength(text);
+    // The whole read must fit in what is left; a read never takes the budget past its limit.
+    const bytes = Buffer.byteLength(text), left = run.limits.plannerRead - run.used.plannerRead;
+    if (bytes > left) throw new Error(`Planner reading budget used. Send this exploration to an engineer with dispatch (strength "fast"). This read needs ${bytes} bytes; ${Math.max(0, left)} are left.`);
+    run.used.plannerRead += bytes;
     this.changed(run);
     const warn = run.used.plannerRead >= run.limits.plannerRead * 0.8 ? '\n\n[Planner reading budget is above 80%. Send further reading to engineers.]' : '';
     return this.text(run, text + warn);
@@ -180,8 +196,14 @@ class Planner {
     return null;
   }
 
+  // One task at a time per run. The slot is taken before the first await, so two calls at once cannot both start.
   async dispatch(run, args, req) {
-    if (this.live.has(run.id)) throw new Error('An engineer is already working. v1 runs one task at a time.');
+    if (this.live.has(run.id) || this.starting.has(run.id)) throw new Error('An engineer is already working. v1 runs one task at a time.');
+    this.starting.add(run.id);
+    try { return await this.dispatchTask(run, args, req); } finally { this.starting.delete(run.id); }
+  }
+
+  async dispatchTask(run, args, req) {
     const follow = args.followup_of != null ? run.tasks.find(t => t.n === args.followup_of) : null;
     if (args.followup_of != null && !follow) throw new Error(`Task ${args.followup_of} does not exist.`);
     if (!follow && run.tasks.length >= run.limits.dispatches) throw new Error('The run reached its dispatch limit. Finish, or ask the user to raise it.');
@@ -263,6 +285,7 @@ class Planner {
   async discard(id) {
     const run = this.runs.get(id);
     if (!run) throw new Error('Run not found.');
+    if (this.starting.has(id) && !this.live.has(id)) throw new Error('An engineer is starting. Try again in a moment.');
     if (this.live.has(id)) { const engineer = this.live.get(id); this.runner.stop(engineer); await this.runner.done(engineer); }
     await worktree.discard(run, run.tasks.map(t => t.branch));
     for (const t of run.tasks) this.removeThread(t.threadId);

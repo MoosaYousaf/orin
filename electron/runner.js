@@ -296,8 +296,9 @@ class Runner {
         // text costs about 1,600 tokens of prompt on every first turn. Local models get only the connectors the user added.
         const local = connection.id === LOCAL_ID;
         const tools = compact != null ? [] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])])];
-        const system = [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, workspace.kind === 'project' ? await projects.apiContext(workspace) : ''].filter(Boolean).join('\n\n');
-        const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
+        const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
+        const system = [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, project?.instructions].filter(Boolean).join('\n\n');
+        const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, reference: project?.reference || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.
         const baseURL = local ? await this.local.engine.use(thread.model, { signal: controller.signal, onStatus: text => draft.write('thinking', `${text}\n`) }) : connection.baseURL || preset.baseURL;
         try { result = preset.kind === 'anthropic' ? await anthropic.run(api) : await openai.run({ ...api, baseURL }); }
@@ -490,7 +491,7 @@ class Runner {
       if (!tool) { const result = { output: `Unknown tool ${name}.`, isError: true }; draft.toolResult(callId, result); return result; }
       if (this.store.thread(threadId).mode !== 'full') {
         draft.setStatus(callId, 'pending');
-        const decision = await this.ask(threadId, { callId, name, server: tool.server, tool: tool.name, input }).decision;
+        const decision = await this.ask(threadId, { callId, name, server: tool.server, serverId: tool.serverId, revision: tool.revision, tool: tool.name, input }).decision;
         if (decision === 'deny') { const result = { output: 'The user declined this tool call.', isError: true }; draft.toolResult(callId, { ...result, status: 'denied' }); return result; }
         draft.setStatus(callId, 'running');
       }
@@ -501,9 +502,12 @@ class Runner {
   }
   // One approval flow for MCP calls and CLI permission prompts. A tool the user always allowed in this thread passes at once.
   // Returns { decision, cancel }; cancel denies and removes the request, for example when the CLI withdraws it.
-  ask(threadId, { name, ...request }) {
+  // An MCP tool is remembered by connector id and revision, not by its display name: two connectors with one name, or a
+  // connector edited to run something else, ask again. CLI permission prompts have no connector id and keep the old key.
+  ask(threadId, { name, serverId, revision, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve('deny'), cancel() {} };
-    name = `${this.store.thread(threadId).connectionId}:${request.server || ''}:${name}`;
+    const connection = this.store.thread(threadId).connectionId;
+    name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
     if ((this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), cancel() {} };
     const id = crypto.randomUUID();
     const decision = new Promise(resolve => {

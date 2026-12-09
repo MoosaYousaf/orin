@@ -90,7 +90,12 @@ test('Claude gets approved OAuth connectors and refreshed tokens through its pri
     const url = new URL(authorization);
     const callback = new URL(url.searchParams.get('redirect_uri'));
     callback.searchParams.set('code', 'test-code');
-    if (url.searchParams.has('state')) callback.searchParams.set('state', url.searchParams.get('state'));
+    // A stray callback without this sign-in's state is refused and does not end the sign-in.
+    const stray = await fetch(callback);
+    assert.equal(stray.status, 400);
+    assert.equal(stray.headers.get('cache-control'), 'no-store');
+    assert.ok(url.searchParams.get('state'), 'the authorization URL carries a state');
+    callback.searchParams.set('state', url.searchParams.get('state'));
     await fetch(callback);
   } });
   try {

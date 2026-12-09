@@ -7,7 +7,7 @@ const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { Store } = require('./store');
 const { Secrets } = require('./secrets');
-const { Mcp, serverUrl } = require('./mcp');
+const { Mcp, serverUrl, revision, checkTransport } = require('./mcp');
 const { Runner, mapMode } = require('./runner');
 const { presets, modes } = require('./providers/catalog');
 const projects = require('./projects');
@@ -117,7 +117,7 @@ function createWindow() {
   win.on('close', remember);
   // Leaving full screen with the window button also leaves focus mode.
   win.on('leave-full-screen', () => win.webContents.send('menu', 'focus-off'));
-  if (process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL);
+  if (devEnv('VITE_DEV_SERVER_URL')) win.loadURL(devEnv('VITE_DEV_SERVER_URL'));
   else win.loadFile(path.join(__dirname, '../dist/renderer/index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (event, url) => { if (url !== win.webContents.getURL()) { event.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
@@ -156,9 +156,13 @@ function mcpRecord(input, existing = {}) {
   if (!name) throw new Error('Name the server.');
   const transport = input.transport === 'http' ? 'http' : 'stdio';
   if (transport === 'stdio' && !String(input.command || '').trim()) throw new Error('Enter the command that starts the server.');
-  if (transport === 'http' && !/^https?:\/\//.test(String(input.url || ''))) throw new Error('Enter an http or https URL.');
+  if (transport === 'http') checkTransport(String(input.url || '').trim());
   return { id: existing.id || crypto.randomUUID(), name, transport, command: String(input.command || '').trim(), args: (input.args || []).map(a => String(a).replace(/^~(?=\/|$)/, os.homedir())), url: serverUrl(String(input.url || '').trim()), oauth: transport === 'http' && !!input.oauth, enabled: input.enabled ?? existing.enabled ?? !(transport === 'http' && input.oauth) };
 }
+
+// Development and test overrides (dev server, fake helpers, fixtures). The installed app ignores them, so a changed
+// launch environment cannot swap its interface or helpers.
+const devEnv = name => (app.isPackaged ? undefined : process.env[name]);
 
 // The window for dialogs and Quick Look; a click can arrive while no window has focus.
 const activeWindow = () => BrowserWindow.getFocusedWindow() || [...windows].find(w => !w.isDestroyed());
@@ -192,7 +196,7 @@ function runHtml(html, title = 'Snippet') {
 // HTML to PDF with Chromium's printer, in a hidden window with scripts off.
 async function printPdf(html) {
   const source = path.join(app.getPath('temp'), `orin-print-${crypto.randomUUID()}.html`);
-  fs.writeFileSync(source, html);
+  fs.writeFileSync(source, html, { mode: 0o600, flag: 'wx' });
   const partition = `orin-print-${crypto.randomUUID()}`;
   const printSession = session.fromPartition(partition);
   const sourceURL = pathToFileURL(source).href;
@@ -360,10 +364,10 @@ const handlers = {
   'models:refresh': async id => { const { preset } = runner.resolve(id); if (preset.cli) cliPath(preset.cli, true); const models = await runner.refreshModels(id); changed(); return models; },
   // Local models: search and download from Hugging Face, and the engine that runs them. Main looks the file up again
   // on Hugging Face, so the size and the SHA-256 never come from the renderer.
-  'local:search': (query, sort) => hf.search({ query: String(query || ''), sort: String(sort || 'trending'), base: process.env.ORIN_HF_BASE || undefined }),
-  'local:files': repo => hf.files(String(repo), { base: process.env.ORIN_HF_BASE || undefined }),
+  'local:search': (query, sort) => hf.search({ query: String(query || ''), sort: String(sort || 'trending'), base: devEnv('ORIN_HF_BASE') || undefined }),
+  'local:files': repo => hf.files(String(repo), { base: devEnv('ORIN_HF_BASE') || undefined }),
   'local:download': async (repo, file) => {
-    const entry = (await hf.files(String(repo), { base: process.env.ORIN_HF_BASE || undefined })).find(f => f.path === file);
+    const entry = (await hf.files(String(repo), { base: devEnv('ORIN_HF_BASE') || undefined })).find(f => f.path === file);
     if (!entry) throw new Error('That file is not in the repository.');
     if (entry.fit === 'no') throw new Error('This model is too big for the memory of this Mac. Choose a smaller file.');
     return downloads.start(String(repo), entry);
@@ -377,21 +381,30 @@ const handlers = {
     const preset = presets[input.preset];
     if (!preset || preset.kind === 'cli') throw new Error('Choose a provider.');
     const baseURL = String(input.baseURL || preset.baseURL || '').trim();
-    if (preset.kind === 'openai' && !/^https?:\/\//.test(baseURL)) throw new Error('Enter an http or https base URL.');
+    if (preset.kind === 'openai') checkTransport(baseURL);
     const existing = store.data.connections.find(c => c.id === input.id);
-    const record = store.upsert('connections', { id: existing?.id || crypto.randomUUID(), preset: input.preset, name: String(input.name || preset.name).trim().slice(0, 60), baseURL: preset.kind === 'openai' ? baseURL : '' });
-    if (input.apiKey) secrets.set(`key:${record.id}`, String(input.apiKey).trim());
+    const id = existing?.id || crypto.randomUUID();
+    // A saved key belongs to one server. When the address moves to another origin, the old key is not sent there:
+    // it is deleted unless a new key comes with the change. The key is written first, so a Keychain error saves nothing.
+    const origin = url => { try { return new URL(url).origin; } catch { return url; } };
+    if (input.apiKey) secrets.set(`key:${id}`, String(input.apiKey).trim());
+    else if (existing && origin(existing.baseURL || '') !== origin(preset.kind === 'openai' ? baseURL : '')) secrets.set(`key:${id}`, null);
+    const record = store.upsert('connections', { id, preset: input.preset, name: String(input.name || preset.name).trim().slice(0, 60), baseURL: preset.kind === 'openai' ? baseURL : '' });
     changed(); return record.id;
   },
   'connection:remove': id => { store.remove('connections', id); secrets.set(`key:${id}`, null); delete store.data.modelCache[id]; changed(); },
   'mcp:save': async input => {
     const existing = store.data.mcpServers.find(s => s.id === input.id) || {};
     const record = mcpRecord(input, existing);
-    store.upsert('mcpServers', record);
-    const previous = secrets.get(`mcp:${record.id}`) || {};
+    // Stored headers, environment values, and the OAuth sign-in belong to what the connector ran or called. An edit
+    // that points it somewhere else keeps none of them; the user enters them again for the new destination.
+    const moved = existing.id && revision(existing) !== revision(record);
+    if (moved) secrets.set(`mcp-oauth:${record.id}`, null);
+    const previous = moved ? {} : secrets.get(`mcp:${record.id}`) || {};
     // Blank values keep the stored secret, so editing never shows or needs the old value.
     const merge = (incoming = {}, stored = {}) => Object.fromEntries(Object.entries(incoming).filter(([k]) => k.trim()).map(([k, v]) => [k.trim(), v === '' ? stored[k.trim()] ?? '' : String(v)]));
     secrets.set(`mcp:${record.id}`, { env: merge(input.env, previous.env), headers: merge(input.headers, previous.headers) });
+    store.upsert('mcpServers', record);
     await mcp.disconnect(record.id);
     changed(); return record.id;
   },
@@ -547,28 +560,32 @@ const handlers = {
 };
 
 // The file viewer's PDFs load from orin-file://<token>/<name>.pdf, so Chromium's PDF toolbar shows the file name (a blob URL
-// shows its id). A token names one file the user opened in the viewer, lives 10 minutes, and is unguessable.
+// shows its id). A token names one file the user opened in the viewer and is unguessable. It ends 10 minutes after its last
+// use, and when the path no longer names the same file (deleted or replaced).
 protocol.registerSchemesAsPrivileged([{ scheme: 'orin-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 const served = new Map(); // token -> { file, at }
 function serveFile(file) {
   const now = Date.now();
   for (const [token, entry] of served) if (now - entry.at > 10 * 60 * 1000) served.delete(token);
   const token = crypto.randomBytes(16).toString('hex');
-  served.set(token, { file, at: now });
+  served.set(token, { file, at: now, ino: fs.statSync(file).ino });
   return `orin-file://${token}/${encodeURIComponent(path.basename(file))}`;
 }
 
 app.whenReady().then(() => {
   protocol.handle('orin-file', request => {
-    const entry = served.get(new URL(request.url).hostname);
-    if (!entry || !fs.existsSync(entry.file)) return new Response('Not found', { status: 404 });
-    return new Response(fs.readFileSync(entry.file), { headers: { 'Content-Type': mediaType(entry.file) } });
+    const token = new URL(request.url).hostname, entry = served.get(token);
+    let stat = null;
+    try { stat = entry && fs.statSync(entry.file); } catch {}
+    if (!entry || !stat || stat.ino !== entry.ino || Date.now() - entry.at > 10 * 60 * 1000) { served.delete(token); return new Response('Not found', { status: 404 }); }
+    entry.at = Date.now();
+    return new Response(fs.readFileSync(entry.file), { headers: { 'Content-Type': mediaType(entry.file), 'Cache-Control': 'no-store' } });
   });
   store = new Store(dataFile());
   secrets = new Secrets(path.join(app.getPath('userData'), 'orin-secrets.json'), safeStorage);
   mcp = new Mcp({ store, secrets, openExternal: url => shell.openExternal(url), onChange: changed });
   files = new Files(path.join(app.getPath('userData'), 'Files'), { printPdf, thumbnail });
-  speech = new Speech({ helper: process.env.ORIN_SPEECH_HELPER || (app.isPackaged ? path.join(process.resourcesPath, 'orin-speech') : path.join(__dirname, '../dist/native/orin-speech')), onEvent: event => send('voice', event) });
+  speech = new Speech({ helper: devEnv('ORIN_SPEECH_HELPER') || (app.isPackaged ? path.join(process.resourcesPath, 'orin-speech') : path.join(__dirname, '../dist/native/orin-speech')), onEvent: event => send('voice', event) });
   // Earlier versions kept Whisper models in Models/onnx-community for voice input; Apple speech recognition needs none.
   // Only that folder goes: local models live next to it in Models/<owner>__<repo>.
   fs.rm(path.join(app.getPath('userData'), 'Models', 'onnx-community'), { recursive: true, force: true }, () => {});
@@ -576,13 +593,13 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   // Smoke runs give fixed readings instead of the user's real accounts.
-  const fixture = process.env.ORIN_LIMITS_FIXTURE ? JSON.parse(process.env.ORIN_LIMITS_FIXTURE) : null;
+  const fixture = devEnv('ORIN_LIMITS_FIXTURE') ? JSON.parse(process.env.ORIN_LIMITS_FIXTURE) : null;
   limits = new Limits({ cliPath, ...(fixture ? { sources: Object.fromEntries(Object.entries(fixture).map(([cli, reading]) => [cli, async () => reading])) } : {}), onChange: (cli, reading) => send('limits', { cli, ...reading }) });
   library = new hf.Library({ root: path.join(app.getPath('userData'), 'Models') });
   engine = new Engine({ dir: path.join(app.getPath('userData'), 'engine'), library, which: name => toolPath(name, cliSearchPath()), onChange: status => send('local', { engine: status }) });
   // Progress only updates the download list; a finished or failed download also refreshes the models and connections.
   const lastStates = new Map();
-  downloads = new hf.Downloads({ library, base: () => process.env.ORIN_HF_BASE, onChange: jobs => {
+  downloads = new hf.Downloads({ library, base: () => devEnv('ORIN_HF_BASE'), onChange: jobs => {
     send('local', { downloads: jobs });
     if (jobs.some(j => lastStates.get(j.id) !== j.state) || lastStates.size !== jobs.length) { lastStates.clear(); for (const j of jobs) lastStates.set(j.id, j.state); changed(); }
   } });

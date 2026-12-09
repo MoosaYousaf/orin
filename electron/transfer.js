@@ -43,15 +43,37 @@ function toMarkdown(thread) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
 }
 
+// Field types of a known part or message. An export is a file from anywhere, so a known part with a wrong field type
+// is refused before anything is stored. Unknown part types are dropped, so a newer export still opens.
+const isString = v => typeof v === 'string';
+const optional = check => v => v === undefined || check(v);
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const PART_FIELDS = {
+  text: { text: isString },
+  thinking: { text: isString },
+  tool: { name: isString, id: optional(isString), status: optional(isString) },
+  image: { mediaType: v => /^image\/(png|jpeg|gif|webp)$/.test(v), data: v => isString(v) && BASE64.test(v), name: optional(isString) },
+  file: { name: isString, data: optional(v => isString(v) && BASE64.test(v)), missing: optional(v => typeof v === 'boolean'), mediaType: optional(isString), size: optional(Number.isFinite) }
+};
+const MESSAGE_TYPES = { at: optional(Number.isFinite), model: optional(isString), connectionId: optional(isString), error: optional(isString), stopped: optional(v => typeof v === 'boolean'), duration: optional(Number.isFinite), prompt: optional(isString) };
+const decoded = data => Math.floor((data?.length || 0) * 3 / 4);
+
 // Checks an export and returns { title, messages }. File parts keep their data until writeFiles places them.
 function parse(text) {
   let data;
   try { data = JSON.parse(text); } catch { throw new Error('This file is not an Orin conversation export.'); }
   if (data?.format !== FORMAT || data.version !== 1 || !Array.isArray(data.messages)) throw new Error('This file is not an Orin conversation export.');
-  const messages = data.messages.filter(m => (m?.role === 'user' || m?.role === 'assistant') && Array.isArray(m.parts)).map(m => ({
-    ...Object.fromEntries(MESSAGE_FIELDS.filter(k => m[k] !== undefined).map(k => [k, m[k]])),
-    parts: m.parts.filter(p => p && PART_TYPES.has(p.type))
-  }));
+  let bytes = 0;
+  const messages = data.messages.filter(m => (m?.role === 'user' || m?.role === 'assistant') && Array.isArray(m.parts)).map((m, i) => {
+    for (const [key, check] of Object.entries(MESSAGE_TYPES)) if (!check(m[key])) throw new Error(`Message ${i + 1} of the export has an invalid ${key}.`);
+    const parts = m.parts.filter(p => p && typeof p === 'object' && PART_TYPES.has(p.type));
+    for (const p of parts) {
+      for (const [key, check] of Object.entries(PART_FIELDS[p.type])) if (!check(p[key])) throw new Error(`Message ${i + 1} of the export has a ${p.type} part with an invalid ${key}.`);
+      bytes += decoded(p.data);
+    }
+    return { ...Object.fromEntries(MESSAGE_FIELDS.filter(k => m[k] !== undefined).map(k => [k, m[k]])), parts };
+  });
+  if (bytes > MAX_FILES) throw new Error('The files in the export are larger than 50 MB.');
   if (!messages.length) throw new Error('The export has no messages.');
   return { title: String(data.title || 'Imported conversation').slice(0, 200), messages };
 }

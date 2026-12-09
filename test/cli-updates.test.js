@@ -79,7 +79,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 });
 `, { mode: 0o755 });
   try {
-    const options = { executable, env: { ...process.env, FAIL_INIT: '', LOOP_CURSOR: '' }, timeout: 3000 };
+    // A cold Node start on a busy 2-core Mac took more than 3 seconds; this test checks the protocol, not speed.
+    const options = { executable, env: { ...process.env, FAIL_INIT: '', LOOP_CURSOR: '' }, timeout: 15000 };
     assert.deepEqual(await listModels(options), [
       { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', isDefault: true },
       { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }

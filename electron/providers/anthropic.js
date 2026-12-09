@@ -1,5 +1,5 @@
 const { Anthropic, APIError } = require('@anthropic-ai/sdk');
-const { toProvider } = require('./transcript');
+const { toProvider, withReference } = require('./transcript');
 
 const MAX_STEPS = 30;
 // Adaptive thinking exists on the 4.6+ generations; older models reject the parameter.
@@ -15,9 +15,9 @@ async function listModels(apiKey) {
   return models;
 }
 
-async function run({ thread, history, attachments, apiKey, system, tools, callTool, draft, signal }) {
+async function run({ thread, history, attachments, apiKey, system, reference, tools, callTool, draft, signal }) {
   const api = client(apiKey);
-  const messages = toProvider(history, 'anthropic', attachments);
+  const messages = withReference(toProvider(history, 'anthropic', attachments), reference);
   const start = messages.length;
   const definitions = tools.map(t => ({ name: t.qualified, description: `${t.description}\n(From the ${t.server} connector.)`.trim(), input_schema: t.inputSchema, eager_input_streaming: true }));
   const fallback = fallbackModels.test(thread.model);

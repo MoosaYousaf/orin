@@ -1,6 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { git, root } = require('./git');
+const { git: rawGit, root, inert } = require('./git');
+
+// Every git call here runs with the repository's filter and merge drivers turned off (git.inert).
+const git = async (cwd, args, options = {}) => rawGit(cwd, args, { ...options, env: { ...await inert(cwd), ...options.env } });
 
 // Git work for planner runs. Each run has an integration branch in its own worktree; each engineer task has its own
 // branch and worktree from it. The user's checkout changes only at apply. Commits use the user's git identity, or

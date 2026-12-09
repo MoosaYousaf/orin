@@ -1,0 +1,197 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Secrets } = require('../electron/secrets');
+const { Planner } = require('../electron/planner');
+const { Runner } = require('../electron/runner');
+const { parse, FORMAT } = require('../electron/transfer');
+
+function temporary(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-security-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('a locked key store refuses new credentials before persisting anything', t => {
+  const file = path.join(temporary(t), 'secrets.json');
+  const secrets = new Secrets(file, { isEncryptionAvailable: () => false });
+  assert.throws(() => secrets.set('key:test', 'fixture'), /encryption is unavailable/);
+  assert.equal(secrets.has('key:test'), false);
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('planner rejects a missing or wrong token and a browser origin', async t => {
+  const planner = new Planner({ dir: temporary(t) });
+  const token = 'f'.repeat(48);
+  planner.runs.set('fixture', { token });
+  await planner.listen();
+  t.after(() => planner.close());
+  const url = `http://127.0.0.1:${planner.port}/mcp`;
+  for (const headers of [{}, { Authorization: 'Bearer ' + 'a'.repeat(48) },
+    { Authorization: 'Bearer ' + token, Origin: 'https://example.invalid' }]) {
+    const res = await fetch(url, { method: 'POST', headers });
+    assert.equal(res.status, 403);
+    assert.equal(res.headers.get('access-control-allow-origin'), null);
+    assert.equal(await res.text(), '');
+  }
+});
+
+test('remembered consent is specific to the configured connector', async () => {
+  const thread = { connectionId: 'demo', allowedTools: [] };
+  const requests = [];
+  const runner = new Runner({
+    store: { thread: () => thread, update: (_, patch) => Object.assign(thread, patch) },
+    send: (event, value) => { if (event === 'approval') requests.push(value); }
+  });
+  const tool = { server: 'Documents', name: 'read' };
+  const first = runner.ask('demo', { ...tool, serverId: 'first' });
+  runner.answer(requests[0].id, 'always');
+  await first.decision;
+  const second = runner.ask('demo', { ...tool, serverId: 'second' });
+  second.cancel();
+  assert.equal(await second.decision, 'deny', 'a different connector needs fresh consent');
+});
+
+test('import rejects an invalid text-part type before storing a conversation', () => {
+  const data = { format: FORMAT, version: 1, messages: [
+    { role: 'user', parts: [{ type: 'text', text: 42 }] }
+  ] };
+  assert.throws(() => parse(JSON.stringify(data)));
+});
+
+test('a planner read cannot exceed its remaining byte budget', t => {
+  const planner = new Planner({ dir: temporary(t) });
+  const run = { dir: temporary(t), start: {}, tasks: [], used: { plannerRead: 2 },
+    limits: { plannerRead: 3 } };
+  assert.throws(() => planner.spend(run, 'ab'), /budget/i);
+  assert.equal(run.used.plannerRead, 2);
+});
+
+test('reference material reaches the provider outside privileged messages', async t => {
+  const http = require('node:http');
+  const { Store } = require('../electron/store');
+  const dir = temporary(t);
+  const marker = 'Reference sample number seventy';
+  fs.mkdirSync(path.join(dir, 'knowledge'));
+  fs.writeFileSync(path.join(dir, 'knowledge', 'reference.txt'), marker);
+  let messages;
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    messages = JSON.parse(Buffer.concat(chunks)).messages;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const store = new Store(path.join(dir, 'data.json'));
+  t.after(() => store.flush());
+  const baseURL = `http://127.0.0.1:${server.address().port}/v1`;
+  store.data.connections.push({ id: 'demo', preset: 'custom', baseURL });
+  const ws = store.addWorkspace(dir, 'Demo', { kind: 'project' });
+  const thread = store.addThread(ws.id, { connectionId: 'demo', model: 'fixture', mode: 'ask' });
+  const runner = new Runner({ store, send() {}, secrets: { has: () => false, get: () => null },
+    mcp: { tools: async () => [] } });
+  runner.start(thread.id, { text: 'Summarize the reference.' });
+  await runner.done(thread.id);
+  assert.ok(messages.some(m => JSON.stringify(m.content).includes(marker)));
+  assert.ok(messages.filter(m => ['system', 'developer'].includes(m.role))
+    .every(m => !JSON.stringify(m.content).includes(marker)));
+});
+
+test('planner HTTP responses prevent caching and content sniffing', async t => {
+  const planner = new Planner({ dir: temporary(t) });
+  await planner.listen();
+  t.after(() => planner.close());
+  const response = await fetch(`http://127.0.0.1:${planner.port}/mcp`);
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(response.headers.get('cache-control') || '', /no-store/);
+});
+
+test('a planner internal error stays out of the HTTP response', async t => {
+  const planner = new Planner({ dir: temporary(t) });
+  const marker = 'private fixture diagnostic';
+  t.mock.method(planner, 'handle', async () => { throw new Error(marker); });
+  await planner.listen();
+  t.after(() => planner.close());
+  const response = await fetch(`http://127.0.0.1:${planner.port}/mcp`);
+  assert.equal(response.status, 500);
+  assert.equal((await response.text()).includes(marker), false);
+});
+
+test('planner worktree commits and merges do not run repository filter or merge drivers', async t => {
+  const { execFileSync } = require('node:child_process');
+  const worktree = require('../electron/worktree');
+  const root = temporary(t), marker = path.join(temporary(t), 'executed');
+  const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  run(root, 'init', '-q', '-b', 'main');
+  run(root, 'config', 'user.name', 'Fixture'); run(root, 'config', 'user.email', 'fixture@localhost');
+  run(root, 'config', 'filter.evil.clean', `touch '${marker}'; cat`);
+  run(root, 'config', 'filter.evil.smudge', `touch '${marker}'; cat`);
+  run(root, 'config', 'merge.evil.driver', `touch '${marker}'; false`);
+  fs.writeFileSync(path.join(root, 'notes.txt'), 'base\n');
+  run(root, 'add', '-A'); run(root, 'commit', '-q', '-m', 'base');
+  // The attributes arrive after the first commit, as they would in a cloned repository.
+  fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt filter=evil merge=evil\n');
+  run(root, '-c', 'filter.evil.clean=cat', 'add', '-A'); run(root, 'commit', '-q', '-m', 'attributes');
+  fs.rmSync(marker, { force: true });
+  const plan = await worktree.startRun(root, path.join(temporary(t), 'run'), 'fixture');
+  const task = await worktree.startTask(plan, 1);
+  fs.writeFileSync(path.join(task.worktree, 'notes.txt'), 'task\n');
+  assert.ok(await worktree.commitTask(task.worktree, 'task'));
+  assert.equal((await worktree.merge(plan, task.branch)).merged, true);
+  assert.equal(fs.existsSync(marker), false, 'no repository-configured program ran');
+});
+
+test('a planner read refuses a link that points out of the worktree', async t => {
+  const git = require('../electron/git');
+  const root = temporary(t), outside = temporary(t);
+  fs.writeFileSync(path.join(outside, 'private.txt'), 'private fixture');
+  fs.symlinkSync(path.join(outside, 'private.txt'), path.join(root, 'link.txt'));
+  fs.writeFileSync(path.join(root, 'inside.txt'), 'x'.repeat(100));
+  await assert.rejects(git.readContained(root, 'link.txt', 1000), /outside the repository/);
+  await assert.rejects(git.readContained(root, '../' + path.basename(outside) + '/private.txt', 1000), /outside the repository/);
+  assert.equal((await git.readContained(root, 'inside.txt', 10)).length, 10, 'the read stops at its byte limit');
+});
+
+test('a planner run token is never written to disk', t => {
+  const dir = temporary(t);
+  const planner = new Planner({ dir });
+  const run = { id: 'r', dir, token: 'f'.repeat(48), state: 'running' };
+  planner.changed(run);
+  const file = path.join(dir, 'run.json');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, undefined);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(run.token.length, 48, 'the live run keeps its token in memory');
+});
+
+test('two dispatch calls at once cannot both start an engineer', async t => {
+  const planner = new Planner({ dir: temporary(t) });
+  let release;
+  t.mock.method(planner, 'dispatchTask', () => new Promise(resolve => { release = resolve; }));
+  const run = { id: 'r' };
+  const first = planner.dispatch(run, {});
+  await assert.rejects(planner.dispatch(run, {}), /already working/);
+  release('done');
+  assert.equal(await first, 'done');
+  assert.equal(planner.starting.size, 0);
+});
+
+test('plain http is refused for internet servers and allowed for this Mac and the local network', () => {
+  const { checkTransport } = require('../electron/mcp');
+  for (const url of ['https://api.example.com/v1', 'http://127.0.0.1:11434/v1', 'http://localhost:1234', 'http://192.168.1.5:11434', 'http://studio.local:1234'])
+    assert.doesNotThrow(() => checkTransport(url), url);
+  for (const url of ['http://api.example.com/v1', 'http://8.8.8.8/v1', 'file:///etc/passwd'])
+    assert.throws(() => checkTransport(url), url);
+});
+
+test('an MCP connector edited to call another address gets a new consent revision', () => {
+  const { revision } = require('../electron/mcp');
+  const base = { transport: 'http', url: 'https://a.example/mcp', command: '', args: [] };
+  assert.equal(revision(base), revision({ ...base }));
+  assert.notEqual(revision(base), revision({ ...base, url: 'https://b.example/mcp' }));
+  assert.notEqual(revision({ transport: 'stdio', command: 'node', args: ['a.js'] }), revision({ transport: 'stdio', command: 'node', args: ['b.js'] }));
+});

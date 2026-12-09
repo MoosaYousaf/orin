@@ -1,4 +1,5 @@
 const http = require('node:http');
+const crypto = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport, getDefaultEnvironment } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
@@ -7,6 +8,9 @@ const { searchPath } = require('./providers/cli');
 
 const CALLBACK_PORT = 33418;
 const REDIRECT = `http://127.0.0.1:${CALLBACK_PORT}/callback`;
+// What a connector runs or calls. A remembered "Always allow" is bound to this, so an edit that points the connector
+// somewhere else asks again.
+const revision = server => crypto.createHash('sha256').update(JSON.stringify([server.transport, server.command || '', server.args || [], server.url || ''])).digest('hex').slice(0, 16);
 const slug = text => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'server';
 
 // OpenMarket's setup link is documentation, not a Streamable HTTP endpoint.
@@ -16,6 +20,20 @@ function serverUrl(value) {
     if (url.origin === 'https://mcp.openmarket.xyz' && url.pathname === '/llms.txt') return 'https://mcp.openmarket.xyz/';
   } catch {}
   return value;
+}
+
+// Plain http sends keys, tokens, and conversations as clear text. It is allowed to this Mac and to the local network
+// (for example Ollama or LM Studio on another computer); a server on the internet needs https.
+function checkTransport(value) {
+  let url;
+  try { url = new URL(value); } catch { throw new Error('Enter an http or https URL.'); }
+  if (url.protocol === 'https:') return;
+  if (url.protocol !== 'http:') throw new Error('Enter an http or https URL.');
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const local = host === 'localhost' || host === '::1' || host.endsWith('.local') || (!host.includes('.') && !host.includes(':'))
+    || /^(127|10)\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host)
+    || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe80:/.test(host);
+  if (!local) throw new Error(`Use https for ${url.host}. Plain http is allowed only for this Mac and the local network.`);
 }
 
 // OAuth state for one remote server, kept in the encrypted secrets file.
@@ -33,7 +51,12 @@ class OAuthProvider {
   codeVerifier() { return this.read().verifier; }
   // Background connects never open a browser; only an explicit "Connect" click does.
   redirectToAuthorization(url) { this.pendingUrl = url; }
+  // A random value per sign-in. The callback accepts only a request that carries it, so another page or process that
+  // calls the callback port cannot end or answer the sign-in.
+  state() { this.expectedState = crypto.randomBytes(16).toString('hex'); return this.expectedState; }
 }
+
+const CALLBACK_HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" };
 
 class Mcp {
   constructor({ store, secrets, openExternal, onChange }) {
@@ -92,6 +115,7 @@ class Mcp {
     if (server.transport === 'stdio') {
       return new StdioClientTransport({ command: server.command, args: server.args || [], env: { ...getDefaultEnvironment(), PATH: searchPath().join(':'), ...(server.env || {}) }, stderr: 'ignore' });
     }
+    checkTransport(server.url);
     return new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers || {} }, ...(provider ? { authProvider: provider } : {}) });
   }
   async connect(id) {
@@ -132,18 +156,24 @@ class Mcp {
     await this.disconnect(id);
     const provider = new OAuthProvider(this.secrets, id);
     const transport = this.transport(server, provider);
-    let listener, timeout;
+    let listener, timeout, bound, bindError = null;
+    const listening = new Promise(resolve => { bound = resolve; });
     const code = new Promise((resolve, reject) => {
       listener = http.createServer((req, res) => {
         const url = new URL(req.url, REDIRECT);
-        if (url.pathname !== '/callback') { res.writeHead(404).end(); return; }
+        if (req.method !== 'GET' || url.pathname !== '/callback') { res.writeHead(404, CALLBACK_HEADERS).end(); return; }
+        // A request without this sign-in's state is ignored, and the sign-in keeps waiting for the real one.
+        const state = url.searchParams.get('state') || '';
+        const expected = provider.expectedState || '';
+        if (!expected || state.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(state), Buffer.from(expected))) { res.writeHead(400, CALLBACK_HEADERS).end(); return; }
+        provider.expectedState = null;
         const value = url.searchParams.get('code');
-        res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<body style="font:15px -apple-system;padding:40px">${value ? 'Orin is connected. You can close this tab.' : 'Sign-in failed. Return to Orin and try again.'}</body>`);
+        res.writeHead(200, CALLBACK_HEADERS).end(`<body style="font:15px -apple-system;padding:40px">${value ? 'Orin is connected. You can close this tab.' : 'Sign-in failed. Return to Orin and try again.'}</body>`);
         listener.close();
         value ? resolve(value) : reject(new Error(url.searchParams.get('error_description') || 'Sign-in was cancelled.'));
       });
-      listener.on('error', reject);
-      listener.listen(CALLBACK_PORT, '127.0.0.1');
+      listener.on('error', error => { bindError = error; bound(); reject(error); });
+      listener.listen(CALLBACK_PORT, '127.0.0.1', bound);
       timeout = setTimeout(() => { listener.close(); reject(new Error('Sign-in timed out.')); }, 5 * 60 * 1000);
       timeout.unref();
     });
@@ -155,6 +185,9 @@ class Mcp {
       } catch (error) {
         if (!(error instanceof UnauthorizedError) || !provider.pendingUrl) throw error;
         this.setStatus(id, { state: 'authorizing' });
+        // The browser opens only after the callback port is bound; a busy port fails the sign-in here.
+        await listening;
+        if (bindError) throw bindError;
         await this.openExternal(provider.pendingUrl.toString());
         await transport.finishAuth(await code);
       }
@@ -168,13 +201,16 @@ class Mcp {
 
   // Tools from every enabled server, named server__tool so model tool names stay unique and valid.
   async tools({ signIn, onSkip } = {}) {
-    const result = [];
+    const result = [], names = new Set();
     for (const server of this.store.data.mcpServers.filter(s => s.enabled)) {
       let entry;
       try { entry = this.live.get(server.id) || await this.ready(this.config(server.id), signIn); } catch (error) { onSkip?.(server, error.message); continue; }
       for (const tool of entry.tools) {
         const qualified = `${slug(server.name)}__${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-        result.push({ qualified, serverId: server.id, server: server.name, name: tool.name, description: tool.description || '', inputSchema: tool.inputSchema || { type: 'object', properties: {} } });
+        // Two tools with one model name would be ambiguous: the model could call one while the user approves the other.
+        if (names.has(qualified)) { onSkip?.(server, `its tool ${tool.name} has the same name as another connector's tool`); continue; }
+        names.add(qualified);
+        result.push({ qualified, serverId: server.id, revision: revision(server), server: server.name, name: tool.name, description: tool.description || '', inputSchema: tool.inputSchema || { type: 'object', properties: {} } });
       }
     }
     return result;
@@ -188,4 +224,4 @@ class Mcp {
   async closeAll() { await Promise.all([...this.live.keys()].map(id => this.disconnect(id))); }
 }
 
-module.exports = { Mcp, REDIRECT, serverUrl };
+module.exports = { Mcp, REDIRECT, serverUrl, revision, checkTransport };

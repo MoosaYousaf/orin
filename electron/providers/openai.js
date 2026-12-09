@@ -1,10 +1,13 @@
 const crypto = require('node:crypto');
 const { OpenAI } = require('openai');
-const { toProvider } = require('./transcript');
+const { toProvider, withReference } = require('./transcript');
+const { checkTransport } = require('../mcp');
 
 // One adapter for every OpenAI-compatible server: OpenAI, Google, OpenRouter, Ollama, LM Studio, and custom URLs.
 const MAX_STEPS = 30;
 function client(baseURL, apiKey) {
+  // Also covers connections saved before plain http to the internet was refused.
+  checkTransport(baseURL);
   // Local servers ignore the key, but the SDK requires a value.
   return new OpenAI({ baseURL, apiKey: apiKey || 'not-needed', maxRetries: 2, defaultHeaders: baseURL.includes('openrouter.ai') ? { 'HTTP-Referer': 'https://github.com/MoosaYousaf/orin', 'X-Title': 'Orin' } : {} });
 }
@@ -22,9 +25,9 @@ async function listModels(baseURL, apiKey, modelsURL) {
   return models.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-async function run({ thread, baseURL, history, attachments, apiKey, system, tools, callTool, draft, signal }) {
+async function run({ thread, baseURL, history, attachments, apiKey, system, reference, tools, callTool, draft, signal }) {
   const api = client(baseURL, apiKey);
-  const messages = toProvider(history, 'openai', attachments);
+  const messages = withReference(toProvider(history, 'openai', attachments), reference);
   const start = messages.length;
   const definitions = tools.map(t => ({ type: 'function', function: { name: t.qualified, description: `${t.description}\n(From the ${t.server} connector.)`.trim(), parameters: t.inputSchema } }));
 

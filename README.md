@@ -6,7 +6,7 @@ Orin is a lightweight desktop harness for the language models you use. One windo
 
 | Route | How it connects | Examples |
 | --- | --- | --- |
-| Subscription | Runs the official CLI with your existing sign-in. Orin never reads CLI tokens. | Claude Code (Claude Pro/Max), Codex (ChatGPT), GitHub Copilot, Antigravity (Google AI plans) |
+| Subscription | Runs the official CLI with your existing sign-in. Orin does not store CLI tokens. For Claude Code plan usage it reads one token from the Keychain (see Privacy and security). | Claude Code (Claude Pro/Max), Codex (ChatGPT), GitHub Copilot, Antigravity (Google AI plans) |
 | API key | Calls the provider API. Keys are encrypted with the macOS Keychain. | Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, Groq, xAI Grok, GitHub Models, any OpenAI-compatible URL |
 | Local | Calls a model server on this Mac. No key, no network. | Ollama, LM Studio |
 
@@ -15,8 +15,8 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
 ## Features
 
 - **Chat** and **Code** views. Code lists the folders you add with **New Workspace**. Chat lists general chats and **Projects**.
-- Projects: instructions and documents that every chat in the project gets. API and local models receive the instructions and the document text in the system prompt. Orin converts PDF, Word (`.docx`, `.doc`), RTF, OpenDocument, PowerPoint (`.pptx`), and Excel (`.xlsx`) documents to text with macOS tools. Scanned PDFs and images have no text, so the model gets only their names. CLI agents run in the project folder with read-only tools, read the instructions from `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md`, and open any document themselves.
-- Chats use the same model sources as code. Subscription chat apps (claude.ai, ChatGPT, Gemini) have no public API for other apps, so chats with a subscription go through its CLI with read-only tools.
+- Projects: instructions and documents that every chat in the project gets. API and local models receive the instructions in the system prompt. The document text goes with the first message, marked as reference data, so text in a document does not get system-prompt authority. Orin converts PDF, Word (`.docx`, `.doc`), RTF, OpenDocument, PowerPoint (`.pptx`), and Excel (`.xlsx`) documents to text with macOS tools. Scanned PDFs and images have no text, so the model gets only their names. CLI agents run in the project folder in **Ask first** access (they ask before they change files or run commands), read the instructions from `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md`, and open any document themselves.
+- Chats use the same model sources as code. Subscription chat apps (claude.ai, ChatGPT, Gemini) have no public API for other apps, so chats with a subscription go through its CLI. A new chat starts in **Ask first** access.
 - A model picker for every connected model. You can switch models in the middle of a conversation. A model from the same provider continues with the full native history. A model from a different provider gets a text transcript.
 - **Settings → Subscriptions → Update to latest** installs an Orin-managed copy of Codex, Claude Code, or Antigravity. Codex and Claude need Node.js/npm; Antigravity downloads Google's release and verifies its SHA-512 checksum. Your existing sign-in is shared. The new version is selected only after its first-launch check succeeds, which can take up to two minutes on macOS. Running sessions keep their version, and a failed update preserves the working CLI. Terminal installations are separate.
 - Codex's model menu refreshes from its CLI when the picker opens and after an update, including every page of the catalog. You can also type a Codex model ID. Model access depends on your account.
@@ -104,6 +104,9 @@ Orin no longer supports Gemini CLI, because Google moved personal Google AI plan
 - Conversations are stored in `~/Library/Application Support/Orin/orin-data.json` with user-only file permissions.
 - API keys, MCP environment values, headers, and OAuth tokens are stored in `orin-secrets.json`. Electron `safeStorage` encrypts them with the macOS Keychain. The renderer never receives these values.
 - Prompts go only to the model you choose and to the MCP servers that you turn on.
+- Plan usage for Claude Code: Orin reads the access token in the Keychain item `Claude Code-credentials` and sends it only to `https://api.anthropic.com/api/oauth/usage`. It does not save, refresh, or show the token. macOS can ask once for this Keychain access.
+- A saved API key, connector header, or connector sign-in belongs to its server. When you change the server address, Orin deletes it, and you enter it again for the new address. "Always allow" for a connector tool also ends when the connector's command or address changes.
+- Plain `http` is allowed only for this Mac and the local network. A server on the internet needs `https`.
 - The renderer runs sandboxed with context isolation and a strict Content Security Policy. Links open in your browser.
 
 ## Development

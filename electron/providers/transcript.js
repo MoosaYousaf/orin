@@ -108,4 +108,16 @@ function catchUpPrompt(missed, prompt, limit = 40000) {
   return `While you were away, this conversation continued with other models. The missed turns follow; check the current files before changing them.\n\n${transcript(missed, limit)}\n\nUser: ${prompt}`;
 }
 
-module.exports = { toProvider, replayPrompt, catchUpPrompt, replayLimit, textOf, summary, COMPACT, compactPrompt, sinceCompact };
+// Puts project documents in front of the first user message, marked as data. They stay out of the system prompt, so
+// text in a document does not get system authority. The text joins that message: some local chat templates refuse two
+// user messages in a row. The first user message is rebuilt on every turn and is not saved in native history.
+function withReference(messages, reference) {
+  if (!reference) return messages;
+  const first = messages.findIndex(m => m.role === 'user');
+  if (first < 0) return [{ role: 'user', content: reference }, ...messages];
+  const message = messages[first];
+  const content = typeof message.content === 'string' ? `${reference}\n\n${message.content}` : [{ type: 'text', text: reference }, ...message.content];
+  return messages.map((m, i) => (i === first ? { ...message, content } : m));
+}
+
+module.exports = { withReference, toProvider, replayPrompt, catchUpPrompt, replayLimit, textOf, summary, COMPACT, compactPrompt, sinceCompact };

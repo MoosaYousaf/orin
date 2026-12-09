@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { constants: FS } = require('node:fs');
 
 // core.fsmonitor in a repository's own .git/config is a command that git runs on status and add, so a folder from a zip
 // could run code when the side panel opens. Orin turns it off for its own calls.
@@ -63,9 +64,26 @@ async function inside(cwd, file) {
   return { top, full };
 }
 
+// Reads a regular file inside root, at most max bytes. A link that points out of root is refused, because a repository
+// can hold a link to ~/.ssh or another private file. The resolved path opens with O_NOFOLLOW.
+async function readContained(top, file, max) {
+  const realTop = await fs.realpath(top);
+  let real;
+  try { real = await fs.realpath(path.resolve(realTop, String(file))); } catch { throw new Error('The file does not exist.'); }
+  if (!real.startsWith(realTop + path.sep)) throw new Error('The path is outside the repository.');
+  const handle = await fs.open(real, FS.O_RDONLY | FS.O_NOFOLLOW);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error('The path is not a regular file.');
+    const buffer = Buffer.alloc(Math.min(max, stat.size));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } finally { await handle.close(); }
+}
+
 async function diff(cwd, file, { staged, untracked }) {
-  const { top, full } = await inside(cwd, file);
-  if (untracked) return '+' + (await fs.readFile(full, 'utf8')).slice(0, 200000).replace(/\n/g, '\n+');
+  const { top } = await inside(cwd, file);
+  if (untracked) return '+' + (await readContained(top, file, 200000)).replace(/\n/g, '\n+');
   return (await git(top, ['diff', '--no-ext-diff', '--no-textconv', ...(staged ? ['--cached'] : []), '--', file])).slice(0, 200000);
 }
 
@@ -110,19 +128,25 @@ const pull = async cwd => git(await root(cwd), ['pull', '--ff-only'], NETWORK);
 // Checkpoints use a private index file, so the user's index, branches, and stash never change.
 // A checkpoint is a tree of every tracked and untracked file that .gitignore does not exclude.
 // Git keeps unreferenced trees for at least two weeks (gc.pruneExpire), so older checkpoints can be gone.
+// Environment that turns off programs a repository's own config can name: filter drivers (clean, smudge, process) and
+// merge drivers. A cloned or unzipped repository could otherwise run code when Orin stages, checks out, or merges.
+// A custom merge driver becomes git's own text merge. Git LFS is a filter too, so LFS files stay pointer files here.
+async function inert(top) {
+  const config = await git(top, ['config', '--name-only', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process|required)|merge\\..*\\.driver)$']).catch(() => '');
+  const keys = [...new Set(config.trim().split('\n').filter(Boolean))];
+  const filters = [...new Set(keys.filter(k => k.startsWith('filter.')).map(k => k.slice(0, k.lastIndexOf('.'))))];
+  const pairs = [];
+  for (const name of filters) for (const field of ['clean', 'smudge', 'process', 'required']) pairs.push([`${name}.${field}`, field === 'required' ? 'false' : '']);
+  for (const key of keys.filter(k => k.startsWith('merge.'))) pairs.push([key, 'git merge-file --marker-size=%L %A %O %B']);
+  const env = { GIT_CONFIG_COUNT: String(pairs.length) };
+  pairs.forEach(([key, value], i) => { env[`GIT_CONFIG_KEY_${i}`] = key; env[`GIT_CONFIG_VALUE_${i}`] = value; });
+  return env;
+}
+
 async function withIndex(top, fn) {
   const index = path.join(os.tmpdir(), `orin-index-${crypto.randomUUID()}`);
-  try {
-    const config = await git(top, ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$']).catch(() => '');
-    const names = [...new Set(config.trim().split('\n').filter(Boolean).map(k => k.slice(0, k.lastIndexOf('.'))))];
-    const env = { GIT_INDEX_FILE: index, GIT_CONFIG_COUNT: String(names.length * 4) };
-    let i = 0;
-    for (const name of names) for (const field of ['clean', 'smudge', 'process', 'required']) {
-      env[`GIT_CONFIG_KEY_${i}`] = `${name}.${field}`;
-      env[`GIT_CONFIG_VALUE_${i++}`] = field === 'required' ? 'false' : '';
-    }
-    return await fn(env);
-  } finally { await fs.rm(index, { force: true }); }
+  try { return await fn({ ...await inert(top), GIT_INDEX_FILE: index }); }
+  finally { await fs.rm(index, { force: true }); }
 }
 
 async function snapshot(cwd) {
@@ -166,4 +190,4 @@ async function restore(cwd, checkpoint) {
   return { restored, removed };
 }
 
-module.exports = { git, root, status, diff, stage, commit, branches, checkout, push, pull, snapshot, restore, parseStatus, githubUrl };
+module.exports = { git, inert, readContained, root, status, diff, stage, commit, branches, checkout, push, pull, snapshot, restore, parseStatus, githubUrl };
