@@ -35,14 +35,24 @@ export function receive({ cli, ...reading }) {
 }
 window.orin.on('limits', receive);
 
-// The limits of a connection's CLI, read when the conversation opens and when the hover card opens.
+// The limits of a connection's CLI: read when the conversation opens, then every minute while the window is visible,
+// so the ring follows use in other apps and during a long reply. Main shares one reading per CLI (60 s cache), and the
+// reads are free (no model call).
+const POLL_MS = 60 * 1000;
 export function useLimits(connectionId, cli) {
   const reading = useStore(s => (cli ? s.limits?.[cli] : null));
-  useEffect(() => { if (cli) refreshLimits(connectionId, cli); }, [connectionId, cli]);
+  useEffect(() => {
+    if (!cli) return;
+    const read = () => { if (document.visibilityState === 'visible') refreshLimits(connectionId, cli, POLL_MS - 5000); };
+    read();
+    const timer = setInterval(read, POLL_MS);
+    document.addEventListener('visibilitychange', read);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', read); };
+  }, [connectionId, cli]);
   return reading;
 }
-export function refreshLimits(connectionId, cli) {
+export function refreshLimits(connectionId, cli, maxAge = 60 * 1000) {
   const cached = getState().limits?.[cli];
-  if (cached && Date.now() - cached.at < 60 * 1000) return;
+  if (cached && Date.now() - cached.at < maxAge) return;
   call('limits:get', connectionId).then(reading => reading && receive({ cli, ...reading })).catch(() => {});
 }

@@ -1,7 +1,9 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, ChartNoAxesCombined, FileDown, FileText } from 'lucide-react';
-import { useStore, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket } from '../store.js';
+import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket } from '../store.js';
 
 const LIMIT = 8;
 const ago = at => {
@@ -45,28 +47,56 @@ function ThreadMenu({ thread, anchor, trigger, onClose }) {
 // Manual order: a dragged or moved list gets ranks, so its threads keep their places when they get new messages.
 // Threads without a rank (new ones) sort by their last activity and so appear on top.
 const sortKey = t => t.rank ?? t.updatedAt;
+const moved = (ids, id, target) => { const next = ids.filter(x => x !== id); next.splice(Math.max(0, Math.min(next.length, target)), 0, id); return next; };
+// The new order shows at once (the same ranks main gives), then main saves it.
 const reorder = guard((ids, id, target) => {
-  const next = ids.filter(x => x !== id);
-  next.splice(Math.max(0, Math.min(next.length, target)), 0, id);
+  const next = moved(ids, id, target), top = Date.now(), rank = new Map(next.map((x, i) => [x, top - i]));
+  set(st => ({ app: { ...st.app, threads: st.app.threads.map(t => (rank.has(t.id) ? { ...t, rank: rank.get(t.id) } : t)) } }));
   return call('thread:reorder', next);
 });
-let dragging = null; // { id, ids } of the row being dragged; a drop works only inside the same list
+// Groups (workspaces, projects, chats) keep a manual order too. Groups with no order yet: new ones on top, Chats last.
+const groupKey = (w, i) => w.order ?? (w.kind === 'chats' ? 1e9 : -1e9 + i);
+const reorderGroups = guard((ids, id, target) => {
+  const next = moved(ids, id, target), order = new Map(next.map((x, i) => [x, i]));
+  set(st => ({ app: { ...st.app, workspaces: st.app.workspaces.map(w => (order.has(w.id) ? { ...w, order: order.get(w.id) } : w)) } }));
+  return call('workspace:reorder', next);
+});
+
+// Drag to reorder, as in TradingView's favourite-tools bar (renderer/sortable.js): the row follows the pointer and its
+// neighbours slide aside live. The sidebar keeps its list while a press is down, so a streaming reply cannot reorder
+// rows under the pointer; the drop applies the new order in the same frame the slide ends.
+const Hold = createContext({ press() {}, release() {} });
+function useSortable(ref, options, own) {
+  const shared = useContext(Hold);
+  const hold = own || shared;
+  const latest = useRef(options);
+  latest.current = options;
+  useEffect(() => {
+    const container = ref.current;
+    if (!container) return;
+    const sortable = makeSortable(container, {
+      items: () => latest.current.items(container),
+      axis: 'y',
+      filter: (e, el) => !latest.current.filter || latest.current.filter(e, el),
+      scroller: container.closest('.ws-list') || undefined,
+      onPress: hold.press,
+      onEnd: () => hold.release(),
+      onDrop: (from, to) => flushSync(() => { latest.current.onDrop(from, to); hold.release(); })
+    });
+    return () => sortable.destroy();
+  }, [hold]);
+}
+const rowsOf = container => [...container.querySelectorAll(':scope > .thread-row')];
+const notMenu = e => !e.target.closest('.thread-more, .menu');
 
 const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, ids, noDrag, note, hit, query }) {
   const [anchor, setAnchor] = useState(null);
   const more = useRef(null);
-  const [drop, setDrop] = useState(null); // 'before' | 'after'
   const open = guard(() => hit ? openSearchResult(thread.id, hit.messageId, query) : openThread(thread.id));
   const index = ids ? ids.indexOf(thread.id) : -1;
-  const sameList = () => !!ids && dragging && dragging.id !== thread.id && dragging.ids === ids;
   return (
-    <div className={`thread-row ${active ? 'active' : ''} ${anchor ? 'menu-open' : ''} ${drop ? `drop-${drop}` : ''} ${hit ? 'search-hit' : ''}`} role="button" tabIndex={0} title={thread.title}
-      aria-keyshortcuts={noDrag ? undefined : 'Alt+ArrowUp Alt+ArrowDown'} draggable={!noDrag}
-      onDragStart={e => { dragging = { id: thread.id, ids }; e.dataTransfer.effectAllowed = 'move'; e.currentTarget.classList.add('dragging'); }}
-      onDragEnd={e => { dragging = null; e.currentTarget.classList.remove('dragging'); }}
-      onDragOver={e => { if (noDrag || !sameList()) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setDrop(e.clientY < r.top + r.height / 2 ? 'before' : 'after'); }}
-      onDragLeave={() => setDrop(null)}
-      onDrop={e => { if (noDrag || !sameList()) return; e.preventDefault(); const from = ids.indexOf(dragging.id); const to = index + (drop === 'after' ? 1 : 0) - (from < index ? 1 : 0); setDrop(null); reorder(ids, dragging.id, to); }}
+    <div className={`thread-row ${active ? 'active' : ''} ${anchor ? 'menu-open' : ''} ${hit ? 'search-hit' : ''}`} role="button" tabIndex={0} title={thread.title}
+      aria-keyshortcuts={noDrag ? undefined : 'Alt+ArrowUp Alt+ArrowDown'} data-thread={thread.id}
       onClick={open} onKeyDown={e => {
         if (e.key === 'Enter' && e.target === e.currentTarget) open();
         if (!noDrag && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorder(ids, thread.id, index + (e.key === 'ArrowUp' ? -1 : 1)); }
@@ -85,8 +115,9 @@ const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, id
   );
 });
 
-function Workspace({ workspace, threads }) {
+function Workspace({ workspace, threads, groups }) {
   const project = workspace.kind === 'project';
+  const section = useRef(null);
   const [all, setAll] = useState(false);
   const activeId = useStore(s => s.ui.threadId);
   const panes = useStore(s => s.ui.panes);
@@ -94,10 +125,14 @@ function Workspace({ workspace, threads }) {
   const tasks = useStore(s => s.tasks);
   const shown = all ? threads : threads.slice(0, LIMIT);
   const ids = useMemo(() => threads.map(t => t.id), [threads.map(t => t.id).join()]);
+  // The rows shown are the first ones of ids, so a row's place in the section is its place in ids.
+  useSortable(section, { items: rowsOf, filter: notMenu, onDrop: (from, to) => reorder(ids, ids[from], to) });
+  const groupIndex = groups.indexOf(workspace.id);
   const remove = guard(async () => { if (await askConfirm({ title: `Remove “${workspace.name}”?`, message: `Its ${threads.length} conversations are removed from Orin. The files on disk stay.`, confirmLabel: 'Remove', danger: true })) await call('workspace:remove', workspace.id); });
   return (
-    <section className="ws">
-      <div className="ws-head">
+    <section className="ws" ref={section} data-ws={workspace.id}>
+      <div className="ws-head" tabIndex={0} title="Drag to move this group. Alt+Up or Alt+Down moves it from the keyboard." aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        onKeyDown={e => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorderGroups(groups, workspace.id, groupIndex + (e.key === 'ArrowUp' ? -1 : 1)); } }}>
         {project
           ? <button className="ws-name link" title="Open project" onClick={() => openProject(workspace.id)}>{workspace.name}</button>
           : <span className="ws-name" title={workspace.path}>{workspace.name}</span>}
@@ -116,12 +151,14 @@ function Workspace({ workspace, threads }) {
 
 function Pinned({ threads }) {
   const ids = useMemo(() => threads.map(t => t.id), [threads.map(t => t.id).join()]);
+  const section = useRef(null);
+  useSortable(section, { items: rowsOf, filter: notMenu, onDrop: (from, to) => reorder(ids, ids[from], to) });
   const activeId = useStore(s => s.ui.threadId);
   const panes = useStore(s => s.ui.panes);
   const running = useStore(s => s.app.running);
   const tasks = useStore(s => s.tasks);
   return (
-    <section className="ws">
+    <section className="ws" ref={section}>
       <div className="ws-head"><span className="ws-name">Pinned</span></div>
       {threads.map(t => <ThreadRow key={t.id} thread={t} ids={ids} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
     </section>
@@ -158,13 +195,24 @@ const inView = (workspace, view) => (view === 'chat') === (workspace.kind !== 'c
 
 export function Sidebar() {
   const update = useStore(s => s.app.desktop?.update);
-  const workspaces = useStore(s => s.app.workspaces);
-  const threads = useStore(s => s.app.threads);
+  const liveWorkspaces = useStore(s => s.app.workspaces);
+  const liveThreads = useStore(s => s.app.threads);
   const view = useStore(s => s.ui.view);
+  // While a press is down the lists stay as they were; the release (or the drop) shows the current state again.
+  const [held, setHeld] = useState(false);
+  const frozen = useRef(null);
+  if (!held || !frozen.current) frozen.current = { workspaces: liveWorkspaces, threads: liveThreads };
+  const { workspaces, threads } = frozen.current;
+  const hold = useMemo(() => ({ press: () => setHeld(true), release: () => setHeld(false) }), []);
+  const nav = useRef(null);
   const sorted = threads.toSorted((a, b) => sortKey(b) - sortKey(a));
   // Engineer conversations of a planner run open from the run panel; the lists show only their planner conversation. Search still finds them.
   const listed = sorted.filter(t => t.task == null);
-  const shown = workspaces.filter(w => inView(w, view)).toSorted((a, b) => (a.kind === 'chats') - (b.kind === 'chats'));
+  const shown = workspaces.map((w, i) => [w, groupKey(w, i)]).filter(([w]) => inView(w, view)).toSorted((a, b) => a[1] - b[1]).map(([w]) => w);
+  const groups = shown.map(w => w.id);
+  // A group moves by its header (not its buttons); its rows move inside it.
+  useSortable(nav, { items: container => [...container.querySelectorAll(':scope > .ws[data-ws]')], filter: e => !!e.target.closest('.ws-head') && !e.target.closest('.ws-actions'),
+    onDrop: (from, to) => reorderGroups(groups, groups[from], to) }, hold);
   const chats = workspaces.find(w => w.kind === 'chats');
   const terminal = useStore(s => s.ui.terminal);
   const market = useStore(s => s.ui.market);
@@ -194,13 +242,15 @@ export function Sidebar() {
           onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(''); (document.querySelector('.pane.active .composer textarea') || document.querySelector('.composer textarea') || document.querySelector('.new-chat'))?.focus(); } }} />
         {query ? <button className="icon-btn sm" title="Clear" aria-label="Clear search" onClick={() => setQuery('')}><X size={12} /></button> : null}
       </label>
-      <nav className="ws-list">
+      <Hold.Provider value={hold}>
+      <nav className="ws-list" ref={nav}>
         {query.trim() ? <SearchResults query={query} threads={sorted} workspaces={workspaces} /> : <>
           {pinned.length ? <Pinned threads={pinned} /> : null}
-          {shown.map(w => <Workspace key={w.id} workspace={w} threads={listed.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
+          {shown.map(w => <Workspace key={w.id} workspace={w} groups={groups} threads={listed.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
           {view === 'code' && !shown.length ? <div className="ws-empty">Add a folder with New Workspace.</div> : null}
         </>}
       </nav>
+      </Hold.Provider>
       <div className="sidebar-foot">
         <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><ChartNoAxesCombined size={15} /> Market</button>
         <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>

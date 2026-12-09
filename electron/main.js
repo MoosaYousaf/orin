@@ -344,6 +344,11 @@ const handlers = {
   'planner:discard': async id => { const run = await planner.discard(id); changed(); return run; },
   'thread:pin': (id, pinned) => { store.thread(id).pinned = !!pinned; store.save(); changed(); },
   // ids: one sidebar list in its new order. Ranks start at the current time, so new threads still sort above them.
+  'workspace:reorder': ids => {
+    if (!Array.isArray(ids)) throw new Error('Expected a list of groups.');
+    ids.forEach((id, i) => { store.workspace(String(id)).order = i; });
+    store.save(); changed();
+  },
   'thread:reorder': ids => {
     if (!Array.isArray(ids)) throw new Error('Expected a list of conversations.');
     const top = Date.now();

@@ -630,10 +630,16 @@ body.resizing { cursor: col-resize; user-select: none; }
 .limit-warn { font-size: 11.5px; font-weight: 500; color: var(--warning); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .limit-warn.full { color: var(--danger); }
 
-/* Sidebar drag to reorder */
-.thread-row.dragging { opacity: .45; }
-.thread-row.drop-before { box-shadow: inset 0 2px 0 var(--text-3); }
-.thread-row.drop-after { box-shadow: inset 0 -2px 0 var(--text-3); }
+/* Sidebar drag to reorder (renderer/sortable.js): the lifted row or group keeps its hover look above its neighbours. */
+.ws-list.sorting-active, .ws.sorting-active { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.ws-list.sorting-active .thread-row:not(.sorting):hover, .ws.sorting-active .thread-row:not(.sorting):hover { background: transparent; color: var(--text-2); }
+.thread-row.sorting { background: var(--hover); color: var(--text); }
+.thread-row.sorting.active { background: var(--selected); }
+.ws.sorting { background: var(--sidebar); border-radius: 8px; }
+.ws.sorting .ws-head { background: var(--hover); }
+.ws[data-ws] > .ws-head { cursor: grab; }
+.ws-head { border-radius: 7px; }
+.ws-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Focus mode reads like a terminal agent: monospace, everything left to right, compact spacing. */
 .app.focus .thread { font: 13px/1.55 var(--mono); }

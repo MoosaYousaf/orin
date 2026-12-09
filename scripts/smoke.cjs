@@ -315,7 +315,7 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'zzz-no-such-words'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await until(win, `document.querySelector('.ws-list .ws-name')?.textContent === 'No results'`, 'sidebar search says when nothing matches');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.side-search input'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    await until(win, `!!document.querySelector('.ws-list .thread-row[draggable="true"]')`, 'clearing the search shows the lists again');
+    await until(win, `!!document.querySelector('.ws-list .thread-row[data-thread]')`, 'clearing the search shows the lists again');
     if (Menu.getApplicationMenu().getMenuItemById('sidebar-search')?.accelerator !== 'CmdOrCtrl+K') throw new Error('View menu is missing Search Conversations (⌘K)');
     win.webContents.send('menu', 'sidebar-search');
     await until(win, `document.activeElement?.matches('.side-search input')`, '⌘K focuses sidebar search');
@@ -653,17 +653,33 @@ app.whenReady().then(async () => {
     await shot(win, '10-focus');
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await until(win, `!document.querySelector('.app.focus') && !!document.querySelector('.sidebar') && document.querySelectorAll('.pane').length === 2`, 'Escape leaves focus mode and the panes return');
-    // Drag the last conversation of a list above the first one.
-    const order = () => win.webContents.executeJavaScript(`[...[...document.querySelectorAll('.ws')].find(w => w.querySelectorAll('.thread-row').length > 1).querySelectorAll('.thread-row .thread-title')].map(t => t.textContent)`);
+    // Drag with real mouse input, as a user does: a press, small moves, and a release. Mid-drag, a neighbour has slid aside.
+    const centre = code => win.webContents.executeJavaScript(`(() => { const r = (${code}).getBoundingClientRect(); return { x: Math.round(r.left + Math.min(40, r.width / 2)), y: Math.round(r.top + r.height / 2) }; })()`);
+    const mouseDrag = async (from, to, during) => {
+      win.webContents.sendInputEvent({ type: 'mouseDown', x: from.x, y: from.y, button: 'left', clickCount: 1 });
+      for (let i = 1; i <= 16; i++) { win.webContents.sendInputEvent({ type: 'mouseMove', x: from.x, y: Math.round(from.y + (to.y - from.y) * i / 16), modifiers: ['leftButtonDown'] }); await sleep(20); }
+      const seen = during ? await win.webContents.executeJavaScript(during) : true;
+      win.webContents.sendInputEvent({ type: 'mouseUp', x: to.x, y: to.y, button: 'left', clickCount: 1 });
+      await sleep(400);
+      return seen;
+    };
+    const list = `[...document.querySelectorAll('.ws')].find(w => w.querySelectorAll(':scope > .thread-row').length > 1)`;
+    const order = () => win.webContents.executeJavaScript(`[...${list}.querySelectorAll(':scope > .thread-row .thread-title')].map(t => t.textContent)`);
     const listed = await order();
-    await win.webContents.executeJavaScript(`(() => {
-      const rows = [...[...document.querySelectorAll('.ws')].find(w => w.querySelectorAll('.thread-row').length > 1).querySelectorAll('.thread-row')];
-      const source = rows.at(-1), target = rows[0], data = new DataTransfer(), y = target.getBoundingClientRect().top + 2;
-      source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: data }));
-      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data, clientY: y }));
-      return new Promise(r => setTimeout(() => { target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data, clientY: y })); source.dispatchEvent(new DragEvent('dragend', { bubbles: true })); r(); }, 50));
-    })()`);
-    await until(win, `(${JSON.stringify(listed)}).at(-1) === [...[...document.querySelectorAll('.ws')].find(w => w.querySelectorAll('.thread-row').length > 1).querySelectorAll('.thread-row .thread-title')][0].textContent`, 'dragging a conversation reorders the list');
+    const slid = await mouseDrag(await centre(`[...${list}.querySelectorAll(':scope > .thread-row')].at(-1)`), await centre(`${list}.querySelector(':scope > .thread-row')`),
+      `[...${list}.querySelectorAll(':scope > .thread-row')].some(r => !r.classList.contains('sorting') && /translateY\\(\\d/.test(r.style.transform)) && !!${list}.querySelector('.thread-row.sorting')`);
+    if (!slid) throw new Error('No row slid aside during the drag.');
+    await until(win, `(${JSON.stringify(listed)}).at(-1) === [...${list}.querySelectorAll(':scope > .thread-row .thread-title')][0].textContent && ![...document.querySelectorAll('.thread-row')].some(r => r.style.transform)`, 'dragging a conversation reorders the list');
+    if ((await order()).length !== listed.length) throw new Error('The drag changed the number of rows.');
+    // Whole groups move by their header the same way.
+    const groupNames = () => win.webContents.executeJavaScript(`[...document.querySelectorAll('.ws-list > .ws[data-ws] .ws-name')].map(n => n.textContent)`);
+    let names = await groupNames(), switched = false;
+    if (names.length < 2) { switched = true; await click(win, '.view-switch button:not(.on)'); await until(win, `document.querySelectorAll('.ws-list > .ws[data-ws]').length >= 2`, 'the other tab has two groups'); names = await groupNames(); }
+    const groupSlid = await mouseDrag(await centre(`[...document.querySelectorAll('.ws-list > .ws[data-ws]')].at(-1).querySelector('.ws-name')`), await centre(`document.querySelector('.ws-list > .ws[data-ws] .ws-head')`),
+      `[...document.querySelectorAll('.ws-list > .ws[data-ws]')].some(w => !w.classList.contains('sorting') && /translateY\\(\\d/.test(w.style.transform))`);
+    if (!groupSlid) throw new Error('No group slid aside during the drag.');
+    await until(win, `(${JSON.stringify(names)}).at(-1) === document.querySelector('.ws-list > .ws[data-ws] .ws-name')?.textContent`, 'dragging a group header moves the whole group to the top');
+    if (switched) { await click(win, '.view-switch button:not(.on)'); await until(win, `[...document.querySelectorAll('.thread-row')].some(r => r.textContent.includes('Quarterly table'))`, 'the first tab shows again'); }
     // Terminal: the sidebar button opens tmux in xterm.js; pasted text reaches the shell and shows on screen.
     await clickText(win, '.sidebar-foot .foot-btn', 'Terminal');
     await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Terminal button has no edge bar');
