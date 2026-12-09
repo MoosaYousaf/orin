@@ -27,7 +27,9 @@ for (const [name, connectionId] of [['claude', 'claude-code'], ['agy', 'antigrav
       },
       run: async (file, args) => {
         if (file === '/node/bin/npm') {
-          assert.equal(args.at(-1), '@anthropic-ai/claude-code@latest');
+          if (args[0] === 'view') { assert.equal(args[1], '@anthropic-ai/claude-code@latest'); return '1.2.3\n'; }
+          assert.ok(args.includes('--ignore-scripts'));
+          assert.equal(args.at(-1), '@anthropic-ai/claude-code@1.2.3');
           if (fail) throw new Error('Download failed');
           stage(args[args.indexOf('--prefix') + 1]);
           return '';

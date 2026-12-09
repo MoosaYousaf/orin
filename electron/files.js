@@ -84,6 +84,8 @@ class Files {
   // thumbnail(file, size) resolves to PNG bytes or null. Main gives it Electron's nativeImage; tests give a fake.
   constructor(root, { printPdf, thumbnail } = {}) {
     Object.assign(this, { root, printPdf, thumbnail, failed: new Set(), active: 0, waiting: [] });
+    // Attachments and model files are private: the folder is owner-only, whatever the umask gives new files inside.
+    try { require('node:fs').mkdirSync(root, { recursive: true, mode: 0o700 }); require('node:fs').chmodSync(root, 0o700); } catch {}
   }
 
   // Quick Look can take a second for a large document, so at most two thumbnails are made at a time.

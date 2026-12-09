@@ -5,7 +5,9 @@ const events = new Set(['changed', 'thread-changed', 'run-update', 'run-state', 
 contextBridge.exposeInMainWorld('orin', {
   invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
   // The path of a dropped or pasted File; empty when it has none (for example a screenshot in the clipboard).
-  pathFor: file => webUtils.getPathForFile(file),
+  // A real path is also granted to main on a channel the page cannot reach, so files:attach takes only files the user
+  // dropped or pasted, not any path a page script names. A File made by script has no path.
+  pathFor: file => { const found = webUtils.getPathForFile(file); if (found) ipcRenderer.send('orin-file-grant', found); return found; },
   on: (channel, callback) => {
     if (!events.has(channel)) throw new Error(`Unknown event ${channel}`);
     const handler = (_event, value) => callback(value);

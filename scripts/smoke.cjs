@@ -670,9 +670,12 @@ app.whenReady().then(async () => {
         const workspace = await window.orin.invoke('project:create', 'Deletion probe');
         const thread = await window.orin.invoke('thread:new', workspace.id, { connectionId: 'claude-code', model: '', effort: '', mode: 'ask' });
         await window.orin.invoke('files:attach-data', thread.id, { name: 'private.txt', data: btoa('private attachment') });
+        // A path that no drop or paste granted attaches nothing.
+        const ungranted = await window.orin.invoke('files:attach', thread.id, ['/etc/hosts']);
         await window.orin.invoke('workspace:remove', workspace.id);
-        return thread.id;
+        return ungranted.length ? 'ungranted attach' : thread.id;
       })()`);
+      if (removedThread === 'ungranted attach') throw new Error('files:attach accepted a path without a grant');
       if (fs.existsSync(path.join(process.env.ORIN_USER_DATA, 'Files', removedThread))) throw new Error('Workspace deletion returned before private attachments were removed');
     } finally { fsp.rm = removeFiles; }
     // Export as JSON from the thread menu, then File → Import Conversation makes a new conversation with the same messages and files.

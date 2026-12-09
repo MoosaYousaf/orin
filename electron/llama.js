@@ -200,10 +200,17 @@ class Engine {
     const port = await freePort();
     if (this.closed) throw new Error('The local engine is closed.');
     // One slot: with several, llama-server splits the context between them.
-    const args = ['--model', file, '--host', '127.0.0.1', '--port', String(port), '--alias', modelId, '--ctx-size', String(contextFor(this.memory)), '--threads', String(await physicalCores()), '--parallel', '1', '--jinja', '--no-webui'];
-    if (this.closed) throw new Error('The local engine is closed.');
+    // A random key per start: other programs on this Mac can reach a loopback port, but not use the model or read
+    // the conversation. The key goes in a private file, not argv, and the file goes once the server is ready.
+    const key = crypto.randomBytes(24).toString('hex');
+    const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-engine-'));
+    const keyFile = path.join(keyDir, 'key');
+    fs.writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
+    const removeKey = () => fs.rmSync(keyDir, { recursive: true, force: true });
+    const args = ['--model', file, '--host', '127.0.0.1', '--port', String(port), '--alias', modelId, '--ctx-size', String(contextFor(this.memory)), '--threads', String(await physicalCores()), '--parallel', '1', '--jinja', '--no-webui', '--api-key-file', keyFile];
+    if (this.closed) { removeKey(); throw new Error('The local engine is closed.'); }
     const child = spawn(this.binary(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    const server = { modelId, child, port, ready: false, log: '' };
+    const server = { modelId, child, port, key, ready: false, log: '' };
     child.stderr.on('data', chunk => { server.log = (server.log + chunk).slice(-4000); });
     child.on('error', error => { server.log += String(error.message); });
     server.exited = new Promise(resolve => child.on('close', resolve));
@@ -213,12 +220,20 @@ class Engine {
       const deadline = Date.now() + LOAD_MS;
       while (Date.now() < deadline) {
         if (gone) throw new Error(`The local engine stopped: ${server.log.trim().split('\n').filter(Boolean).slice(-2).join(' ') || 'no output'}`);
-        if (await this.fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) }).then(r => r.ok, () => false)) { server.ready = true; this.emit(); return; }
+        if (await this.fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) }).then(r => r.ok, () => false)) {
+          // /health needs no key; the model list does. The server must refuse a call without the key and accept one
+          // with it. That rejects a program that took the port and answers everything; it is not full proof of identity.
+          // The main guard is the child itself: if another program holds the port, llama-server cannot bind and exits.
+          const models = headers => this.fetch(`http://127.0.0.1:${port}/v1/models`, { headers, signal: AbortSignal.timeout(5000) }).then(r => r.status, () => 0);
+          if (await models({}) !== 401 || await models({ Authorization: `Bearer ${key}` }) !== 200) { child.kill('SIGTERM'); throw new Error('The local engine on this port did not check its key.'); }
+          server.ready = true; this.emit(); return;
+        }
         await new Promise(r => setTimeout(r, 250));
       }
       child.kill('SIGTERM');
       throw new Error('The model took more than 3 minutes to load.');
     })();
+    server.starting.then(removeKey, removeKey);
     server.starting.catch(() => { if (this.server === server) { this.server = null; this.emit(); } });
     this.server = server;
     this.emit();
@@ -233,6 +248,8 @@ class Engine {
     clearTimeout(timer);
     this.emit();
   }
+  // The key of the running server, for the OpenAI client.
+  apiKey() { return this.server?.key || null; }
   close() { this.closed = true; clearInterval(this.timer); this.server?.child.kill('SIGTERM'); this.cancelInstall(); }
 }
 

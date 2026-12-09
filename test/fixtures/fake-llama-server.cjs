@@ -8,8 +8,12 @@ if (args.includes('--version')) { console.log('version: fake-llama (test)'); pro
 if (process.env.FAKE_LLAMA_FAIL) { console.error('error: failed to load model: bad magic'); process.exit(1); }
 if (!process.env.FAKE_LLAMA_NO_MODEL_CHECK && !require('node:fs').existsSync(arg('--model'))) { console.error('error: model file missing'); process.exit(1); }
 const started = Date.now();
+// Like llama-server with --api-key-file: every route except /health needs the key.
+const key = args.includes('--api-key-file') ? require('node:fs').readFileSync(arg('--api-key-file'), 'utf8').trim() : null;
 const server = http.createServer((req, res) => {
   if (req.url === '/health') { res.statusCode = Date.now() - started > 300 ? 200 : 503; return res.end('{}'); }
+  if (key && req.headers.authorization !== `Bearer ${key}`) { res.statusCode = 401; return res.end(); }
+  if (req.url === '/v1/models') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: arg('--alias') }] })); }
   let body = '';
   req.on('data', c => { body += c; });
   req.on('end', () => {

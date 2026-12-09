@@ -53,6 +53,17 @@ async function diff(cwd, from, to) {
   return { stat: stat.trim(), patch: patch.length > DIFF_MAX ? `${patch.slice(0, DIFF_MAX)}\n[… ${patch.length - DIFF_MAX} more characters]` : patch };
 }
 
+// Removes one task's worktree and branch, for a task that never started.
+async function removeTask(run, task) {
+  await git(run.top, ['worktree', 'remove', '--force', task.worktree]).catch(() => {});
+  await git(run.top, ['branch', '-D', task.branch]).catch(() => {});
+}
+
+// The paths a change touches, relative to the repository root.
+async function changedFiles(cwd, from, to) {
+  return (await git(cwd, ['diff', '--no-ext-diff', '--no-renames', '--name-only', `${from}..${to}`])).split('\n').filter(Boolean);
+}
+
 // Merges a task branch into the integration branch. A conflict is aborted and reported, so the branch stays clean.
 async function merge(run, branch) {
   try {
@@ -89,4 +100,4 @@ async function discard(run, branches) {
   for (const branch of [...branches, run.branch]) await git(run.top, ['branch', '-D', branch]).catch(() => {});
 }
 
-module.exports = { startRun, startTask, commitTask, diff, merge, apply, discard };
+module.exports = { startRun, startTask, removeTask, commitTask, changedFiles, diff, merge, apply, discard };

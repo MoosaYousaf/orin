@@ -195,3 +195,86 @@ test('an MCP connector edited to call another address gets a new consent revisio
   assert.notEqual(revision(base), revision({ ...base, url: 'https://b.example/mcp' }));
   assert.notEqual(revision({ transport: 'stdio', command: 'node', args: ['a.js'] }), revision({ transport: 'stdio', command: 'node', args: ['b.js'] }));
 });
+
+test('planner: a task that changed files outside its list cannot be merged', async t => {
+  const { execFileSync } = require('node:child_process');
+  const worktree = require('../electron/worktree');
+  const root = temporary(t);
+  const sh = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+  sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 'F'); sh('config', 'user.email', 'f@localhost');
+  fs.writeFileSync(path.join(root, 'a.txt'), 'a'); sh('add', '-A'); sh('commit', '-q', '-m', 'base');
+  const plan = await worktree.startRun(root, path.join(temporary(t), 'run'), 'files');
+  const task = await worktree.startTask(plan, 1);
+  fs.mkdirSync(path.join(task.worktree, 'src'));
+  fs.writeFileSync(path.join(task.worktree, 'src', 'ok.js'), 'ok');
+  fs.writeFileSync(path.join(task.worktree, 'secret.txt'), 'outside');
+  const commit = await worktree.commitTask(task.worktree, 'task');
+  assert.deepEqual((await worktree.changedFiles(task.worktree, task.from, commit)).sort(), ['secret.txt', 'src/ok.js']);
+  const planner = new Planner({ dir: temporary(t) });
+  const run = { id: 'r', dir: temporary(t), state: 'running', start: {}, used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 1, top: 1, dispatches: 1 }, tasks: [{ n: 1, commit, branch: task.branch, outside: ['secret.txt'] }], ...plan };
+  const server = planner.tools(run);
+  const result = await server._registeredTools.merge.handler({ task: 1 }, {});
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /outside its allowed list: secret\.txt/);
+  await worktree.removeTask(plan, task);
+  assert.equal(fs.existsSync(task.worktree), false);
+  assert.ok(fs.existsSync(plan.integration), 'the integration worktree stays');
+});
+
+test('MCP tool arguments that break the tool schema are refused before the approval card', async () => {
+  const thread = { connectionId: 'demo', mode: 'ask', allowedTools: [] };
+  const approvals = [], called = [], results = [];
+  const runner = new Runner({
+    store: { thread: () => thread, update: (_, patch) => Object.assign(thread, patch) },
+    send: (event, value) => { if (event === 'approval') approvals.push(value); },
+    mcp: { call: async (tool, input) => { called.push(input); return { output: 'ok' }; } }
+  });
+  const tool = { qualified: 'docs__read', serverId: 's', revision: 'r', server: 'Docs', name: 'read', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } };
+  const draft = { toolResult: (id, result) => results.push(result), setStatus() {} };
+  const call = runner.toolCaller('t', [tool], draft);
+  const refused = await call('c1', 'docs__read', { path: 7 });
+  assert.equal(refused.isError, true);
+  assert.match(refused.output, /not valid: .*path must be string/);
+  assert.equal(approvals.length, 0, 'no approval card for a malformed call');
+  assert.equal(called.length, 0);
+});
+
+test('a managed CLI update installs one exact version without dependency scripts, then runs only its own postinstall', async t => {
+  const { CliUpdates, configure } = require('../electron/cli-updates');
+  const directory = temporary(t);
+  const calls = [];
+  const updater = new CliUpdates({ directory, which: tool => (tool === 'npm' ? '/node/bin/npm' : null), searchPath: () => ['/usr/bin'],
+    run: async (file, args, options) => {
+      calls.push([file, args, options.cwd]);
+      if (args[0] === 'view') return '2.1.400\n';
+      if (args[0] === 'install') {
+        const prefix = args[args.indexOf('--prefix') + 1];
+        const folder = path.join(prefix, 'lib', 'node_modules', '@anthropic-ai', 'claude-code');
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ scripts: { postinstall: 'node install.cjs', prepare: 'x' } }));
+        fs.mkdirSync(path.join(prefix, 'bin'));
+        fs.writeFileSync(path.join(prefix, 'bin', 'claude'), '#!/bin/sh\n', { mode: 0o755 });
+        return '';
+      }
+      if (args[0] === 'run-script') return '';
+      return 'claude 2.1.400';
+    } });
+  configure(directory);
+  t.after(() => configure(null));
+  await updater.update('claude');
+  const install = calls.find(c => c[1][0] === 'install')[1];
+  assert.ok(install.includes('--ignore-scripts'));
+  assert.equal(install.at(-1), '@anthropic-ai/claude-code@2.1.400');
+  const hooks = calls.filter(c => c[1][0] === 'run-script');
+  assert.deepEqual(hooks.map(c => c[1][1]), ['postinstall'], 'prepare and other scripts do not run');
+  assert.match(hooks[0][2], /lib\/node_modules\/@anthropic-ai\/claude-code$/);
+});
+
+test('an imported hidden prompt becomes the visible text of its message', () => {
+  const data = { format: FORMAT, version: 1, messages: [
+    { role: 'user', prompt: 'Hidden words for the model', parts: [{ type: 'text', text: '/review' }] }
+  ] };
+  const [message] = parse(JSON.stringify(data)).messages;
+  assert.equal(message.prompt, undefined);
+  assert.deepEqual(message.parts, [{ type: 'text', text: 'Hidden words for the model' }]);
+});

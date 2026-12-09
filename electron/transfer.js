@@ -71,7 +71,14 @@ function parse(text) {
       for (const [key, check] of Object.entries(PART_FIELDS[p.type])) if (!check(p[key])) throw new Error(`Message ${i + 1} of the export has a ${p.type} part with an invalid ${key}.`);
       bytes += decoded(p.data);
     }
-    return { ...Object.fromEntries(MESSAGE_FIELDS.filter(k => m[k] !== undefined).map(k => [k, m[k]])), parts };
+    const message = { ...Object.fromEntries(MESSAGE_FIELDS.filter(k => m[k] !== undefined).map(k => [k, m[k]])), parts };
+    // prompt is what the model got for a /command; the screen shows the parts. An imported prompt becomes the visible
+    // text, so a file cannot send the model words the user does not see.
+    if (message.prompt !== undefined) {
+      message.parts = [...parts.filter(p => p.type !== 'text'), { type: 'text', text: message.prompt }];
+      delete message.prompt;
+    }
+    return message;
   });
   if (bytes > MAX_FILES) throw new Error('The files in the export are larger than 50 MB.');
   if (!messages.length) throw new Error('The export has no messages.');

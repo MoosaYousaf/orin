@@ -46,13 +46,14 @@ function routerRows(data, connections) {
 }
 
 class Market {
-  constructor({ catalog, connections, modelsOf, fetch = globalThis.fetch }) {
-    Object.assign(this, { catalog, connections, modelsOf, fetch });
+  // fixture: a fixed list for smoke runs; main passes it only when the app is not packaged.
+  constructor({ catalog, connections, modelsOf, fetch = globalThis.fetch, fixture = null }) {
+    Object.assign(this, { catalog, connections, modelsOf, fetch, fixture });
     this.router = [];
     this.routerAt = 0;
   }
   async list(force = false) {
-    if (process.env.ORIN_MARKET_FIXTURE) return JSON.parse(process.env.ORIN_MARKET_FIXTURE);
+    if (this.fixture) return JSON.parse(this.fixture);
     // The models.dev catalog is shared with the model menu. Old seven-provider caches upgrade on first open.
     await this.catalog.refresh({ force: force || Object.keys(this.catalog.data.providers).length <= 7 }).catch(() => {});
     if (force || !this.routerAt || Date.now() - this.routerAt > SIX_HOURS) {

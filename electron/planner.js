@@ -35,6 +35,8 @@ const PLANNER_PROMPT = `You are the planner of this coding task. Facts about you
 Work: 1) write_plan with the goal, steps, and decisions. 2) dispatch, review, merge, task by task. 3) finish with a summary. The user then applies or discards the result.`;
 
 // The token stays in memory: a restart pauses the run, and the next planner turn gets a new token. The file is private (0600).
+// A changed file is allowed when it is a listed file or inside a listed folder ("src/" or "src").
+const allowed = (list, file) => list.some(entry => { const e = entry.replace(/^\.\//, '').replace(/\/+$/, ''); return file === e || file.startsWith(`${e}/`); });
 const save = run => { const { token, ...rest } = run; writeJson(path.join(run.dir, 'run.json'), rest); };
 const weekUse = reading => Math.max(0, ...(reading?.windows || []).filter(w => /week|seven_day|secondary/i.test(`${w.id} ${w.label}`)).map(w => w.used || 0));
 
@@ -147,6 +149,7 @@ class Planner {
       guard(async ({ task }) => {
         const t = run.tasks.find(x => x.n === task);
         if (!t?.commit) throw new Error(`Task ${task} has no change to merge.`);
+        if (t.outside?.length) throw new Error(`Task ${task} changed files outside its allowed list: ${t.outside.join(', ')}. Dispatch a follow-up that undoes them.`);
         const result = await worktree.merge(run, t.branch);
         if (!result.merged) return this.fail(run, `Merge conflict in: ${result.conflicts.join(', ') || result.error}. Dispatch a fix task.`);
         t.merged = true; this.changed(run);
@@ -220,9 +223,12 @@ class Planner {
       if (!engineer) throw new Error(`No ready model of strength "${args.strength}" or stronger has plan room.`);
       const n = run.tasks.length + 1;
       const branch = await worktree.startTask(run, n);
-      const thread = this.store.addThread(run.workspaceId, { title: `Task ${n}: ${args.title}`.slice(0, 64), connectionId: engineer.connectionId, model: '', effort: '', mode: 'auto', worktree: branch.worktree, runId: run.id, task: n });
-      try { this.runner.setThreadSettings(thread.id, { connectionId: engineer.connectionId, model: engineer.model, mode: planner.baseMode ?? planner.mode }); } catch {}
-      task = { n, title: args.title, strength: args.strength, reason: args.reason || '', engineer: { connectionId: engineer.connectionId, model: engineer.model, label: engineer.label }, threadId: thread.id, ...branch, status: 'queued', rounds: 0 };
+      const mode = planner.baseMode ?? planner.mode;
+      const thread = this.store.addThread(run.workspaceId, { title: `Task ${n}: ${args.title}`.slice(0, 64), connectionId: engineer.connectionId, model: '', effort: '', mode, worktree: branch.worktree, runId: run.id, task: n });
+      // The engineer gets the planner's access mode or does not start: a failed setting must not leave other access.
+      try { this.runner.setThreadSettings(thread.id, { connectionId: engineer.connectionId, model: engineer.model, mode }); }
+      catch (error) { this.removeThread(thread.id); await worktree.removeTask(run, branch).catch(() => {}); throw new Error(`The engineer could not get the planner's access mode: ${error.message}`); }
+      task = { n, title: args.title, strength: args.strength, reason: args.reason || '', files: (args.files || []).map(String), engineer: { connectionId: engineer.connectionId, model: engineer.model, label: engineer.label }, threadId: thread.id, ...branch, status: 'queued', rounds: 0 };
       run.tasks.push(task);
       if (args.strength === 'top') run.used.top++;
     }
@@ -253,6 +259,8 @@ class Planner {
     if (commit) task.commit = commit;
     const head = task.commit || task.from;
     const change = await worktree.diff(task.worktree, task.from, head);
+    // The file list is checked here, not only asked for: a task that changed other files cannot be merged as it is.
+    task.outside = task.files?.length ? (await worktree.changedFiles(task.worktree, task.from, head)).filter(f => !allowed(task.files, f)) : [];
     task.status = reply?.error ? 'failed' : reply?.stopped || !reply ? 'stopped' : 'done';
     task.summary = reply ? textOf(reply.parts || []).slice(0, SUMMARY_MAX) : '';
     task.stat = change.stat;
@@ -263,6 +271,7 @@ class Planner {
       `Task ${task.n} (${task.engineer.label}): ${task.status}${reply?.error ? ` — ${reply.error}` : ''}`,
       `Engineer summary:\n${task.summary || '(none)'}`,
       change.stat ? `Diff stat:\n${change.stat}\n\nDiff:\n${change.patch}` : 'No file changes.',
+      task.outside.length ? `Outside the allowed files: ${task.outside.join(', ')}. This task cannot be merged until a follow-up undoes those changes.` : '',
       // Claude Code refuses shell commands without approval outside Full access, so its "tests pass" is not checked.
       this.store.thread(task.threadId).connectionId === 'claude-code' && this.store.thread(task.threadId).mode !== 'full'
         ? 'Note: this Claude Code engineer could not run shell commands in this access mode, so it could not run tests. Check its claims, or send verification to a Codex engineer.' : ''

@@ -42,7 +42,8 @@ test('first-launch timeout names the stage, preserves the working CLI, and clear
 test('a package installation failure reports the install stage and retains its diagnostic', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-npm-failure-'));
   const npm = path.join(directory, 'npm');
-  fs.writeFileSync(npm, '#!/bin/sh\necho "registry unavailable" >&2\nexit 7\n', { mode: 0o755 });
+  // The version lookup works; the installation fails.
+  fs.writeFileSync(npm, '#!/bin/sh\nif [ "$1" = view ]; then echo 1.2.3; exit 0; fi\necho "registry unavailable" >&2\nexit 7\n', { mode: 0o755 });
   try {
     const updater = new CliUpdates({ directory, which: name => name === 'npm' ? npm : null, searchPath: () => ['/usr/bin', '/bin'] });
     await assert.rejects(updater.update('codex'), /Codex package installation failed: registry unavailable/);

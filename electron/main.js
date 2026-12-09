@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url');
 const { Store } = require('./store');
 const { Secrets } = require('./secrets');
 const { Mcp, serverUrl, revision, checkTransport } = require('./mcp');
+const { appendLine } = require('./atomic');
 const { Runner, mapMode } = require('./runner');
 const { presets, modes } = require('./providers/catalog');
 const projects = require('./projects');
@@ -36,6 +37,8 @@ const VERSION = require('../package.json').version;
 
 // `npm start` runs as Orin Dev with its own data folder and instance lock, so it opens next to the installed app.
 app.setName(app.isPackaged ? 'Orin' : 'Orin Dev');
+// The installed app refuses debugging switches: a debug port gives full control of its windows and IPC.
+if (app.isPackaged && process.argv.some(arg => /^--(remote-debugging-(port|pipe)|inspect(-brk|-port)?|js-flags)(=|$)/.test(arg))) app.exit(1);
 // Tests and smoke runs use a throwaway data folder.
 if (process.env.ORIN_USER_DATA) app.setPath('userData', process.env.ORIN_USER_DATA);
 else if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'Orin Dev'));
@@ -64,10 +67,9 @@ function cliOf(connectionId) {
 function noticeFor(channel, value) {
   const thread = value?.threadId && store.data.threads.find(t => t.id === value.threadId);
   if (!thread) return;
+  // Fixed text, not the reply or the error: a notification can show on the lock screen and in Notification Center.
   if (channel === 'run-state' && !value.running) {
-    const reply = thread.messages.at(-1);
-    const text = reply?.role === 'assistant' ? reply.parts.filter(p => p.type === 'text').map(p => p.text).join(' ').replace(/[#*`>_]+/g, '').trim() : '';
-    attention.notify({ threadId: thread.id, title: thread.title, body: value.error ? `Failed: ${value.error}` : text || 'The reply is ready.' });
+    attention.notify({ threadId: thread.id, title: thread.title, body: value.error ? 'The reply failed. Open Orin to see why.' : 'The reply is ready.' });
   } else if (channel === 'approval' || channel === 'question') {
     attention.notify({ threadId: thread.id, title: thread.title, body: channel === 'approval' ? `${value.server || 'The agent'} asks to run ${value.tool || value.name || 'a tool'}.` : 'The model has a question for you.', urgent: true });
   }
@@ -160,6 +162,13 @@ function mcpRecord(input, existing = {}) {
   return { id: existing.id || crypto.randomUUID(), name, transport, command: String(input.command || '').trim(), args: (input.args || []).map(a => String(a).replace(/^~(?=\/|$)/, os.homedir())), url: serverUrl(String(input.url || '').trim()), oauth: transport === 'http' && !!input.oauth, enabled: input.enabled ?? existing.enabled ?? !(transport === 'http' && input.oauth) };
 }
 
+// Security events: what changed, never a secret value or a prompt. Kept private in <userData>/security-events.jsonl.
+const audit = (action, details = {}) => { try { appendLine(path.join(app.getPath('userData'), 'security-events.jsonl'), { at: new Date().toISOString(), action, ...details }); } catch {} };
+
+// Paths of files the user dropped or pasted, granted by the preload for 2 minutes.
+const fileGrants = new Map(); // path -> expiry
+const useGrant = file => { const ok = fileGrants.get(file) > Date.now(); fileGrants.delete(file); return ok; };
+
 // Development and test overrides (dev server, fake helpers, fixtures). The installed app ignores them, so a changed
 // launch environment cannot swap its interface or helpers.
 const devEnv = name => (app.isPackaged ? undefined : process.env[name]);
@@ -168,27 +177,33 @@ const devEnv = name => (app.isPackaged ? undefined : process.env[name]);
 const activeWindow = () => BrowserWindow.getFocusedWindow() || [...windows].find(w => !w.isDestroyed());
 const threadFile = (threadId, file) => { const thread = store.thread(threadId); return files.resolve(thread.id, store.workspace(thread.workspaceId).path, file); };
 
-// Runs an HTML snippet with JavaScript on, in its own window. The page has an opaque origin (a data URL),
-// an in-memory session that shares nothing with Orin, no preload and no Node.js, and every permission request
-// (camera, microphone, location, notifications) is denied. It may load from the internet, so CDN libraries work.
+// Runs an HTML snippet with JavaScript on, in its own window. The page has an opaque origin (a data URL), its own
+// in-memory session (one per window, so snippets share no cookies or storage), no preload and no Node.js, and every
+// permission request (camera, microphone, location, notifications) is denied. It may load from the internet over https,
+// so CDN libraries work. This Mac and the local network are blocked, by name and by the addresses a name resolves to.
 const MAX_RUN = 1.5 * 1024 * 1024;
+const privateHost = host => /^(localhost|.*\.localhost|.*\.local|127\..*|0\..*|10\..*|192\.168\..*|169\.254\..*|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\..*|172\.(1[6-9]|2\d|3[01])\..*|::1|::|::ffff:.*|f[cd][0-9a-f:]*|fe[89ab][0-9a-f:]*)$/i.test(host);
 function runHtml(html, title = 'Snippet') {
   html = String(html || '');
   if (Buffer.byteLength(html) > MAX_RUN) throw new Error('The snippet is too large to run (1.5 MB at most).');
-  const ses = session.fromPartition('orin-run');
+  const partition = `orin-run-${crypto.randomUUID()}`;
+  const ses = session.fromPartition(partition);
   ses.webRequest.onBeforeRequest((details, callback) => {
     const url = new URL(details.url);
+    if (url.protocol === 'data:' || url.protocol === 'blob:') return callback({});
     const host = url.hostname.replace(/^\[|\]$/g, '');
-    const local = /^(localhost|.*\.localhost|127\..*|0\..*|10\..*|192\.168\..*|169\.254\..*|172\.(1[6-9]|2\d|3[01])\..*|::1|::|f[cd][0-9a-f:]*|fe[89ab][0-9a-f:]*)$/i.test(host);
-    callback({ cancel: local || !['https:', 'data:', 'blob:'].includes(url.protocol) });
+    if (url.protocol !== 'https:' || privateHost(host)) return callback({ cancel: true });
+    // A public name can point to a private address; Chromium reuses this lookup for the request.
+    ses.resolveHost(host).then(({ endpoints }) => callback({ cancel: !endpoints.length || endpoints.some(e => privateHost(e.address)) }), () => callback({ cancel: true }));
   });
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
   const win = new BrowserWindow({ width: 960, height: 720, title: `Run: ${String(title).slice(0, 80)}`, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1f1f1e' : '#ffffff',
-    webPreferences: { partition: 'orin-run', sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, webviewTag: false, spellcheck: false } });
+    webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, webviewTag: false, spellcheck: false } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
   win.webContents.on('page-title-updated', event => event.preventDefault());
+  win.on('closed', () => { ses.webRequest.onBeforeRequest(null); ses.clearStorageData().catch(() => {}); });
   win.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(html).toString('base64')}`);
   return win;
 }
@@ -290,9 +305,10 @@ const handlers = {
   'workspace:open': id => reveal(store.workspace(id).path),
   'thread:new': (workspaceId, settings) => {
     const base = settings || store.data.preferences.lastModel || { connectionId: runner.connections().find(c => c.ready)?.id || 'claude-code', model: '', effort: '', mode: 'auto' };
-    const thread = store.addThread(workspaceId, { connectionId: base.connectionId, model: '', effort: '', mode: 'auto' });
     // A chat starts at Ask first, whatever access the last code conversation had, and does not change that default.
+    // It is created in Ask first, so a model setting that fails below cannot leave it with more access.
     const chat = store.workspace(workspaceId).kind !== 'code', last = store.data.preferences.lastModel;
+    const thread = store.addThread(workspaceId, { connectionId: base.connectionId, model: '', effort: '', mode: chat ? 'ask' : 'auto' });
     try { runner.setThreadSettings(thread.id, chat ? { ...base, mode: 'ask' } : base); } catch {}
     if (chat) store.data.preferences.lastModel = last;
     changed(); return threadView(thread.id);
@@ -300,7 +316,9 @@ const handlers = {
   // Export: JSON keeps text, tool calls, and files, so it can be imported; Markdown is a readable copy.
   'thread:export': async (id, format) => {
     const thread = store.thread(id), markdown = format === 'markdown';
-    const target = await dialog.showSaveDialog(activeWindow(), { defaultPath: path.join(app.getPath('downloads'), safeName(`${thread.title}.${markdown ? 'md' : 'json'}`)) });
+    // The dialog says what the file holds: tool calls can include file contents and command output.
+    const message = markdown ? 'The export includes messages, thinking, and tool inputs and outputs.' : 'The export includes messages, thinking, tool inputs and outputs, and attached files (up to 50 MB).';
+    const target = await dialog.showSaveDialog(activeWindow(), { message, defaultPath: path.join(app.getPath('downloads'), safeName(`${thread.title}.${markdown ? 'md' : 'json'}`)) });
     if (target.canceled || !target.filePath) return null;
     fs.writeFileSync(target.filePath, markdown ? transfer.toMarkdown(thread) : transfer.toJson(thread));
     return target.filePath;
@@ -312,7 +330,11 @@ const handlers = {
     if (fs.statSync(picked.filePaths[0]).size > 200 * 1024 * 1024) throw new Error('The export is larger than 200 MB.');
     const { title, messages } = transfer.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
     const { id } = handlers['thread:new'](workspaceId);
-    store.update(id, { title, replay: true, messages: transfer.writeFiles(messages, files.dir(id, 'in')).map(m => ({ id: crypto.randomUUID(), at: Date.now(), ...m })) });
+    // A failed import leaves no half conversation and no partly written files.
+    let placed;
+    try { placed = transfer.writeFiles(messages, files.dir(id, 'in')); }
+    catch (error) { store.removeThread(id); await files.remove(id).catch(() => {}); changed(); throw error; }
+    store.update(id, { title, replay: true, messages: placed.map(m => ({ id: crypto.randomUUID(), at: Date.now(), ...m })) });
     changed(); send('thread-changed', { threadId: id });
     return id;
   },
@@ -387,28 +409,29 @@ const handlers = {
     // A saved key belongs to one server. When the address moves to another origin, the old key is not sent there:
     // it is deleted unless a new key comes with the change. The key is written first, so a Keychain error saves nothing.
     const origin = url => { try { return new URL(url).origin; } catch { return url; } };
-    if (input.apiKey) secrets.set(`key:${id}`, String(input.apiKey).trim());
-    else if (existing && origin(existing.baseURL || '') !== origin(preset.kind === 'openai' ? baseURL : '')) secrets.set(`key:${id}`, null);
+    if (input.apiKey) { secrets.set(`key:${id}`, String(input.apiKey).trim()); audit('api-key-saved', { connection: id, origin: origin(baseURL) }); }
+    else if (existing && origin(existing.baseURL || '') !== origin(preset.kind === 'openai' ? baseURL : '')) { secrets.set(`key:${id}`, null); audit('api-key-deleted', { connection: id, reason: 'address changed', origin: origin(baseURL) }); }
     const record = store.upsert('connections', { id, preset: input.preset, name: String(input.name || preset.name).trim().slice(0, 60), baseURL: preset.kind === 'openai' ? baseURL : '' });
     changed(); return record.id;
   },
-  'connection:remove': id => { store.remove('connections', id); secrets.set(`key:${id}`, null); delete store.data.modelCache[id]; changed(); },
+  'connection:remove': id => { audit('connection-removed', { connection: id }); store.remove('connections', id); secrets.set(`key:${id}`, null); delete store.data.modelCache[id]; changed(); },
   'mcp:save': async input => {
     const existing = store.data.mcpServers.find(s => s.id === input.id) || {};
     const record = mcpRecord(input, existing);
     // Stored headers, environment values, and the OAuth sign-in belong to what the connector ran or called. An edit
     // that points it somewhere else keeps none of them; the user enters them again for the new destination.
     const moved = existing.id && revision(existing) !== revision(record);
-    if (moved) secrets.set(`mcp-oauth:${record.id}`, null);
+    if (moved) { secrets.set(`mcp-oauth:${record.id}`, null); audit('connector-secrets-deleted', { connector: record.id, reason: 'destination changed' }); }
     const previous = moved ? {} : secrets.get(`mcp:${record.id}`) || {};
     // Blank values keep the stored secret, so editing never shows or needs the old value.
     const merge = (incoming = {}, stored = {}) => Object.fromEntries(Object.entries(incoming).filter(([k]) => k.trim()).map(([k, v]) => [k.trim(), v === '' ? stored[k.trim()] ?? '' : String(v)]));
     secrets.set(`mcp:${record.id}`, { env: merge(input.env, previous.env), headers: merge(input.headers, previous.headers) });
     store.upsert('mcpServers', record);
+    audit('connector-saved', { connector: record.id, transport: record.transport, destination: record.transport === 'http' ? (() => { try { const u = new URL(record.url); return u.origin + u.pathname; } catch { return ''; } })() : record.command, headers: Object.keys(input.headers || {}).filter(k => k.trim()), env: Object.keys(input.env || {}).filter(k => k.trim()) });
     await mcp.disconnect(record.id);
     changed(); return record.id;
   },
-  'mcp:remove': async id => { await mcp.disconnect(id); store.remove('mcpServers', id); secrets.set(`mcp:${id}`, null); secrets.set(`mcp-oauth:${id}`, null); changed(); },
+  'mcp:remove': async id => { audit('connector-removed', { connector: id }); await mcp.disconnect(id); store.remove('mcpServers', id); secrets.set(`mcp:${id}`, null); secrets.set(`mcp-oauth:${id}`, null); changed(); },
   // The CLI's own browser sign-in, from the Sign in button on a signed-out reply. The CLI opens the browser.
   'cli:sign-in': async connectionId => {
     const { preset } = runner.resolve(connectionId);
@@ -486,7 +509,8 @@ const handlers = {
     const picked = await dialog.showOpenDialog(activeWindow(), { properties: ['openFile', 'multiSelections'] });
     return picked.canceled ? [] : files.attach(store.thread(threadId).id, picked.filePaths);
   },
-  'files:attach': (threadId, paths) => files.attach(store.thread(threadId).id, (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && path.isAbsolute(p))),
+  // Only paths the preload granted for a real dropped or pasted file (see orin-file-grant). Each grant is used once.
+  'files:attach': (threadId, paths) => files.attach(store.thread(threadId).id, (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && useGrant(p))),
   'files:attach-data': (threadId, file) => files.attachData(store.thread(threadId).id, file || {}),
   'files:snippet': (threadId, name, text) => files.write(store.thread(threadId).id, name, String(text ?? ''), { raw: true }),
   'files:info': async (threadId, list) => {
@@ -603,10 +627,10 @@ app.whenReady().then(() => {
     send('local', { downloads: jobs });
     if (jobs.some(j => lastStates.get(j.id) !== j.state) || lastStates.size !== jobs.length) { lastStates.clear(); for (const j of jobs) lastStates.set(j.id, j.state); changed(); }
   } });
-  runner = new Runner({ store, secrets, mcp, send, files, limits, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  runner = new Runner({ store, secrets, mcp, send, audit, files, limits, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
   planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } } });
   runner.planner = planner;
-  market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id) });
+  market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id), fixture: devEnv('ORIN_MARKET_FIXTURE') });
   // Chats used to run read-only whatever their saved access mode said. Once, they move to Ask first (or the closest mode
   // of their provider), so no old chat gets more access than before without a prompt.
   if (!store.data.preferences.chatAccess) {
@@ -629,6 +653,14 @@ app.whenReady().then(() => {
     if (![...windows].some(w => !w.isDestroyed() && w.webContents === event.sender) || frame !== event.sender.mainFrame || frame.url.split('#')[0] !== expected) throw new Error('Untrusted IPC sender.');
   };
   for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(name, (event, ...args) => { assertSender(event); return fn(...args); });
+  // A send channel, not an invoke handler: window.orin.invoke cannot reach it, only the preload's pathFor.
+  ipcMain.on('orin-file-grant', (event, file) => {
+    try { assertSender(event); } catch { return; }
+    if (typeof file !== 'string' || !path.isAbsolute(file)) return;
+    const now = Date.now();
+    for (const [key, expiry] of fileGrants) if (expiry <= now) fileGrants.delete(key);
+    if (fileGrants.size < 1000) fileGrants.set(file, now + 2 * 60 * 1000);
+  });
   // The terminal talks only to the window that opened it. A window has one tmux client: a new one (after a reload)
   // ends the old one, and a closed window ends its client.
   terminal = new Terminal();

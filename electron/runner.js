@@ -19,6 +19,17 @@ const codexServer = require('./providers/codex-server');
 // CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
 const CONNECTOR_CLIS = new Set(['claude', 'codex', 'agy']);
 const agyAcp = require('./providers/agy-acp');
+const { AjvJsonSchemaValidator } = require('@modelcontextprotocol/sdk/validation/ajv');
+
+// MCP tool arguments are checked against the tool's own schema before the approval card, so the user approves only a
+// well-formed call. A schema the validator cannot compile is skipped, so an unusual connector still works.
+const schemas = new AjvJsonSchemaValidator(), validators = new Map();
+function checkArguments(tool, input) {
+  const key = `${tool.serverId}@${tool.revision}:${tool.name}:${JSON.stringify(tool.inputSchema)}`;
+  if (!validators.has(key)) { let check = null; try { check = schemas.getValidator(tool.inputSchema); } catch {} validators.set(key, check); }
+  const result = validators.get(key)?.(input ?? {});
+  return result && !result.valid ? result.errorMessage || 'The arguments do not match the tool schema.' : null;
+}
 
 const UPDATE_MS = 60;
 const LOCAL_ID = 'orin-local';
@@ -63,8 +74,8 @@ function validAnswers(questions, answers) {
 }
 
 class Runner {
-  constructor({ store, secrets, mcp, send, files, limits, catalog, local }) {
-    Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local });
+  constructor({ store, secrets, mcp, send, files, limits, catalog, local, audit = () => {} }) {
+    Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local, audit });
     this.waiting = new Map(); // threadId -> resolvers of done()
     this.planner = null; // set by main: the planner runs (electron/planner.js)
     this.runs = new Map(); // threadId -> { controller, draft }
@@ -301,6 +312,7 @@ class Runner {
         const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, reference: project?.reference || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.
         const baseURL = local ? await this.local.engine.use(thread.model, { signal: controller.signal, onStatus: text => draft.write('thinking', `${text}\n`) }) : connection.baseURL || preset.baseURL;
+        if (local) api.apiKey = this.local.engine.apiKey();
         try { result = preset.kind === 'anthropic' ? await anthropic.run(api) : await openai.run({ ...api, baseURL }); }
         finally { if (local) this.local.engine.done(); }
       }
@@ -489,6 +501,8 @@ class Runner {
         } catch (error) { const result = { output: error.message, isError: true }; draft.toolResult(callId, result); return result; }
       }
       if (!tool) { const result = { output: `Unknown tool ${name}.`, isError: true }; draft.toolResult(callId, result); return result; }
+      const invalid = checkArguments(tool, input);
+      if (invalid) { const result = { output: `The tool arguments are not valid: ${invalid}`, isError: true }; draft.toolResult(callId, result); return result; }
       if (this.store.thread(threadId).mode !== 'full') {
         draft.setStatus(callId, 'pending');
         const decision = await this.ask(threadId, { callId, name, server: tool.server, serverId: tool.serverId, revision: tool.revision, tool: tool.name, input }).decision;
@@ -515,7 +529,7 @@ class Runner {
       this.send('approval', { id, threadId, ...request });
     }).then(answer => {
       const allowed = this.store.thread(threadId).allowedTools || [];
-      if (answer === 'always' && !allowed.includes(name)) this.store.update(threadId, { allowedTools: [...allowed, name] });
+      if (answer === 'always' && !allowed.includes(name)) { this.store.update(threadId, { allowedTools: [...allowed, name] }); this.audit('always-allowed', { thread: threadId, grant: name }); }
       return answer;
     });
     return { decision, cancel: () => this.answer(id, 'deny') };

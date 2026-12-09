@@ -192,7 +192,7 @@ function signInHint(name, error, connectionId) {
 function login(cli, { signal } = {}) {
   const executable = cliPath(cli);
   if (!executable || !LOGIN[cli]) return Promise.reject(new Error('This CLI has no sign-in command Orin can run. Sign in from Terminal.'));
-  const child = track(spawn(executable, LOGIN[cli], { cwd: os.homedir(), env: { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', ...(cli === 'claude' && managedPath(cli) ? { DISABLE_UPDATES: '1' } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], signal }));
+  const child = track(spawn(executable, LOGIN[cli], { cwd: os.homedir(), env: { ...childEnv(), ...(cli === 'claude' && managedPath(cli) ? { DISABLE_UPDATES: '1' } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], signal }));
   let output = '';
   const keep = chunk => { output = (output + chunk).slice(-4000); };
   child.stdout.on('data', keep); child.stderr.on('data', keep);
@@ -262,6 +262,12 @@ function background(threadId) {
   return session?.alive ? { tasks: session.tasks, busy: session.busy, stopTask: id => session.stopTask(id), end: () => { session.closeInput(); session.kill(); } } : null;
 }
 
+// A CLI gets the user's environment, as in Terminal (proxies, CA files, provider settings), minus Electron's and Orin's
+// own switches: ELECTRON_RUN_AS_NODE would change how a Node-based CLI starts.
+function childEnv() {
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ELECTRON_|ORIN_)/.test(key))), PATH: searchPath().join(path.delimiter), NO_COLOR: '1' };
+}
+
 function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mcpServers, draft, signal, onSession, approve, question, background: hooks }) {
   const executable = cliPath(preset.cli);
   if (!executable) throw new Error(`${preset.name} is not installed or not on PATH.`);
@@ -269,7 +275,7 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
   // A new session gets the transcript; a resumed session that missed turns on other models gets only those (catchUp).
   const input = thread.replay || (!thread.sessionId && history.length) ? replayPrompt(history, prompt, replayLimit)
     : thread.catchUp != null && thread.catchUp < history.length ? catchUpPrompt(history.slice(thread.catchUp), prompt, replayLimit) : prompt;
-  const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
+  const env = { ...childEnv(), COPILOT_AUTO_UPDATE: 'false' };
   if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
   // A planner's dispatch tool call lasts as long as an engineer's run.
   if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
@@ -343,7 +349,7 @@ function complete({ preset, model = '', prompt, signal }) {
   const executable = cliPath(preset.cli);
   if (!executable) return Promise.reject(new Error(`${preset.name} is not installed.`));
   const draft = new Draft();
-  const env = { ...process.env, PATH: searchPath().join(path.delimiter), NO_COLOR: '1', COPILOT_AUTO_UPDATE: 'false' };
+  const env = { ...childEnv(), COPILOT_AUTO_UPDATE: 'false' };
   if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
   const child = track(spawn(executable, completeArgs(preset.cli, model), { cwd: os.tmpdir(), env, stdio: ['pipe', 'pipe', 'ignore'], signal }));
   child.stdin.on('error', () => {});

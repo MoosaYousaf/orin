@@ -20,7 +20,7 @@ function sourceFetch() {
   const bytes = fs.readFileSync(path.join(dir, 'src.tgz'));
   const urls = [];
   const fetch = async (url, options) => {
-    if (String(url).includes('/health')) return globalThis.fetch(url, options);
+    if (/\/(health|v1\/models)$/.test(String(url))) return globalThis.fetch(url, options);
     urls.push(String(url));
     return new Response(bytes, { headers: { 'content-length': String(bytes.length) } });
   };
@@ -104,7 +104,9 @@ test('engine: use() loads one model at a time, keeps the server while a reply ru
     engine.done();
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
     assert.match(notes[0], /Loading tiny-Q4_K_M\.gguf/);
-    const reply = await (await fetch(`${url}/chat/completions`, { method: 'POST', body: JSON.stringify({ model, stream: true, messages: [] }) })).text();
+    // Another program on this Mac reaches the port but not the model: it lacks the per-start key.
+    assert.equal((await fetch(`${url}/chat/completions`, { method: 'POST', body: JSON.stringify({ model, stream: true, messages: [] }) })).status, 401);
+    const reply = await (await fetch(`${url}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${engine.apiKey()}` }, body: JSON.stringify({ model, stream: true, messages: [] }) })).text();
     assert.match(reply, new RegExp(`local ${model.replace('/', '\\/')} ctx=${contextFor(os.totalmem())} parallel=1 `));
     // The same model again reuses the server.
     const again = await engine.use(model);

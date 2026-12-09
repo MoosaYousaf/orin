@@ -15,10 +15,12 @@ test('CLI updates: install in a private prefix, switch only after validation, de
   const updater = new CliUpdates({ directory, which: name => name === 'npm' ? '/node/bin/npm' : managedPath(name), searchPath: () => ['/usr/bin', '/bin'],
     run: async (file, args, options) => {
       if (file === '/node/bin/npm') {
-        installs++;
         assert.equal(options.cwd, os.tmpdir());
         assert.ok(options.env.PATH.startsWith('/node/bin' + path.delimiter));
-        assert.equal(args.at(-1), '@openai/codex@latest');
+        if (args[0] === 'view') { assert.equal(args[1], '@openai/codex@latest'); return '1.2.3\n'; }
+        installs++;
+        assert.ok(args.includes('--ignore-scripts'));
+        assert.equal(args.at(-1), '@openai/codex@1.2.3');
         const prefix = args[args.indexOf('--prefix') + 1];
         assert.equal(path.dirname(prefix), directory);
         await gate;

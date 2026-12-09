@@ -107,6 +107,9 @@ Orin no longer supports Gemini CLI, because Google moved personal Google AI plan
 - Plan usage for Claude Code: Orin reads the access token in the Keychain item `Claude Code-credentials` and sends it only to `https://api.anthropic.com/api/oauth/usage`. It does not save, refresh, or show the token. macOS can ask once for this Keychain access.
 - A saved API key, connector header, or connector sign-in belongs to its server. When you change the server address, Orin deletes it, and you enter it again for the new address. "Always allow" for a connector tool also ends when the connector's command or address changes.
 - Plain `http` is allowed only for this Mac and the local network. A server on the internet needs `https`.
+- Notifications say only that a reply is ready, failed, or needs approval. They do not show the reply text.
+- `security-events.jsonl` in the data folder records credential, connector, and "Always allow" changes (names only, never values). It is private and stays under 1 MB.
+- Local models run in a `llama-server` that needs a new random key on each start, so other programs on this Mac cannot use it.
 - The renderer runs sandboxed with context isolation and a strict Content Security Policy. Links open in your browser.
 
 ## Development
