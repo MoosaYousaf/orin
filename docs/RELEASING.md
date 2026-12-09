@@ -1,8 +1,10 @@
 # Releasing Orin
 
-## Unsigned builds
+## Ad-hoc signed builds (free)
 
-`npm run package:mac` makes a DMG and a ZIP in `dist/release`. When no Developer ID certificate is in the Keychain, electron-builder skips signing and notarization. macOS then asks users to allow the app in **System Settings → Privacy & Security**.
+`npm run package:mac` and the tag `Release` workflow make DMG and ZIP files with an ad-hoc signature (`-c.mac.identity=-`, hardened runtime off). This needs no Apple account. Apple Silicon needs a valid signature: an unsigned Apple Silicon build, made on an Intel Mac, fails code signing checks and macOS says the app is damaged. The workflow checks each app with `codesign --verify --deep --strict` before upload.
+
+macOS does not know who made an ad-hoc signed app. On first open, users allow it once in **System Settings → Privacy & Security → Open Anyway**. Building from source (`npm run install:mac`) shows no warning.
 
 ## Signed and notarized builds
 

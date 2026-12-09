@@ -18,7 +18,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run build && npx electron-builder --mac dmg zip --x64 --arm64 --publish never
+      # Ad-hoc signature (free, no Apple account). Without a valid signature the Apple Silicon build, made on this
+      # Intel runner, fails code signing checks and macOS calls the download damaged. Hardened runtime stays off:
+      # with an ad-hoc signature it blocks Electron's own libraries, and it only matters for notarization.
+      - run: npm run build && npx electron-builder --mac dmg zip --x64 --arm64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false
+      - name: Verify signatures
+        run: for app in dist/release/mac*/Orin.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
       - name: Checksum release files
         working-directory: dist/release
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS.txt

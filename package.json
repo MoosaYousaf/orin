@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.js",
     "smoke": "npm run build && electron scripts/smoke.cjs",
     "icons": "electron scripts/render-icons.cjs",
-    "package:mac": "npm run build && electron-builder --mac dmg zip",
+    "package:mac": "npm run build && electron-builder --mac dmg zip -c.mac.identity=- -c.mac.hardenedRuntime=false",
     "package:mac:release": "npm run build && electron-builder --mac dmg zip -c.mac.forceCodeSigning=true",
     "install:mac": "node scripts/install-mac.cjs",
     "postinstall": "chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper"
