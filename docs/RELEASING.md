@@ -37,6 +37,8 @@ spctl --assess --type execute --verbose dist/release/mac/Orin.app
 2. Tag the commit and push the tag: `git tag v<version>` and `git push --tags`.
 3. The `Release` workflow (`.github/workflows/release.yml`) runs the tests, builds unsigned DMG and ZIP files for Intel and Apple Silicon, and makes the GitHub release.
 
+The build job uses the supported `macos-15-intel` runner image. This is the build host, not the app's minimum supported macOS version; Orin still targets macOS 12 and later.
+
 Orin's update check reads the latest release through the GitHub API without a token. It works only when the repository is public. A private repository answers 404, and Settings shows "No public release yet". GitHub Actions on a private repository uses the free monthly minutes. A macOS minute counts as ten.
 
 ## Updates without signing
