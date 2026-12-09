@@ -85,7 +85,7 @@ test('background tasks: the next message goes into the same process, settings wa
   } finally { t.done(); }
 });
 
-test('background tasks: Stop of a reply keeps the process and its tasks; the longest wait stops the tasks', async () => {
+test('background tasks: Stop of a reply keeps the process and its tasks; quiet periods start check-ins, and the last one stops the tasks', async () => {
   const saved = { ...TIMING };
   const t = setup();
   try {
@@ -112,13 +112,17 @@ test('background tasks: Stop of a reply keeps the process and its tasks; the lon
     await end2;
     assert.equal(textOf(await t.turn('pid')), `pid=${pid}`);
     assert.ok(!t.store.thread(t.thread.id).messages.some(m => textOf(m).includes('late text')));
-    // After the longest wait, Orin stops the tasks and notes it under the last reply.
-    Object.assign(TIMING, { maxWait: 300 });
+    // After each quiet period the model gets a check-in turn and the task keeps running; after the last check-in, Orin
+    // stops the tasks and notes it under the last reply.
+    Object.assign(TIMING, { checkIn: 300, maxCheckIns: 2 });
     t.runner.endBackground(t.thread.id);
-    await t.turn('hold');
-    await t.next((c, v) => c === 'tasks' && v.tasks.length === 0, 3000);
-    await new Promise(r => setTimeout(r, 50));
-    assert.match(t.store.thread(t.thread.id).messages.at(-1).notes?.[0] || '', /^Orin stopped a background task after waiting \d+ minutes\.$/);
+    const before = (await t.turn('hold'), t.store.thread(t.thread.id).messages.length);
+    await t.next((c, v) => c === 'tasks' && v.tasks.length === 0, 6000);
+    await new Promise(r => setTimeout(r, 100));
+    const checks = t.store.thread(t.thread.id).messages.slice(before).filter(m => m.woke?.checkIn);
+    assert.equal(checks.length, 2, 'two check-in replies');
+    assert.ok(checks.every(m => /^pid=\d+$/.test(textOf(m))), 'the check-ins ran in the same process');
+    assert.match(t.store.thread(t.thread.id).messages.at(-1).notes?.[0] || '', /^Orin stopped a background task after 2 check-ins \(about \d+ h\) with no message from you\.$/);
   } finally { Object.assign(TIMING, saved); t.done(); }
 });
 

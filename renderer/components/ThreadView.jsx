@@ -24,7 +24,7 @@ function Header({ thread, workspace, panes, index }) {
         <button className="crumb-title" onClick={rename} title="Rename">{thread.title}</button>
       </div>
       <div className="top-actions no-drag">
-        {thread.planner || thread.runId ? <button className={`icon-btn ${panel === 'run' ? 'on' : ''}`} title="Planner run" onClick={() => toggle('run')}><Workflow size={15} /></button> : null}
+        {thread.planner || thread.runId ? <button className={`icon-btn ${panel === 'run' ? 'on' : ''}`} title="Overseer run" onClick={() => toggle('run')}><Workflow size={15} /></button> : null}
         <button className={`icon-btn ${panel === 'skills' ? 'on' : ''}`} title="Skills" onClick={() => toggle('skills')}><Sparkles size={15} /></button>
         <button className={`icon-btn ${panel === 'git' ? 'on' : ''}`} title="Changes" onClick={() => toggle('git')}><GitCompare size={15} /></button>
         <span className="divider" />

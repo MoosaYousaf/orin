@@ -335,7 +335,7 @@ function VoiceSection() {
   );
 }
 
-// The Overseer chooses a model per message. The user picks the router and which models it may use.
+// The Overseer plans on the model chosen in the menu and gives tasks to engineers. The user picks which models may be engineers.
 function OverseerSection() {
   const prefs = useStore(s => s.app.preferences.overseer) || {};
   const [list, setList] = useState(null);
@@ -350,12 +350,9 @@ function OverseerSection() {
   return (
     <>
       <h3>Overseer</h3>
-      <p className="hint">Choose Overseer in the model menu. It picks the model and effort for each message. It keeps the same model while the task stays the same, because a different provider must read the whole conversation again. It avoids a plan at 80% of its limit and stops using it at 90%.</p>
-      <div className="segmented">
-        {[['model', 'Haiku 5.5 + rules'], ['rules', 'Rules only']].map(([id, label]) => <button key={id} className={(prefs.router || 'model') === id ? 'on' : ''} onClick={() => setOverseer({ router: id })}>{label}</button>)}
-      </div>
-      <p className="hint">{(prefs.router || 'model') === 'model' ? 'On a new task, Haiku 5.5 through Claude Code chooses (a small part of your plan, a few seconds). Fixed rules decide when Claude Code is missing or the router is slow.' : 'Fixed rules decide from the message length, words such as "debug" or "design", the workspace, and plan use. No extra model call.'}</p>
-      <p className="hint">An installed CLI is on only after it answered in one of your conversations, because it may not be signed in.</p>
+      <p className="hint">Turn on Overseer in the model menu of a code conversation in git, then choose the model that plans. Claude Code, Codex, API, and local models can plan; a strong model plans best. The Overseer writes a plan and gives each task to an engineer, in its own git worktree. For each task, Orin picks the cheapest engineer of the strength the task needs, avoids plans at 90% of their limit, and prefers a plan other than the Overseer's. You apply or discard the result.</p>
+      <h3>Engineers</h3>
+      <p className="hint">The models the Overseer may give tasks to. An installed CLI is on only after it answered in one of your conversations, because it may not be signed in.</p>
       <label className="check"><input type="checkbox" checked={!!prefs.allowPaid} onChange={e => setOverseer({ allowPaid: e.target.checked })} /> Allow models that use paid API keys</label>
       {list?.length ? (
         <div className="overseer-models">

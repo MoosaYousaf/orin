@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Search, RefreshCw, Check, Terminal, KeyRound, HardDrive, X, Workflow } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search, RefreshCw, Check, Terminal, KeyRound, HardDrive, X } from 'lucide-react';
 import { Mark } from './Mark.jsx';
 import { useStore, call, guard, setUi, toast } from '../store.js';
 import { routeLabel } from '../labels.js';
@@ -80,7 +80,7 @@ function ConnectionGroup({ connection, query, current, onPick }) {
         {!connection.ready ? <div className="pick-note">{connection.detail}</div> : null}
         {connection.ready && models && !models.length && !q ? <button className="pick-item muted" onClick={load}>Load available models</button> : null}
         {visible.map(m => {
-          const selected = !current.overseer && current.connectionId === connection.id && current.model === m.id;
+          const selected = current.connectionId === connection.id && current.model === m.id;
           return (
             <button key={m.id || 'default'} className={`pick-item ${selected ? 'selected' : ''}`} disabled={!connection.ready} onClick={() => onPick(connection.id, m.id)}>
               <span className="pick-label">{m.label}</span>
@@ -108,7 +108,7 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
   const close = useCallback(() => { setOpen(false); setQuery(''); }, []);
   const ref = useDismiss(open, close);
   const connection = connections.find(c => c.id === thread.connectionId);
-  const Icon = thread.overseer ? OverseerIcon : thread.planner ? Workflow : routeIcon[connection?.route] || Terminal;
+  const Icon = thread.planner ? OverseerIcon : routeIcon[connection?.route] || Terminal;
   const code = useStore(s => s.app.workspaces.find(w => w.id === thread.workspaceId)?.kind === 'code');
   const pick = guard(async (connectionId, model) => { close(); await call('thread:settings', thread.id, { connectionId, model }); });
   return (
@@ -120,15 +120,10 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
         <div className="popover picker-pop">
           <label className="pick-search"><Search size={14} /><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search models or type a model id" /></label>
           <div className="pick-scroll">
-            {!query.trim() ? (
-              <button className={`pick-item overseer-item ${thread.overseer ? 'selected' : ''}`} onClick={guard(async () => { close(); await call('thread:settings', thread.id, { overseer: true }); })}>
-                <span className="option-text"><span className="pick-label"><Mark size={13} /> Overseer</span><span className="option-detail">Chooses the model and effort for each message, and avoids plans near their limit.</span></span>
-                {thread.overseer ? <Check size={14} className="pick-check" /> : null}
-              </button>
-            ) : null}
+            {/* The Overseer plans and reviews on the model chosen below; engineers make the changes. It needs a git workspace. */}
             {!query.trim() && code ? (
               <button className={`pick-item overseer-item ${thread.planner ? 'selected' : ''}`} onClick={guard(async () => { close(); await call('thread:settings', thread.id, { planner: !thread.planner }); })}>
-                <span className="option-text"><span className="pick-label"><Workflow size={13} /> Planner</span><span className="option-detail">Opus or Fable plans and reviews; engineers on your other plans make every change, each in its own git worktree.</span></span>
+                <span className="option-text"><span className="pick-label"><Mark size={13} /> Overseer</span><span className="option-detail">{thread.planner ? 'On. The model you choose below plans and reviews. Select again to turn it off.' : 'The model you choose plans and reviews; engineers on your other plans make each change in its own git worktree.'} Claude Code, Codex, API, or local models can plan.</span></span>
                 {thread.planner ? <Check size={14} className="pick-check" /> : null}
               </button>
             ) : null}

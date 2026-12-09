@@ -55,7 +55,9 @@ function codexMcp(servers = [], mode = 'auto') {
     used.add(key);
     const set = (field, value) => args.push('-c', `mcp_servers.${key}.${field}=${value}`);
     // A connector the user turned on in Orin runs without asking in Auto and Full, as Codex runs its own tools there.
-    if (mode === 'auto' || mode === 'full') set('default_tools_approval_mode', toml('approve'));
+    // The planner connector (approve: true) runs without asking in every mode: its tools are Orin's own.
+    if (s.approve || mode === 'auto' || mode === 'full') set('default_tools_approval_mode', toml('approve'));
+    if (Number.isFinite(s.toolTimeout)) set('tool_timeout_sec', String(s.toolTimeout));
     const secret = (part, value) => { const name = `ORIN_MCP_SECRET_${i}_${part}`; env[name] = String(value); return name; };
     if (s.transport === 'stdio') {
       const vars = Object.entries(s.env || {}).map(([name, value], j) => [name, secret(`E${j}`, value)]);

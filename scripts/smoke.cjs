@@ -490,19 +490,15 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.settings')`, 'Settings closes after restoring a family');
     await click(win, '.chip[title="Choose a model"]');
     await until(win, `[...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removedAgain)})`, 'restored family returns to the model menu');
-    // Overseer: the first item of the model menu. It names the composer chip and hides the effort menu; a model picked by hand turns it off.
+    // Overseer: one item at the top of the model menu in a code conversation. It turns on the planner run on the chosen
+    // model: the chip and the placeholder name it, the header gets the run panel, and a model that can plan keeps it on.
     await click(win, '.picker-pop .overseer-item');
-    await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer · ') && !document.querySelector('[aria-label="Effort"]') && document.querySelector('.composer textarea').placeholder.startsWith('Message Overseer')`, 'Overseer turns on');
+    await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer · ') && document.querySelector('.composer textarea').placeholder.startsWith('Message the Overseer') && !!document.querySelector('.top-actions [title="Overseer run"]')`, 'Overseer turns on');
     await click(win, '.chip[title="Choose a model"]');
-    await until(win, `document.querySelector('.picker-pop .overseer-item.selected')`, 'Overseer shows as selected');
+    await until(win, `document.querySelectorAll('.picker-pop .overseer-item').length === 1 && document.querySelector('.picker-pop .overseer-item.selected')`, 'one Overseer item shows as selected');
     await shot(win, '2a-overseer');
-    await win.webContents.executeJavaScript(`[...document.querySelectorAll('.picker-pop .pick-item:not(.overseer-item)')].find(b => !b.disabled && !b.classList.contains('muted')).click()`);
-    await until(win, `!document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer')`, 'a model picked by hand turns Overseer off');
-    // Planner: a code conversation can turn it on from the model menu. The chip names it, and the header gets the run panel.
     await click(win, '.chip[title="Choose a model"]');
-    await clickText(win, '.picker-pop .overseer-item', 'Planner');
-    await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Planner · Opus') && !!document.querySelector('.top-actions [title="Planner run"]')`, 'Planner turns on with Opus');
-    await click(win, '.top-actions [title="Planner run"]');
+    await click(win, '.top-actions [title="Overseer run"]');
     await until(win, `/The run starts with your first message/.test(document.querySelector('.panel')?.textContent || '')`, 'the run panel explains an empty run');
     const plannerThread = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.planner)?.id)`);
     win.webContents.send('planner', { id: 'smoke-run', threadId: plannerThread, state: 'finished', createdAt: Date.now(), plan: '# Goal', summary: 'Added the file.', result: { stat: ' a.txt | 1 +' },
@@ -510,10 +506,10 @@ app.whenReady().then(async () => {
       tasks: [{ n: 1, title: 'Write the file', status: 'done', merged: true, strength: 'fast', engineer: { label: 'GPT-6 Luna · Codex' }, threadId: plannerThread, stat: ' 1 file changed, 1 insertion(+)' }] });
     await until(win, `(() => { const p = document.querySelector('.panel'); return /Finished: apply or discard/.test(p.textContent) && /25% of its budget/.test(p.textContent) && /GPT-6 Luna · Codex · fast/.test(p.textContent) && [...p.querySelectorAll('.btn')].some(b => b.textContent === 'Apply to my branch'); })()`, 'a finished run shows its tasks, budget use, and Apply');
     await shot(win, '2b-planner');
-    await click(win, '.top-actions [title="Planner run"]');
+    await click(win, '.top-actions [title="Overseer run"]');
     await click(win, '.chip[title="Choose a model"]');
-    await clickText(win, '.picker-pop .overseer-item', 'Planner');
-    await until(win, `!document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Planner')`, 'Planner turns off');
+    await click(win, '.picker-pop .overseer-item');
+    await until(win, `!document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.startsWith('Overseer')`, 'selecting Overseer again turns it off');
     await click(win, '.sidebar-foot .foot-btn:last-child');
     await until(win, `!!document.querySelector('.settings .row')`, 'settings opens');
     // Subscriptions have their own page, grouped by state, with plan usage for ready CLIs.
@@ -564,7 +560,7 @@ app.whenReady().then(async () => {
     await shot(win, '4-connectors');
     await clickText(win, '.settings-nav button', 'General');
     await until(win, `[...document.querySelectorAll('.settings .segmented')][0] && [...document.querySelectorAll('.settings .segmented')][0].textContent === 'DarkLightSystem' && !document.querySelector('.palette')`, 'appearance has dark, light, and system and no palettes');
-    await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Overseer') && document.querySelectorAll('.overseer-models .check').length > 0`, 'Overseer settings list the models it may use');
+    await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Overseer') && [...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Engineers') && !document.querySelector('.settings').textContent.includes('Haiku 5.5 + rules') && document.querySelectorAll('.overseer-models .check').length > 0`, 'Overseer settings list the engineer models, with no router choice');
     await clickText(win, '.settings .segmented button', 'Dark');
     await until(win, `getComputedStyle(document.body).backgroundColor === 'rgb(0, 0, 0)'`, 'dark theme is true black');
     await clickText(win, '.settings .segmented button', 'Light');

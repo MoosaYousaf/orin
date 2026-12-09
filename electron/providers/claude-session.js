@@ -11,11 +11,14 @@ const SKIPPED = 'The user skipped the questions.';
 
 const EXIT_GRACE_MS = 400; // how long a turn waits for the output pipes after the CLI exits
 // close: after the last task ends, how long stdin stays open for a wake-up turn or the next message.
-// maxWait: the longest idle wait for background tasks; then Orin stops them.
+// checkIn: after this long with tasks running and no turn, Orin asks the model to check its tasks (a check-in turn). The
+// tasks keep running. maxCheckIns: after this many check-ins in a row with no message from the user (4 hours), Orin
+// stops the tasks, so a forgotten task does not use plan quota all night.
 // discard: after a stop, events of the interrupted turn are dropped until its result, for at most this long. Claude Code
 // 2.1.314 sends that result about 30 ms after `interrupt` (measured), so this is only a fallback.
 // Tests make them shorter.
-const TIMING = { close: 5000, maxWait: 30 * 60 * 1000, discard: 10000 };
+const TIMING = { close: 5000, checkIn: 30 * 60 * 1000, maxCheckIns: 8, discard: 10000 };
+const checkInPrompt = (tasks, minutes) => `[Orin check-in] Your background tasks still run, ${minutes} minutes after the last turn:\n${tasks.map(t => `- ${t.id}: ${t.description || t.type}`).join('\n')}\nCheck each task's output. Stop a task that is stuck, failed, or no longer needed. If they work, reply in one line and keep waiting. Do not start new work.`;
 const TURN_START = new Set(['stream_event', 'assistant', 'user']);
 
 class ClaudeSession {
@@ -35,6 +38,8 @@ class ClaudeSession {
     this.stderr = '';
     this.closeTimer = null;
     this.waitTimer = null;
+    this.checkIns = 0; // check-ins since the user's last message
+    this.checking = false; // the next wake-up turn is a check-in
     child.stdin.on('error', () => {});
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
@@ -62,6 +67,7 @@ class ClaudeSession {
     if (this.turn) return Promise.reject(new Error('This conversation is already running.'));
     clearTimeout(this.closeTimer); clearTimeout(this.waitTimer); this.waitTimer = null;
     this.notices = [];
+    this.checkIns = 0;
     const done = new Promise((resolve, reject) => this.bind({ ...turn, settle: (error, result) => (error ? reject(error) : resolve(result)) }));
     const message = { type: 'user', message: { role: 'user', content: input } };
     // Right after a stop, the message waits for the interrupted turn's result, so the two turns' events never mix.
@@ -141,8 +147,9 @@ class ClaudeSession {
   wake() {
     clearTimeout(this.closeTimer); clearTimeout(this.waitTimer); this.waitTimer = null;
     let turn = null;
-    try { turn = this.hooks.onWake?.({ notices: this.notices }); } catch {}
+    try { turn = this.hooks.onWake?.({ notices: this.notices, checkIn: this.checking }); } catch {}
     this.notices = [];
+    this.checking = false;
     // Without a listener the wake-up turn is read and dropped, so its events never mix into the next turn.
     this.bind(turn || { draft: { write() {}, tool() {}, toolResult() {}, setStatus() {}, hasText: () => true, parts: [], suggestions: [] }, mode: 'auto', settle() {} });
   }
@@ -161,23 +168,32 @@ class ClaudeSession {
     this.release();
   }
 
-  // Between turns: wait while tasks run (up to the longest wait), else close stdin so the CLI exits.
+  // Between turns: while tasks run, a check-in turn after each quiet checkIn period; else close stdin so the CLI exits.
   idle() {
     if (this.turn || !this.alive) return;
     clearTimeout(this.closeTimer);
     if (this.tasks.length) {
-      if (!this.waitTimer) this.waitTimer = setTimeout(() => this.expire(), this.timing.maxWait);
+      if (!this.waitTimer) this.waitTimer = setTimeout(() => this.checkInNow(), this.timing.checkIn);
       return;
     }
     clearTimeout(this.waitTimer); this.waitTimer = null;
     this.closeTimer = setTimeout(() => { if (!this.turn && !this.tasks.length) this.closeInput(); }, this.timing.close);
   }
-  async expire() {
+  // The model checks its own tasks and decides; the tasks are not interrupted. The CLI answers the message with a turn
+  // that Orin reads as a wake-up turn, marked as a check-in.
+  checkInNow() {
     this.waitTimer = null;
+    if (this.turn || !this.tasks.length || !this.open) return;
+    if (this.checkIns >= this.timing.maxCheckIns) return this.expire();
+    this.checkIns++;
+    this.checking = true;
+    this.write({ type: 'user', message: { role: 'user', content: checkInPrompt(this.tasks, Math.round(this.timing.checkIn / 60000)) } });
+  }
+  async expire() {
     if (this.turn || !this.tasks.length) return;
     const count = this.tasks.length;
     await Promise.allSettled(this.tasks.map(t => this.stopTask(t.id)));
-    this.hooks.onExpire?.({ count, minutes: Math.round(this.timing.maxWait / 60000) });
+    this.hooks.onExpire?.({ count, checkIns: this.checkIns, hours: Math.round(this.checkIns * this.timing.checkIn / 3600000) });
     if (!this.turn) this.closeInput();
   }
 

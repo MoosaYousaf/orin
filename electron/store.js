@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const { writeJson } = require('./atomic');
 
 const VERSION = 2;
-const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], mcpServers: [], modelCache: {}, spend: {}, preferences: { theme: 'dark', overseer: { router: 'model', allowPaid: false, exclude: [], include: [] }, suggestReplies: false, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
+const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], mcpServers: [], modelCache: {}, spend: {}, preferences: { theme: 'dark', overseer: { allowPaid: false, exclude: [], include: [] }, suggestReplies: false, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
 
 // Fills in fields added after a file was written. Workspaces from before Chat and Projects are code folders;
 // main marks the general Chats folder at startup.
@@ -14,7 +14,11 @@ function migrate(loaded) {
   if (loaded.version !== VERSION) throw new Error(`Unknown data version ${loaded.version}.`);
   const { palette, accent, ...preferences } = loaded.preferences || {};
   if (palette && preferences.theme === 'system') preferences.theme = 'dark';
-  return { ...empty(), ...loaded, workspaces: (loaded.workspaces || []).map(w => ({ kind: 'code', ...w })), preferences: { ...empty().preferences, ...preferences } };
+  // The per-message Overseer (a router) is gone: the Overseer is now the planner. Its flag and route state are dropped,
+  // so those conversations keep their current model.
+  const threads = (loaded.threads || []).map(({ overseer, route, ...t }) => t);
+  const { router, ...overseerPrefs } = preferences.overseer || {};
+  return { ...empty(), ...loaded, threads, workspaces: (loaded.workspaces || []).map(w => ({ kind: 'code', ...w })), preferences: { ...empty().preferences, ...preferences, overseer: { ...empty().preferences.overseer, ...overseerPrefs } } };
 }
 
 class Store {

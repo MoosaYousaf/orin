@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
@@ -26,13 +27,17 @@ const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 10
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const newToken = () => crypto.randomBytes(24).toString('hex');
 
-const PLANNER_PROMPT = `You are the planner of this coding task. Facts about your role:
-- You cannot edit, write, or run anything. You have no file or shell tools. Engineers make every change.
+const PLANNER_PROMPT = `You are the planner (Orin's Overseer) of this coding task. Facts about your role:
+- You do not edit, write, or run anything. Engineers make every change.
 - Your own reading budget is small: read_file and search cost it. Engineers have large budgets on other plans, so send exploration to an engineer too ("Find every place that…, report paths and line numbers").
 - dispatch sends one task to one engineer and returns its summary, diff, and the run ledger. Give each task: what to do, acceptance checks, and the files it may change. Engineers do not see this conversation.
 - strength: "fast" for searches, mechanical edits, and small fixes; "mid" for normal features and debugging; "top" only for the hardest design or debugging, with a reason. Top tasks are rationed.
 - Review each diff. If it is wrong, dispatch a follow-up (followup_of) with your review notes. If it is right, merge it.
 Work: 1) write_plan with the goal, steps, and decisions. 2) dispatch, review, merge, task by task. 3) finish with a summary. The user then applies or discards the result.`;
+
+// Codex has a shell even in its read-only sandbox, so a Codex planner gets this rule too.
+const CODEX_PLANNER_RULE = 'Your sandbox is read-only. Do not run shell commands, and do not read files with the shell: use read_file and search, or dispatch an engineer. Shell reads skip the reading budget and waste your plan.';
+const TOOL_MS = 45 * 60 * 1000; // a dispatch waits for a whole engineer run
 
 // The token stays in memory: a restart pauses the run, and the next planner turn gets a new token. The file is private (0600).
 // A changed file is allowed when it is a listed file or inside a listed folder ("src/" or "src").
@@ -82,9 +87,35 @@ class Planner {
   }
 
   // The connector entry that gives a planner run its tools. The token goes in a header, which the CLI gets in a private file.
-  async connector(run) {
+  // Codex: its planner tools run without a prompt in the read-only sandbox, and a call may wait for a whole engineer run.
+  async connector(run, { codex = false } = {}) {
     await this.listen();
-    return { id: 'orin-planner', name: 'orin', transport: 'http', url: `http://127.0.0.1:${this.port}/mcp`, headers: { Authorization: `Bearer ${run.token}` }, oauth: false, enabled: true };
+    return { id: 'orin-planner', name: 'orin', transport: 'http', url: `http://127.0.0.1:${this.port}/mcp`, headers: { Authorization: `Bearer ${run.token}` }, oauth: false, enabled: true,
+      ...(codex ? { approve: true, toolTimeout: TOOL_MS / 1000 } : {}) };
+  }
+
+  // The planner tools for an API or local planner model, in process (no HTTP, no token). A stopped reply stops the engineer,
+  // as a closed request does for a CLI planner. close() ends the client and the server.
+  async apiTools(run, signal) {
+    const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+    const req = new EventEmitter();
+    const onAbort = () => req.emit('close');
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const server = this.tools(run, req);
+    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const client = new Client({ name: 'orin-planner', version: '1' });
+    await client.connect(clientSide);
+    const { tools } = await client.listTools();
+    const call = async (name, args) => {
+      const result = await client.callTool({ name, arguments: args || {} }, undefined, { timeout: TOOL_MS });
+      return { output: (result.content || []).map(c => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n'), isError: !!result.isError };
+    };
+    return {
+      tools: tools.map(t => ({ qualified: `orin__${t.name}`, server: 'Orin', name: t.name, description: t.description || '', inputSchema: t.inputSchema || { type: 'object', properties: {} }, call: input => call(t.name, input) })),
+      close: async () => { signal?.removeEventListener('abort', onAbort); await client.close().catch(() => {}); await server.close().catch(() => {}); }
+    };
   }
 
   listen() {
@@ -303,4 +334,4 @@ class Planner {
   }
 }
 
-module.exports = { Planner, PLANNER_PROMPT, PLANNER_DISALLOWED, PLANNER_ALLOWED, DEFAULTS, weekUse };
+module.exports = { Planner, PLANNER_PROMPT, CODEX_PLANNER_RULE, PLANNER_DISALLOWED, PLANNER_ALLOWED, DEFAULTS, weekUse };

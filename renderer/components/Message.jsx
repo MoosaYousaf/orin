@@ -266,7 +266,7 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
   }
   return (
     <article className="msg assistant" data-message-id={message.id}>
-      {message.woke ? <div className="msg-note">{message.woke.notices?.length ? message.woke.notices.join(' · ') : 'A background task ended.'}</div> : null}
+      {message.woke ? <div className="msg-note">{message.woke.checkIn ? 'Check-in: background tasks still run after 30 quiet minutes.' : message.woke.notices?.length ? message.woke.notices.join(' · ') : 'A background task ended.'}</div> : null}
       <div className="msg-meta">{modelLabel}{message.route?.effort ? ` · ${message.route.effort}` : ''}{message.duration ? ` · ${elapsed(message.duration)}` : ''}{message.stopped ? ' · stopped' : ''}
         {message.route ? <span className="msg-route" title={ROUTE_BY[message.route.by]}> · Overseer: {message.route.reason}</span> : null}</div>
       <Parts parts={message.parts} artifacts={!message.stopped && !message.error} />

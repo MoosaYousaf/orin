@@ -33,9 +33,16 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
     let done = new Map();
     const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { enabledConfigs: () => [], cliConfigs: async () => [] }, send: (c, v) => { if (c === 'run-state' && !v.running) done.get(v.threadId)?.(v); } });
     planner = runner.planner = new Planner({ store, runner, limits: null, dir: path.join(home, 'Runs'), removeThread: id => { if (store.data.threads.some(t => t.id === id)) store.removeThread(id); } });
+    // The Overseer keeps the chosen Claude Code model (here the CLI default); a route that cannot plan starts on Opus.
     runner.setThreadSettings(thread.id, { planner: true });
     assert.equal(store.thread(thread.id).planner, true);
-    assert.equal(store.thread(thread.id).model, 'claude-opus-5-5');
+    assert.deepEqual([store.thread(thread.id).connectionId, store.thread(thread.id).model], ['claude-code', '']);
+    const other = store.addThread(workspace.id, { connectionId: 'antigravity', model: '', effort: '', mode: 'auto' });
+    runner.setThreadSettings(other.id, { overseer: true });
+    assert.deepEqual([store.thread(other.id).planner, store.thread(other.id).connectionId, store.thread(other.id).model], [true, 'claude-code', 'claude-opus-5-5']);
+    runner.setThreadSettings(other.id, { connectionId: 'codex', model: 'gpt-6-luna' });
+    assert.equal(store.thread(other.id).planner, true, 'choosing a Codex model keeps the Overseer on');
+    store.removeThread(other.id);
     const end = new Promise(r => done.set(thread.id, r));
     runner.start(thread.id, { text: 'Add engineer.txt' });
     await end;
@@ -95,4 +102,64 @@ test('planner: engineer choice takes the strength or the next stronger one, avoi
   assert.equal((await planner.pick('top', 'claude')).model, 'claude-opus-5-5', 'Opus is an engineer for top tasks');
   list.splice(2, 1);
   assert.equal((await planner.pick('mid', 'claude')).model, 'claude-opus-5-5', 'no mid model: the next stronger one');
+});
+
+// An OpenAI-compatible model as the Overseer: a scripted plan, then finish, then a closing text.
+test('planner: an API model can be the Overseer; it gets only the planner tools and ask_user, in process', async () => {
+  const http = require('node:http');
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      const request = JSON.parse(body);
+      requests.push(request);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const chunk = delta => res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, ...delta }] })}\n\n`);
+      const results = request.messages.filter(m => m.role === 'tool').length;
+      const call = (name, args) => chunk({ delta: { tool_calls: [{ index: 0, id: `c${results}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' });
+      if (results === 0) call('orin__write_plan', { plan: 'Goal: nothing to change.' });
+      else if (results === 1) call('orin__finish', { summary: 'No change needed.' });
+      else chunk({ delta: { content: 'Done.' }, finish_reason: 'stop' });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const home = tmp('orin-api-planner-'), repo = tmp('orin-api-planner-repo-');
+  sh(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a');
+  sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'base');
+  let planner;
+  try {
+    const store = new Store(path.join(home, 'data.json'));
+    store.data.preferences.suggestReplies = false;
+    store.data.connections.push({ id: 'fake', preset: 'custom', name: 'Fake', baseURL: `http://127.0.0.1:${server.address().port}/v1` });
+    store.data.modelCache.fake = { models: [{ id: 'planner-model' }] };
+    const workspace = store.addWorkspace(repo);
+    const thread = store.addThread(workspace.id, { connectionId: 'fake', model: 'planner-model', effort: '', mode: 'auto' });
+    let resolve;
+    const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { tools: async () => { throw new Error('user connectors must not load'); } }, send: (c, v) => { if (c === 'run-state' && !v.running) resolve(v); } });
+    planner = runner.planner = new Planner({ store, runner, limits: null, dir: path.join(home, 'Runs') });
+    runner.setThreadSettings(thread.id, { overseer: true });
+    assert.deepEqual([store.thread(thread.id).planner, store.thread(thread.id).connectionId, store.thread(thread.id).model], [true, 'fake', 'planner-model']);
+    const end = new Promise(r => { resolve = r; });
+    runner.start(thread.id, { text: 'Check the repo.' });
+    assert.equal((await end).error, undefined);
+    const names = requests[0].tools.map(t => t.function.name).sort();
+    assert.deepEqual(names, ['orin__ask_user', 'orin__dispatch', 'orin__finish', 'orin__merge', 'orin__read_file', 'orin__search', 'orin__status', 'orin__write_plan']);
+    assert.match(requests[0].messages[0].content, /Overseer/);
+    const [run] = planner.list(thread.id);
+    assert.equal(run.plan, 'Goal: nothing to change.');
+    assert.equal(run.state, 'finished');
+    assert.equal(textOfReply(store.thread(thread.id).messages.at(-1)), 'Done.');
+  } finally { server.close(); planner?.close(); }
+});
+const textOfReply = message => message.parts.filter(p => p.type === 'text').map(p => p.text).join('');
+
+test('planner: a Codex Overseer gets the planner connector without prompts and a long tool timeout', () => {
+  const { args, env } = cli.codexMcp([{ name: 'orin', transport: 'http', url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer secret' }, approve: true, toolTimeout: 2700 }], 'read');
+  assert.ok(args.includes('mcp_servers.orin_orin.default_tools_approval_mode="approve"'));
+  assert.ok(args.includes('mcp_servers.orin_orin.tool_timeout_sec=2700'));
+  assert.ok(!args.join(' ').includes('secret'), 'the token stays out of argv');
+  assert.equal(Object.values(env)[0], 'Bearer secret');
 });

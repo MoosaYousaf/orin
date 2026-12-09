@@ -304,7 +304,8 @@ const handlers = {
   'project:remove-file': (id, name) => projects.removeFile(projectById(id), name),
   'workspace:open': id => reveal(store.workspace(id).path),
   'thread:new': (workspaceId, settings) => {
-    const base = settings || store.data.preferences.lastModel || { connectionId: runner.connections().find(c => c.ready)?.id || 'claude-code', model: '', effort: '', mode: 'auto' };
+    // A new conversation never starts as an Overseer run; an older saved lastModel can still carry the old flag.
+    const { overseer, planner, ...base } = settings || store.data.preferences.lastModel || { connectionId: runner.connections().find(c => c.ready)?.id || 'claude-code', model: '', effort: '', mode: 'auto' };
     // A chat starts at Ask first, whatever access the last code conversation had, and does not change that default.
     // It is created in Ask first, so a model setting that fails below cannot leave it with more access.
     const chat = store.workspace(workspaceId).kind !== 'code', last = store.data.preferences.lastModel;
@@ -470,7 +471,7 @@ const handlers = {
     if ('notify' in patch) store.data.preferences.notify = !!patch.notify;
     if ('overseer' in patch) {
       const o = { ...(store.data.preferences.overseer || {}), ...patch.overseer };
-      store.data.preferences.overseer = { router: o.router === 'rules' ? 'rules' : 'model', allowPaid: !!o.allowPaid, ...Object.fromEntries(['exclude', 'include'].map(k => [k, (Array.isArray(o[k]) ? o[k] : []).map(String).slice(0, 500)])) };
+      store.data.preferences.overseer = { allowPaid: !!o.allowPaid, ...Object.fromEntries(['exclude', 'include'].map(k => [k, (Array.isArray(o[k]) ? o[k] : []).map(String).slice(0, 500)])) };
     }
     if ('voice' in patch) {
       const voice = { ...(store.data.preferences.voice || {}), ...patch.voice };

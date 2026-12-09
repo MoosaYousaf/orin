@@ -10,7 +10,7 @@ export function RunPanel({ threadId }) {
   const runs = useMemo(() => Object.values(all).filter(r => r.threadId === threadId).sort((a, b) => b.createdAt - a.createdAt), [all, threadId]);
   useEffect(() => { call('planner:runs', threadId).then(list => set(s => ({ runs: { ...s.runs, ...Object.fromEntries(list.map(r => [r.id, r])) } })), toast); }, [threadId]);
   const run = runs[0];
-  if (!run) return <p className="muted pad">The run starts with your first message. The planner writes a plan, then engineers do each task in their own git worktree.</p>;
+  if (!run) return <p className="muted pad">The run starts with your first message. The Overseer writes a plan, then engineers do each task in their own git worktree.</p>;
   const apply = guard(async () => { if (await askConfirm({ title: 'Apply this run to your branch?', message: 'Orin merges the run branch into the branch you have checked out. A checkpoint is saved first.', confirmLabel: 'Apply' })) { await call('planner:apply', run.id); toast('Run applied to your branch.'); } });
   const discard = guard(async () => { if (await askConfirm({ title: 'Discard this run?', message: 'Its worktrees and branches are deleted. Your branch does not change.', confirmLabel: 'Discard', danger: true })) await call('planner:discard', run.id); });
   const read = Math.round((run.used.plannerRead / run.limits.plannerRead) * 100);
@@ -19,7 +19,7 @@ export function RunPanel({ threadId }) {
     <div className="run">
       <div className={`run-state ${run.state}`}>{STATE[run.state] || run.state}</div>
       <dl className="run-ledger">
-        <dt>Planner reading</dt><dd>{read}% of its budget</dd>
+        <dt>Overseer reading</dt><dd>{read}% of its budget</dd>
         <dt>Top tasks</dt><dd>{run.used.top} of {run.limits.top}</dd>
         <dt>Tasks</dt><dd>{run.tasks.length} of {run.limits.dispatches}</dd>
         {run.tasks.some(t => t.tokens) ? <><dt>Engineer tokens</dt><dd>{run.tasks.reduce((n, t) => n + (t.tokens ? t.tokens.input + t.tokens.cached + t.tokens.output : 0), 0).toLocaleString()}</dd></> : null}
