@@ -85,7 +85,7 @@ test('background tasks: the next message goes into the same process, settings wa
   } finally { t.done(); }
 });
 
-test('background tasks: Stop of a reply keeps the process and its tasks; quiet periods start check-ins, and the last one stops the tasks', async () => {
+test('background tasks: Stop of a reply keeps the process and its tasks; quiet periods start check-ins, and after the last one the tasks keep running', async () => {
   const saved = { ...TIMING };
   const t = setup();
   try {
@@ -113,16 +113,28 @@ test('background tasks: Stop of a reply keeps the process and its tasks; quiet p
     assert.equal(textOf(await t.turn('pid')), `pid=${pid}`);
     assert.ok(!t.store.thread(t.thread.id).messages.some(m => textOf(m).includes('late text')));
     // After each quiet period the model gets a check-in turn and the task keeps running; after the last check-in, Orin
-    // stops the tasks and notes it under the last reply.
+    // sends no more check-ins, keeps the task running, and notes it under the last reply.
     Object.assign(TIMING, { checkIn: 300, maxCheckIns: 2 });
     t.runner.endBackground(t.thread.id);
-    const before = (await t.turn('hold'), t.store.thread(t.thread.id).messages.length);
-    await t.next((c, v) => c === 'tasks' && v.tasks.length === 0, 6000);
-    await new Promise(r => setTimeout(r, 100));
+    const holdPid = textOf(await t.turn('hold')).split('=')[1];
+    const before = t.store.thread(t.thread.id).messages.length;
+    const noted = () => t.store.thread(t.thread.id).messages.at(-1).notes?.[0] || '';
+    for (let i = 0; i < 120 && !noted(); i++) await new Promise(r => setTimeout(r, 50));
+    assert.match(noted(), /^Orin stopped check-ins after 2 check-ins \(about \d+ h\) with no message from you\. The background task keeps running; stop it above the message box, or send a message to start check-ins again\.$/);
+    await new Promise(r => setTimeout(r, 900));
     const checks = t.store.thread(t.thread.id).messages.slice(before).filter(m => m.woke?.checkIn);
-    assert.equal(checks.length, 2, 'two check-in replies');
+    assert.equal(checks.length, 2, 'two check-in replies, then no more');
     assert.ok(checks.every(m => /^pid=\d+$/.test(textOf(m))), 'the check-ins ran in the same process');
-    assert.match(t.store.thread(t.thread.id).messages.at(-1).notes?.[0] || '', /^Orin stopped a background task after 2 check-ins \(about \d+ h\) with no message from you\.$/);
+    assert.equal(Object.values(t.runner.backgroundTasks())[0].length, 1, 'the task still runs after the cap');
+    // The next message reaches the same process and starts check-ins again.
+    assert.equal(textOf(await t.turn('pid')), `pid=${holdPid}`);
+    await t.next((c, v) => c === 'run-state' && v.running, 3000);
+    await t.ended();
+    assert.ok(t.store.thread(t.thread.id).messages.at(-1).woke?.checkIn, 'a check-in after the user message');
+    Object.assign(TIMING, { checkIn: 60000 });
+    const cleared = t.next((c, v) => c === 'tasks' && v.tasks.length === 0);
+    await t.runner.stopTask(t.thread.id, Object.values(t.runner.backgroundTasks())[0][0].id);
+    await cleared;
   } finally { Object.assign(TIMING, saved); t.done(); }
 });
 

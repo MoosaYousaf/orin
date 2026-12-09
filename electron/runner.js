@@ -346,7 +346,7 @@ class Runner {
         this.send('tasks', { threadId, tasks: this.tasks.get(threadId) || [] });
       },
       onWake: ({ notices, checkIn }) => this.wake(threadId, notices, checkIn),
-      onExpire: ({ count, checkIns, hours }) => this.note(threadId, `Orin stopped ${count === 1 ? 'a background task' : `${count} background tasks`} after ${checkIns} check-ins (about ${hours} h) with no message from you.`)
+      onCap: ({ count, checkIns, hours }) => this.note(threadId, `Orin stopped check-ins after ${checkIns} ${checkIns === 1 ? 'check-in' : 'check-ins'} (about ${hours} h) with no message from you. ${count === 1 ? 'The background task keeps running' : `${count} background tasks keep running`}; stop ${count === 1 ? 'it' : 'them'} above the message box, or send a message to start check-ins again.`)
     };
   }
   wake(threadId, notices, checkIn = false) {
