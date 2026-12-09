@@ -30,6 +30,7 @@ const { searchThreads } = require('./search');
 const hf = require('./hf');
 const { Engine, toolPath } = require('./llama');
 const { Terminal } = require('./terminal');
+const { CliUpdates, configure: configureClis } = require('./cli-updates');
 // From package.json, not from Electron: a script started with `electron <file>` reports Electron's version.
 const VERSION = require('../package.json').version;
 
@@ -38,6 +39,9 @@ app.setName(app.isPackaged ? 'Orin' : 'Orin Dev');
 // Tests and smoke runs use a throwaway data folder.
 if (process.env.ORIN_USER_DATA) app.setPath('userData', process.env.ORIN_USER_DATA);
 else if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'Orin Dev'));
+const cliDirectory = path.join(app.getPath('userData'), 'CLIs');
+configureClis(cliDirectory);
+const cliUpdates = new CliUpdates({ directory: cliDirectory, which: cliPath, searchPath: cliSearchPath });
 // Data saved under the old name moves to the new folder once, before anything reads it.
 if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'), app.isPackaged ? 'Hanobi' : 'Hanobi Dev', app.getName()); } catch (error) { console.error('Could not move the Hanobi data folder:', error); }
 // One Orin at a time: a second launch shows the open window.
@@ -353,7 +357,7 @@ const handlers = {
   'threads:search': query => {
     return searchThreads(store.data.threads, query);
   },
-  'models:refresh': async id => { const models = await runner.refreshModels(id); changed(); return models; },
+  'models:refresh': async id => { const { preset } = runner.resolve(id); if (preset.cli) cliPath(preset.cli, true); const models = await runner.refreshModels(id); changed(); return models; },
   // Local models: search and download from Hugging Face, and the engine that runs them. Main looks the file up again
   // on Hugging Face, so the size and the SHA-256 never come from the renderer.
   'local:search': (query, sort) => hf.search({ query: String(query || ''), sort: String(sort || 'trending'), base: process.env.ORIN_HF_BASE || undefined }),
@@ -431,7 +435,20 @@ const handlers = {
     // A login item for the development Electron binary would start Electron, not Orin.
     if ('openAtLogin' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!patch.openAtLogin });
     store.save(); if ('theme' in patch) nativeTheme.themeSource = ['light', 'dark'].includes(patch.theme) ? patch.theme : 'system'; changed(); },
-  'clis:rescan': () => { for (const p of Object.values(presets)) if (p.cli) cliPath(p.cli, true); changed(); },
+  'clis:rescan': async () => {
+    for (const p of Object.values(presets)) if (p.cli) cliPath(p.cli, true);
+    await Promise.allSettled(runner.connections().filter(c => c.kind === 'cli' && c.ready).map(c => runner.refreshModels(c.id)));
+    changed();
+  },
+  'cli:status': name => cliUpdates.status(name),
+  'cli:update': async name => {
+    const result = await cliUpdates.update(name);
+    cliPath(name, true);
+    let modelError = null;
+    try { await runner.refreshModels(result.connectionId); } catch (error) { modelError = error.message; }
+    changed();
+    return { ...result, modelError };
+  },
   skills: id => skills(id ? store.workspace(id).path : null),
   // The / menu lists file commands and skills; the @ menu searches the workspace files.
   'commands:list': id => commands.list(id ? store.workspace(id).path : null),

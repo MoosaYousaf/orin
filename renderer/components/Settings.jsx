@@ -3,6 +3,7 @@ import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal,
 import { useStore, setUi, call, guard, toast, askConfirm } from '../store.js';
 import { routeIcon } from './ModelPicker.jsx';
 import { LocalModels } from './LocalModels.jsx';
+import { CliUpdate } from './CliUpdate.jsx';
 import { routeLabel } from '../labels.js';
 import { useLimits, refreshLimits, leftText, resetText, level } from '../limits.js';
 
@@ -131,6 +132,7 @@ function SubscriptionCard({ connection, preset }) {
         {connection.ready && SIGN_IN.includes(preset.cli) ? <button className="btn sm" disabled={signing} onClick={signIn}><LogIn size={13} /> {signing ? 'Finish in your browser…' : 'Sign in'}</button> : null}
       </div>
       {connection.ready ? <PlanUsage connection={connection} cli={preset.cli} /> : <span className="plan-note">Install the CLI and sign in from Terminal, then rescan.</span>}
+      {['codex', 'claude', 'agy'].includes(preset.cli) ? <CliUpdate cli={preset.cli} title={connection.name} /> : null}
     </li>
   );
 }
