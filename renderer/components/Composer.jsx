@@ -395,7 +395,10 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
           onCompare={running || waiting || thread.planner || thread.task != null || (!text.trim() && !files.length) ? null : () => setComparing(true)} />
         {comparing ? <ModelPicker thread={thread} label="Compare with…" onChoose={compareWith} onDismiss={() => setComparing(false)} /> : null}
         <MicButton threadId={thread.id} />
+        {navigation}
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
+        {/* Two equal gaps keep the Prompt library button in the middle between the access and model buttons. */}
+        <span className="composer-gap" />
         <PromptLibrary draft={text} messages={thread.messages} insert={body => {
           setMenu(null);
           update(text ? text + '\n\n' + body : body);
@@ -404,8 +407,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
             if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
           });
         }} />
-        {navigation}
-        <span className="grow" />
+        <span className="composer-gap" />
         <ModelPicker thread={thread} label={thread.planner ? `Overseer · ${modelLabel.split(' · ')[0]}` : modelLabel} disabled={running || waiting} openKey={`${thread.id}:model`} />
         {preset?.efforts?.length > 1 ? (
           <OptionPicker options={preset.efforts.map(e => ({ id: e, label: e ? cap(e) : 'Default effort' }))} value={thread.effort} disabled={running || waiting} onPick={effort => setting({ effort })} title="Effort" label="Effort" align="end" openKey={`${thread.id}:effort`} />

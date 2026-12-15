@@ -364,6 +364,8 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .composer .ghost-rest { color: var(--text-3); }
 .composer textarea::placeholder { color: var(--text-3); }
 .composer-row { display: flex; align-items: center; gap: 4px; margin: 6px 2px 0; }
+.composer-gap { flex: 1 1 0; }
+.prompt-library-btn { flex: none; white-space: nowrap; }
 .composer-row .picker-pop { left: auto; right: 0; }
 .composer-row > label.icon-btn { cursor: default; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--text-2); max-width: 300px; }

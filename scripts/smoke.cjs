@@ -272,6 +272,10 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.input-jumps span')?.textContent === '1/1'`, 'jump to input');
     const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library.dialog nav')`, 'the prompt library opens'); };
     const clearDraft = () => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    // The Prompt library button is text, in the middle between the access and model buttons.
+    await until(win, `(() => { const row = document.querySelector('.pane .composer-row') || document.querySelector('.composer-row'); const r = s => row.querySelector(s).getBoundingClientRect();
+      const access = r('[aria-label="Access mode"]'), model = r('.chip[title="Choose a model"]'), book = r('[aria-label="Prompt library"]');
+      return row.querySelector('[aria-label="Prompt library"]').textContent === 'Prompt library' && Math.abs((book.left + book.right) / 2 - (access.right + model.left) / 2) < 1.5; })()`, 'the Prompt library button is centered between access and model');
     await openLibrary();
     await clickText(win, '.prompt-library nav button', 'Recent');
     await click(win, '.prompt-library [aria-label="Favorite"]');
