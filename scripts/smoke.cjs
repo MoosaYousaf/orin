@@ -270,6 +270,7 @@ app.whenReady().then(async () => {
     await until(win, `(() => { const t = document.querySelector('.thread'), sc = t.querySelector('.scroller'), w = t.querySelector(':scope > .composer-wrap'); return Math.abs(sc.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom) < 1 && Math.abs(t.querySelector('.composer-space').offsetHeight - w.offsetHeight) < 1 && w.offsetHeight > 40; })()`, 'the scroller runs to the bottom under the composer');
     await click(win, '[aria-label="Previous input"]');
     await until(win, `document.querySelector('.input-jumps span')?.textContent === '1/1'`, 'jump to input');
+    await until(win, `(() => { const targets = document.getAnimations().filter(a => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)).map(a => a.effect?.target).filter(Boolean); return targets.some(t => t.classList.contains('user-bubble')) && !targets.some(t => t.classList.contains('msg')); })()`, 'the jump flash stays on the message bubble');
     const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library.dialog nav')`, 'the prompt library opens'); };
     const clearDraft = () => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     // The Prompt library button is text, in the middle between the access and model buttons.
@@ -284,14 +285,16 @@ app.whenReady().then(async () => {
     await click(win, '.prompt-body');
     await until(win, `document.querySelector('.composer textarea').value.startsWith('Find every breaking')`, 'favorite inserts the recent prompt');
     await clearDraft();
-    // A pick with a blank asks for its value, then adds the filled text.
+    // A saved prompt with a blank asks for its value, then adds the filled text. There is no Picks tab.
+    await win.webContents.executeJavaScript(`window.orin.invoke('prompts:add', 'saved', 'Trace this bug: {{bug}}. Then test.')`);
     await openLibrary();
-    await clickText(win, '.prompt-library nav button', 'Picks');
-    await click(win, '.prompt-body');
+    if (await win.webContents.executeJavaScript(`[...document.querySelectorAll('.prompt-library nav button')].map(b => b.textContent).join('|') !== 'Favorites|Saved|Recent|Community'`)) throw new Error('the library tabs are not Favorites, Saved, Recent, Community');
+    await clickText(win, '.prompt-library nav button', 'Saved');
+    await clickText(win, '.prompt-body', 'Trace this bug');
     await until(win, `!!document.querySelector('form.dialog input') && document.querySelector('.dialog-title')?.textContent.includes('bug')`, 'a blank asks for its value');
     await win.webContents.insertText('the login loop');
     await clickText(win, '.dialog .btn', 'OK');
-    await until(win, `document.querySelector('.composer textarea').value.startsWith('Trace this bug from user action to the first incorrect state: the login loop.')`, 'the filled pick goes into the draft');
+    await until(win, `document.querySelector('.composer textarea').value === 'Trace this bug: the login loop. Then test.'`, 'the filled prompt goes into the draft');
     await clearDraft();
     await openLibrary();
     await clickText(win, '.prompt-library nav button', 'Community');
@@ -310,6 +313,16 @@ app.whenReady().then(async () => {
     await click(win, '.market-prompt .like-count');
     await until(win, `document.querySelector('.market-prompt .like-count')?.textContent === '3' && document.querySelector('.market-prompt .like-count').getAttribute('aria-pressed') === 'true'`, 'a like on GitHub counts');
     if (!fs.readFileSync(process.env.FAKE_GH_LOG, 'utf8').includes('"repos/MoosaYousaf/orin/issues/21/reactions"')) throw new Error('the like did not go through gh');
+    await shot(win, '1d-market');
+    // Report: a public 👎 after a confirm; the prompt is hidden at once.
+    await click(win, '.market-prompt [aria-label="Report"]');
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Report this prompt?'`, 'report asks first');
+    await clickText(win, '.dialog .btn', 'Report');
+    await until(win, `document.querySelector('.toast')?.textContent === 'Reported. The prompt is hidden.'`, 'a report hides the prompt');
+    if (!fs.readFileSync(process.env.FAKE_GH_LOG, 'utf8').includes('"content=-1"')) throw new Error('the report did not go through gh');
+    await openLibrary();
+    await clickText(win, '.prompt-library nav button', 'Community');
+    await until(win, `!!document.querySelector('.prompt-library .prompt-section') && !document.querySelector('.market-prompt')`, 'the reported prompt stays hidden');
     await shot(win, '1c-library');
     const library = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-prompts.json'), 'utf8'));
     if (!library.community.includes('Pack test') || !library.liked.includes('Pack test') || !library.favorites.some(t => t.startsWith('Find every breaking'))) throw new Error('the prompt library is not saved in main');

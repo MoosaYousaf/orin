@@ -59,7 +59,9 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
     if (!row || !box) return;
     pinned.current = false;
     box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
-    row.animate([{ background: 'var(--selected)' }, { background: 'transparent' }], { duration: 950 });
+    // The flash stays on the message bubble (or its attachments when it has no text), not the whole row.
+    const bubble = row.querySelector('.user-bubble');
+    if (bubble) bubble.animate([{ background: 'color-mix(in srgb, var(--accent) 22%, var(--user))' }, { background: 'var(--user)' }], { duration: 950, easing: 'ease-out' });
   }, [target]);
   useEffect(() => { if (!thread) loadThread(threadId); }, [threadId, thread]);
   // A sidebar text result may be older than the visible message page. Render it, open matching disclosures,

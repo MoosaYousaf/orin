@@ -13,7 +13,8 @@ test('prompt market: lists reviewed prompts by likes, keeps the last list on an 
   const issues = [
     { number: 3, title: 'Prompt: Low', body: bodyOf('low'), html_url: 'u3', user: { login: 'a' }, reactions: { '+1': 1 } },
     { number: 4, title: 'Prompt: High', body: bodyOf('high'), html_url: 'u4', user: { login: 'b' }, reactions: { '+1': 9 } },
-    { number: 5, title: 'A pull request', body: 'x', pull_request: {}, reactions: {} }
+    { number: 5, title: 'A pull request', body: 'x', pull_request: {}, reactions: {} },
+    { number: 6, title: 'Prompt: Reported', body: bodyOf('reported'), html_url: 'u6', user: { login: 'c' }, reactions: { '+1': 1, '-1': 3 } }
   ];
   const fetch = async url => { calls.push(['fetch', url]); return { ok: status === 200, status, json: async () => issues }; };
   const run = async (args, options = {}) => {
@@ -35,10 +36,14 @@ test('prompt market: lists reviewed prompts by likes, keeps the last list on an 
   assert.equal((await market.list()).items.find(i => i.number === 3).likes, 2);
   await market.like(3, false);
   assert.deepEqual(calls.filter(c => c[0] === 'gh').map(c => c[1]), ['api -X POST repos/o/r/issues/3/reactions -f content=+1', 'api user --jq .login', 'api repos/o/r/issues/3/reactions --paginate', 'api -X DELETE repos/o/r/issues/3/reactions/11']);
-  assert.equal(await market.publish('Review  diff', 'Review my diff'), 'https://github.com/o/r/issues/99');
+  await market.report(4);
+  assert.deepEqual((await market.list()).items.map(i => i.number), [3]);
+  assert.equal(calls.filter(c => c[0] === 'gh').at(-1)[1], 'api -X POST repos/o/r/issues/4/reactions -f content=-1');
+  await assert.rejects(market.publish('Short', 'too short'), /20 to 50,000/);
+  assert.equal(await market.publish('Review  diff', 'Review my diff for regressions'), 'https://github.com/o/r/issues/99');
   const create = calls.at(-1);
   assert.equal(create[1], 'issue create --repo o/r --title Prompt: Review diff --body-file -');
-  assert.equal(promptOf(create[2]), 'Review my diff');
+  assert.equal(promptOf(create[2]), 'Review my diff for regressions');
   await assert.rejects(market.publish('', 'x'), /Name the prompt/);
   await assert.rejects(market.like(0, true), /Unknown prompt/);
   await assert.rejects(new PromptMarket({ run, fetch: async () => { throw new Error('offline'); } }).list(), /Could not load community prompts: offline/);

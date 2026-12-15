@@ -388,6 +388,7 @@ const handlers = {
     if (prompts.get().liked.includes(key) !== !!on) prompts.toggle('liked', key);
     return { library: prompts.get(), ...(await promptMarket.list()) };
   },
+  'prompt-market:report': async number => { await promptMarket.report(Number(number)); return promptMarket.list(); },
   'prompt-market:publish': (title, text) => { audit('prompt-published', { repo: promptMarket.repo }); return promptMarket.publish(title, text); },
   'thread:rename': (id, title) => { store.update(id, { title: String(title).trim().slice(0, 100) || 'Conversation' }); changed(); },
   'thread:delete': async id => {

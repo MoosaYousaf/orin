@@ -1,0 +1,40 @@
+# Moderates the community prompt market (electron/prompt-market.js) with no manual work: a new or edited "Prompt:"
+# issue is checked by scripts/prompt-gate.cjs and labeled "prompt" (listed in Orin) or closed and locked; every six
+# hours, prompts that users reported more than they liked are removed. Issue text is read from the event file by
+# node, never placed in a shell command. Changes made with this workflow's token do not start it again.
+name: Prompt gate
+on:
+  issues:
+    types: [opened, edited, reopened]
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: prompt-gate-${{ github.event.issue.number || 'reports' }}
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: github.event_name != 'issues' || startsWith(github.event.issue.title, 'Prompt:') || contains(github.event.issue.body, '<!-- orin-prompt -->')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/prompt-gate.cjs
+            electron/prompt-market.js
+          sparse-checkout-cone-mode: false
+      - name: Check the prompt
+        if: github.event_name == 'issues'
+        run: node scripts/prompt-gate.cjs issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Remove reported prompts
+        if: github.event_name != 'issues'
+        run: node scripts/prompt-gate.cjs reports
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,18 +1,9 @@
 import { useRef, useState } from 'react';
-import { Bookmark, Heart, Star, X, RefreshCw, Upload } from 'lucide-react';
+import { Bookmark, Heart, Star, X, RefreshCw, Upload, Flag } from 'lucide-react';
 import { call, copyText, toast, askText, askConfirm } from '../store.js';
 import { blanks, fill } from '../blanks.mjs';
 
-// Starter prompts. {{name}} is a blank: Orin asks for its value when the prompt is chosen.
-const picks = [
-  'Trace this bug from user action to the first incorrect state: {{bug}}. Reproduce it, write a failing regression test, then make the smallest fix and rerun the test.',
-  'Review the current diff for regressions. Rank findings by impact, cite file and line, and include a concrete reproduction for each. Do not edit files.',
-  'Map the path from {{UI control}} to persistent storage. Identify who owns each state transition and where cancellation or retries can lose data.',
-  'Compare two implementation approaches for {{change}} against the same constraints. Recommend one, list the tradeoffs, and outline a reversible first change. Wait before editing.',
-  'Profile {{workflow}} with a small and a large input. Identify the dominant cost, change one thing, then report before and after measurements.',
-  'Write a handoff covering the goal, decisions, files changed, tests run, remaining uncertainty, and the next useful step. Omit credentials and private data.'
-];
-const tabs = ['Picks', 'Favorites', 'Saved', 'Recent', 'Community'];
+const tabs = ['Favorites', 'Saved', 'Recent', 'Community'];
 const textOf = m => m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n');
 const clean = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -32,7 +23,7 @@ async function fillBlanks(body) {
 export function PromptLibrary({ draft, messages, insert }) {
   const modal = useRef(null);
   const [data, setData] = useState(null);
-  const [tab, setTab] = useState('Picks');
+  const [tab, setTab] = useState('Favorites');
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
   const [pack, setPack] = useState('');
@@ -61,12 +52,18 @@ export function PromptLibrary({ draft, messages, insert }) {
     try { const result = await call('prompt-market:like', item.number, on); setData(result.library); setMarket({ items: result.items }); setNotice(''); }
     catch (error) { setNotice(clean(error)); }
   };
+  // A report is a public 👎 on GitHub. Reported prompts are hidden; the prompt gate removes them for everyone.
+  const report = async item => {
+    modal.current.close();
+    if (!await askConfirm({ title: 'Report this prompt?', confirmLabel: 'Report', danger: true, message: 'Orin adds a 👎 with your GitHub account (others can see it) and hides the prompt here. Prompts with 3 or more reports, and more reports than likes, are removed from the market.' })) return;
+    try { await call('prompt-market:report', item.number); toast('Reported. The prompt is hidden.'); } catch (error) { toast(error); }
+  };
   // Publishing makes the text public on GitHub, so Orin names the place and asks first.
   const publish = async body => {
     modal.current.close();
     const title = await askText('Name the prompt for the community', body.replace(/\s+/g, ' ').trim().slice(0, 60));
     if (title === null) return;
-    if (!await askConfirm({ title: 'Publish this prompt on GitHub?', confirmLabel: 'Publish', message: 'Orin opens a public issue in the Orin repository with your GitHub account. Anyone can read it. It shows in the market after a maintainer reviews it.' })) return;
+    if (!await askConfirm({ title: 'Publish this prompt on GitHub?', confirmLabel: 'Publish', message: 'Orin opens a public issue in the Orin repository with your GitHub account. Anyone can read it. An automatic check lists it in a minute or two, or closes it with the reason.' })) return;
     try { const url = await call('prompt-market:publish', title, body); toast(url ? `Published for review: ${url}` : 'Published for review.'); } catch (error) { toast(error); }
   };
   const choose = async body => {
@@ -75,7 +72,7 @@ export function PromptLibrary({ draft, messages, insert }) {
     if (filled !== null) insert(filled);
   };
   const recent = () => [...new Set(messages.filter(m => m.role === 'user').reverse().map(textOf).filter(s => s.trim()))].slice(0, 30);
-  const source = data && ({ Picks: picks, Favorites: data.favorites, Saved: data.saved, Community: data.community }[tab] ?? recent());
+  const source = data && ({ Favorites: data.favorites, Saved: data.saved, Community: data.community }[tab] ?? recent());
   const rows = source?.filter(s => s.toLowerCase().includes(query.trim().toLowerCase()));
   return <>
     <button className="chip prompt-library-btn" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}>Prompt library</button>
@@ -89,7 +86,7 @@ export function PromptLibrary({ draft, messages, insert }) {
         <input type="search" aria-label="Search prompts" placeholder="Search prompts" value={query} onChange={e => setQuery(e.target.value)} />
         <nav>{tabs.map(name => <button key={name} aria-pressed={name === tab} onClick={() => select(name)}>{name}</button>)}</nav>
         {tab === 'Community' && <>
-          <header><small>From GitHub: prompts that a maintainer reviewed. Review the text before you send it.</small><span className="grow" />
+          <header><small>From GitHub: prompts that passed the automatic check. Review the text before you send it.</small><span className="grow" />
             <button className="icon-btn" aria-label="Reload community prompts" title="Reload" onClick={() => { setMarket(null); loadMarket(true); }}><RefreshCw size={14} /></button></header>
           {marketError ? <small role="alert">{marketError}</small> : null}
         </>}
@@ -101,6 +98,7 @@ export function PromptLibrary({ draft, messages, insert }) {
             <button className="icon-btn like-count" title="Like on GitHub" aria-label="Like on GitHub" aria-pressed={data.liked.includes(`gh#${item.number}`)} onClick={() => like(item)}><Heart size={15} /><span>{item.likes}</span></button>
             <button className="icon-btn" title="Favorite" aria-label="Favorite" aria-pressed={data.favorites.includes(item.text)} onClick={() => change('prompts:toggle', 'favorites', item.text)}><Star size={15} /></button>
             <button className="icon-btn" title="Save" aria-label="Save prompt" aria-pressed={data.saved.includes(item.text)} onClick={() => change('prompts:toggle', 'saved', item.text)}><Bookmark size={15} /></button>
+            <button className="icon-btn" title="Report" aria-label="Report" onClick={() => report(item)}><Flag size={15} /></button>
           </article>)}
           {tab === 'Community' && market && !market.items.length && !marketError ? <p>No reviewed prompts yet. Publish one from Saved.</p> : null}
           {tab === 'Community' && <>

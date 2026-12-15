@@ -1,12 +1,15 @@
 // The community prompt market on GitHub, with no server of Orin's own. A prompt is an open issue in the Orin
-// repository with the label "prompt". Only a maintainer can add a label, so a published prompt shows only after
-// review. Likes are 👍 reactions. Reading uses the public GitHub API (no sign-in); like and publish go through the
+// repository with the label "prompt". Only the prompt gate (scripts/prompt-gate.cjs, a GitHub Actions workflow) and
+// maintainers can add the label, so a published prompt shows only after the automatic check. Likes are 👍 reactions,
+// reports are 👎. Reading uses the public GitHub API (no sign-in); like and publish go through the
 // GitHub CLI (gh) with the user's own sign-in, so Orin stores no GitHub token.
 const REPO = 'MoosaYousaf/orin';
 const LABEL = 'prompt';
 const MARKER = '<!-- orin-prompt -->';
 const CACHE_MS = 10 * 60 * 1000;
 const MAX_TEXT = 50000;
+const MIN_TEXT = 20; // the prompt gate (scripts/prompt-gate.cjs) rejects shorter prompts
+const REPORTS = 3;
 
 // The prompt text of an issue body: the first fenced block after the marker, or else the whole body.
 function promptOf(body) {
@@ -24,7 +27,7 @@ function promptOf(body) {
 function bodyOf(prompt) {
   const longest = Math.max(0, ...(String(prompt).match(/`+/g) || []).map(run => run.length));
   const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${MARKER}\n${fence}text\n${prompt}\n${fence}\n\nPublished from Orin. A maintainer adds the "${LABEL}" label after review; then it shows in every Orin prompt library.`;
+  return `${MARKER}\n${fence}text\n${prompt}\n${fence}\n\nPublished from Orin. An automatic check adds the "${LABEL}" label when the prompt passes; then it shows in every Orin prompt library.`;
 }
 
 class PromptMarket {
@@ -44,8 +47,9 @@ class PromptMarket {
       if (!response.ok) throw new Error(response.status === 403 || response.status === 429 ? 'GitHub limits reads without sign-in to 60 an hour. Try again later.' : `GitHub answered ${response.status}.`);
       const issues = await response.json();
       const items = (Array.isArray(issues) ? issues : []).filter(i => !i.pull_request).map(i => ({
-        number: i.number, title: String(i.title || '').slice(0, 200), text: promptOf(i.body).slice(0, MAX_TEXT), url: i.html_url, author: i.user?.login || '', likes: Number(i.reactions?.['+1']) || 0
-      })).filter(i => i.text).sort((a, b) => b.likes - a.likes || b.number - a.number);
+        number: i.number, title: String(i.title || '').slice(0, 200), text: promptOf(i.body).slice(0, MAX_TEXT), url: i.html_url, author: i.user?.login || '', likes: Number(i.reactions?.['+1']) || 0, reports: Number(i.reactions?.['-1']) || 0
+      // A prompt that users reported more than they liked is hidden at once; the prompt gate removes it within six hours.
+      })).filter(i => i.text && !(i.reports >= REPORTS && i.reports > i.likes)).sort((a, b) => b.likes - a.likes || b.number - a.number);
       this.cache = { at: Date.now(), items };
       return { items };
     } catch (error) {
@@ -67,14 +71,21 @@ class PromptMarket {
     if (this.cache) this.cache.items = this.cache.items.map(i => (i.number === number ? { ...i, likes: Math.max(0, i.likes + (on ? 1 : -1)) } : i));
   }
 
-  // Opens a public issue with the prompt. It shows in the market after a maintainer labels it.
+  // Reports a prompt with a 👎 reaction (public on GitHub). The prompt is hidden here from now on.
+  async report(number) {
+    if (!Number.isInteger(number) || number < 1) throw new Error('Unknown prompt.');
+    await this.run(['api', '-X', 'POST', `repos/${this.repo}/issues/${number}/reactions`, '-f', 'content=-1']);
+    if (this.cache) this.cache.items = this.cache.items.filter(i => i.number !== number);
+  }
+
+  // Opens a public issue with the prompt. It shows in the market after the prompt gate labels it.
   async publish(title, prompt) {
     const name = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
     if (!name) throw new Error('Name the prompt.');
-    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_TEXT) throw new Error('Publish a prompt of up to 50,000 characters.');
+    if (typeof prompt !== 'string' || prompt.trim().length < MIN_TEXT || prompt.length > MAX_TEXT) throw new Error(`Publish a prompt of ${MIN_TEXT} to 50,000 characters.`);
     const out = await this.run(['issue', 'create', '--repo', this.repo, '--title', `Prompt: ${name}`, '--body-file', '-'], { input: bodyOf(prompt) });
     return out.match(/https:\/\/github\.com\/\S+/)?.[0] || '';
   }
 }
 
-module.exports = { PromptMarket, promptOf, bodyOf, REPO, LABEL };
+module.exports = { PromptMarket, promptOf, bodyOf, REPO, LABEL, MARKER, REPORTS };
