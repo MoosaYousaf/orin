@@ -86,6 +86,6 @@ From [WORKFLOW.md](WORKFLOW.md), re-ranked with measurements of the real data fi
 | W4 | Run review: each reply shows the files it changed and the test commands it ran, with pass or fail. | done (43e0a7b) |
 | W5 | Indexed Find and windowed rendering for long conversations. | deferred: no conversation is over the 80-message page; revisit when one passes 500 messages |
 | W6 | Storage change (database or split files). | no fix: a full save takes 16 ms on a 1.9 MB file |
-| W7 | Side-by-side comparison of two models on the same context. | needs-decision: each comparison costs two replies of plan quota |
+| W7 | Side-by-side comparison of two models on the same context. | done (this commit; user approved 2026-12-14) |
 | W9 | Context dashboard. | no fix: the usage ring already shows the context size of the last reply and the plan windows |
-| W8 | Hosted community prompt market (accounts, public likes, moderation). | needs-decision: needs a server or a public GitHub repository and a moderator; conflicts with free-only unless GitHub is used |
+| W8 | Hosted community prompt market (accounts, public likes, moderation). | ready: user chose the GitHub option (2026-12-14) |

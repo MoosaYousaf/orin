@@ -117,6 +117,17 @@ class Store {
     this.save();
     return branch;
   }
+  // A copy of the whole conversation for a comparison. It starts a new session from the transcript and leaves out
+  // the Overseer, planner-run, worktree, and comparison fields of the original.
+  copy(id, title) {
+    const original = this.thread(id);
+    const { id: _id, messages, sessionId, createdAt, updatedAt, title: _title, planner, runId, task, worktree, compare, parked, catchUp, ...settings } = original;
+    const now = Date.now();
+    const copy = { ...settings, id: crypto.randomUUID(), title: String(title).slice(0, 100), sessionId: null, replay: messages.length > 0, parked: {}, catchUp: null, messages: structuredClone(messages), createdAt: now, updatedAt: now };
+    this.data.threads.unshift(copy);
+    this.save();
+    return copy;
+  }
   upsert(collection, value) {
     const list = this.data[collection];
     const index = list.findIndex(item => item.id === value.id);

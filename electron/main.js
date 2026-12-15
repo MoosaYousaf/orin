@@ -19,6 +19,7 @@ const github = require('./github');
 const { Files, safeName, mediaType } = require('./files');
 const { Drafts } = require('./drafts');
 const { Prompts } = require('./prompts');
+const { Compare } = require('./compare');
 const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
@@ -52,7 +53,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, drafts, prompts, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
+let store, drafts, prompts, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -275,6 +276,7 @@ const handlers = {
     const threadIds = store.data.threads.filter(t => t.workspaceId === id).map(t => t.id);
     for (const run of planner.list()) if (run.workspaceId === id && !['applied', 'discarded'].includes(run.state)) await planner.discard(run.id);
     await Promise.all(threadIds.map(threadId => files.remove(threadId)));
+    for (const thread of store.data.threads.filter(t => t.workspaceId === id)) await compare.remove(thread).catch(() => {});
     store.removeWorkspace(id);
     drafts.prune(store.data.threads.map(t => t.id));
     // A project folder belongs to Orin, so it goes with the project. A code folder stays on disk.
@@ -384,11 +386,15 @@ const handlers = {
     if (thread.task != null && open(planner.runs.get(thread.runId))) throw new Error('This engineer works for a planner run. Apply or discard the run first.');
     // A planner conversation takes its open runs with it: their engineers stop and their worktrees and branches go.
     for (const run of planner.list(id)) if (open(run)) await planner.discard(run.id);
-    runner.endBackground(id); store.removeThread(id); drafts.remove(id); files.remove(id).catch(() => {}); changed();
+    runner.endBackground(id); await compare.remove(thread).catch(() => {}); store.removeThread(id); drafts.remove(id); files.remove(id).catch(() => {}); changed();
   },
   'thread:rewind': async (id, messageId, options) => { const result = await runner.rewind(id, messageId, options); changed(); send('thread-changed', { threadId: id }); if (options?.code) send('git-changed', store.thread(id).workspaceId); return result; },
   'thread:fork': (id, messageId) => { const branch = store.fork(id, messageId); changed(); return branch.id; },
   'thread:handoffs': id => runner.handoffs(id),
+  // Side-by-side comparison (electron/compare.js): the copy opens in a split pane; Apply moves its changes.
+  'compare:start': async (id, input) => { const result = await compare.start(id, input || {}); changed(); send('thread-changed', { threadId: id }); return result; },
+  'compare:changes': id => compare.changes(id),
+  'compare:apply': async id => { const result = await compare.apply(id); if (result.applied) send('git-changed', store.thread(id).workspaceId); changed(); return result; },
   'thread:settings': (id, next) => { runner.setThreadSettings(id, next); changed(); send('thread-changed', { threadId: id }); },
   'run:send': (id, message) => runner.start(id, message),
   'run:stop': id => runner.stop(id),
@@ -654,6 +660,7 @@ app.whenReady().then(() => {
     if (jobs.some(j => lastStates.get(j.id) !== j.state) || lastStates.size !== jobs.length) { lastStates.clear(); for (const j of jobs) lastStates.set(j.id, j.state); changed(); }
   } });
   runner = new Runner({ store, secrets, mcp, send, audit, files, limits, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });
   planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } } });
   runner.planner = planner;
   market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id), fixture: devEnv('ORIN_MARKET_FIXTURE') });

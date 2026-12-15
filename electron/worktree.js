@@ -100,4 +100,55 @@ async function discard(run, branches) {
   for (const branch of [...branches, run.branch]) await git(run.top, ['branch', '-D', branch]).catch(() => {});
 }
 
-module.exports = { startRun, startTask, removeTask, commitTask, changedFiles, diff, merge, apply, discard };
+// Comparison copies. A copy works in its own detached worktree that starts from the user's current files: tracked
+// changes come from `git stash create` (the user's index and files do not change), untracked files are copied in,
+// and the result is committed as the copy's base. Apply moves only the copy's changes since that base.
+const MAX_UNTRACKED = 2000, MAX_UNTRACKED_FILE = 20 * 1024 * 1024, MAX_UNTRACKED_TOTAL = 200 * 1024 * 1024;
+async function startCompare(cwd, folder) {
+  const top = await root(cwd);
+  const stash = (await git(top, ['stash', 'create']).catch(() => '')).trim();
+  const from = stash || (await git(top, ['rev-parse', 'HEAD'])).trim();
+  fs.mkdirSync(path.dirname(folder), { recursive: true });
+  await git(top, ['worktree', 'add', '--detach', folder, from]);
+  let total = 0, skipped = 0;
+  const untracked = (await git(top, ['ls-files', '-z', '--others', '--exclude-standard'])).split('\0').filter(Boolean);
+  for (const [i, rel] of untracked.entries()) {
+    const source = path.join(top, rel), stat = fs.lstatSync(source, { throwIfNoEntry: false });
+    if (!stat?.isFile()) continue;
+    if (i >= MAX_UNTRACKED || stat.size > MAX_UNTRACKED_FILE || total + stat.size > MAX_UNTRACKED_TOTAL) { skipped++; continue; }
+    total += stat.size;
+    fs.mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true });
+    fs.copyFileSync(source, path.join(folder, rel));
+  }
+  const base = await commitTask(folder, 'orin: compare base') || (await git(folder, ['rev-parse', 'HEAD'])).trim();
+  // The copy works in the same subfolder of the repository as the original conversation.
+  return { top, base, worktree: folder, cwd: path.join(folder, path.relative(top, fs.realpathSync(cwd))), skipped };
+}
+
+// The copy's changes since its base: a commit of its current files, the changed paths, and a short stat.
+async function compareChanges(c) {
+  const head = await commitTask(c.worktree, 'orin: compare result') || (await git(c.worktree, ['rev-parse', 'HEAD'])).trim();
+  if (head === c.base) return { head, files: [], stat: '' };
+  const [files, stat] = await Promise.all([changedFiles(c.worktree, c.base, head), git(c.worktree, ['diff', '--no-ext-diff', '--no-textconv', '--stat', `${c.base}..${head}`])]);
+  return { head, files, stat: stat.trim() };
+}
+
+// Applies the copy's changes to the user's files (not the index). It applies all or nothing: when a change does not
+// fit the user's current files, nothing changes and the error names the first file.
+async function applyCompare(c) {
+  const { head, files } = await compareChanges(c);
+  if (!files.length) return { applied: false, files, head, error: 'The copy changed no files.' };
+  const patch = await git(c.worktree, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', `${c.base}..${head}`], { timeout: 30000 });
+  try { await git(c.top, ['apply', '--check', '--whitespace=nowarn', '-'], { input: patch }); }
+  catch (error) { return { applied: false, files, head, error: error.message.split('\n').find(l => /error:/.test(l))?.replace(/^.*?error: /, '') || error.message.split('\n')[0] }; }
+  await git(c.top, ['apply', '--whitespace=nowarn', '-'], { input: patch });
+  return { applied: true, files, head };
+}
+
+async function removeCompare(c) {
+  await git(c.top, ['worktree', 'remove', '--force', c.worktree]).catch(() => {});
+  await git(c.top, ['worktree', 'prune']).catch(() => {});
+  fs.rmSync(c.worktree, { recursive: true, force: true });
+}
+
+module.exports = { startRun, startTask, removeTask, commitTask, changedFiles, diff, merge, apply, discard, startCompare, compareChanges, applyCompare, removeCompare };

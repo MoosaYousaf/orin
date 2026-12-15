@@ -97,8 +97,10 @@ function ConnectionGroup({ connection, query, current, onPick, note }) {
   );
 }
 
-export function ModelPicker({ thread, label, disabled, openKey }) {
-  const [open, setOpen] = useState(false);
+// onChoose turns the menu into a chooser (Compare): it opens at once, a pick calls onChoose instead of changing the
+// conversation's model, and closing without a pick calls onDismiss. The Overseer row and switch notes are left out.
+export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDismiss }) {
+  const [open, setOpen] = useState(!!onChoose);
   useOpenOn(disabled ? null : openKey, useCallback(() => setOpen(true), []));
   const [query, setQuery] = useState('');
   const all = useStore(s => s.app.connections);
@@ -106,18 +108,21 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
   // Removed families leave the menu; the conversation's own family always stays, so its model can still be changed.
   const connections = all.filter(c => !hiddenFamilies.includes(c.id) || c.id === thread.connectionId);
   const removed = all.filter(c => hiddenFamilies.includes(c.id) && c.id !== thread.connectionId).length;
-  const close = useCallback(() => { setOpen(false); setQuery(''); }, []);
+  const close = useCallback(() => { setOpen(false); setQuery(''); onDismiss?.(); }, [onDismiss]);
   const ref = useDismiss(open, close);
   const connection = connections.find(c => c.id === thread.connectionId);
   const Icon = thread.planner ? OverseerIcon : routeIcon[connection?.route] || Terminal;
   const code = useStore(s => s.app.workspaces.find(w => w.id === thread.workspaceId)?.kind === 'code');
-  const pick = guard(async (connectionId, model) => { close(); await call('thread:settings', thread.id, { connectionId, model }); });
+  const pick = guard(async (connectionId, model) => {
+    if (onChoose) { setOpen(false); setQuery(''); onChoose(connectionId, model); return; }
+    close(); await call('thread:settings', thread.id, { connectionId, model });
+  });
   // One line per family: the session it resumes or the transcript it gets. Read when the menu opens.
   const [notes, setNotes] = useState({});
-  useEffect(() => { if (open) call('thread:handoffs', thread.id).then(setNotes, () => setNotes({})); }, [open, thread.id]);
+  useEffect(() => { if (open && !onChoose) call('thread:handoffs', thread.id).then(setNotes, () => setNotes({})); }, [open, thread.id, onChoose]);
   return (
     <div className="picker" ref={ref}>
-      <button className="chip" disabled={disabled} onClick={() => setOpen(!open)} title={disabled ? 'Wait for the reply to finish' : 'Choose a model'}>
+      <button className="chip" disabled={disabled} onClick={() => (open ? close() : setOpen(true))} title={disabled ? 'Wait for the reply to finish' : onChoose ? 'Choose the model to compare with' : 'Choose a model'}>
         <Icon size={13} /> <span className="chip-label">{label}</span> <ChevronDown size={13} />
       </button>
       {open ? (
@@ -125,7 +130,7 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
           <label className="pick-search"><Search size={14} /><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search models or type a model id" /></label>
           <div className="pick-scroll">
             {/* The Overseer plans and reviews on the model chosen below; engineers make the changes. It needs a git workspace. */}
-            {!query.trim() && code ? (
+            {!query.trim() && code && !onChoose ? (
               <button className={`pick-item overseer-item ${thread.planner ? 'selected' : ''}`} onClick={guard(async () => { close(); await call('thread:settings', thread.id, { planner: !thread.planner }); })}>
                 <span className="option-text"><span className="pick-label"><Mark size={13} /> Overseer</span><span className="option-detail">{thread.planner ? 'On. The model you choose below plans and reviews. Select again to turn it off.' : 'The model you choose plans and reviews; engineers on your other plans make each change in its own git worktree.'} Claude Code, Codex, API, or local models can plan.</span></span>
                 {thread.planner ? <Check size={14} className="pick-check" /> : null}

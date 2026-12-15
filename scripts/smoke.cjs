@@ -441,7 +441,7 @@ app.whenReady().then(async () => {
     await shot(win, '1h-composer-tile');
     // The + menu: add files, then skills and commands as lists of their own.
     await click(win, '.composer-row [aria-label="Add files and more"]');
-    await until(win, `[...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent).join('|') === 'Upload files⌘U|Add from workspace@|Skills|Commands/'`, 'the + menu lists uploads, then skills and commands');
+    await until(win, `[...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent).join('|') === 'Upload files⌘U|Add from workspace@|Compare with another model…|Skills|Commands/'`, 'the + menu lists uploads, compare, then skills and commands');
     await shot(win, '1h-add-menu');
     await clickText(win, '.menu .menu-item', 'Commands');
     await until(win, `(() => { const items = [...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent); return items[0] === 'Commands' && items.includes('/rename'); })()`, 'Commands opens in place with a Back row');
@@ -812,7 +812,49 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('.sidebar .thread-row')`, 'the window loads again', 10000);
     if (!await win.webContents.executeJavaScript(`!![...document.querySelectorAll('.composer textarea')].find(t => t.value === 'draft that must survive')`)) await clickText(win, '.thread-row', 'Long thread');
     await until(win, `[...document.querySelectorAll('.composer textarea')].some(t => t.value === 'draft that must survive')`, 'a reload restores the unsent draft');
-    process.stdout.write('Smoke passed: run review, model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
+    // Compare: the same message goes to this conversation and to a copy on another model, side by side. Both run on a
+    // fake OpenAI-compatible server, so no real CLI or plan is used.
+    const fakeApi = require('node:http').createServer((req, res) => {
+      let body = '';
+      req.on('data', c => { body += c; });
+      req.on('end', () => {
+        if (req.url.endsWith('/models')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'fake-a', object: 'model' }, { id: 'fake-b', object: 'model' }] })); return; }
+        const request = JSON.parse(body || '{}');
+        if (!request.stream) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ id: 'y', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '[]' } }] })); return; }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: `Answer from ${request.model}` }, finish_reason: 'stop' }] })}\n\n`);
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise(resolve => fakeApi.listen(0, '127.0.0.1', resolve));
+    const compareIds = await win.webContents.executeJavaScript(`(async () => {
+      const connectionId = await window.orin.invoke('connection:save', { preset: 'custom', name: 'Fake API', baseURL: 'http://127.0.0.1:${fakeApi.address().port}/v1' });
+      const thread = await window.orin.invoke('thread:new', 'w1');
+      await window.orin.invoke('models:refresh', connectionId);
+      await window.orin.invoke('thread:settings', thread.id, { connectionId, model: 'fake-a' });
+      return { connectionId, threadId: thread.id };
+    })()`);
+    win.webContents.send('open-thread', compareIds.threadId);
+    await until(win, `[...document.querySelectorAll('.chip[title="Choose a model"] .chip-label')].some(l => l.textContent.includes('fake-a'))`, 'the compare conversation opens on the fake API');
+    await win.webContents.executeJavaScript(`[...document.querySelectorAll('.pane')].find(p => p.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.includes('fake-a')).querySelector('.composer textarea').focus()`);
+    await win.webContents.insertText('Compare this');
+    await win.webContents.executeJavaScript(`document.activeElement.closest('.composer-wrap').querySelector('[aria-label="Add files and more"]').click()`);
+    await until(win, `[...document.querySelectorAll('.menu .menu-item')].some(b => b.textContent.startsWith('Compare') && !b.disabled)`, 'Compare is on once the draft has text');
+    await clickText(win, '.menu .menu-item', 'Compare with another model');
+    await until(win, `[...document.querySelectorAll('.picker-pop .pick-item')].some(i => i.textContent.includes('fake-b'))`, 'Compare opens the model chooser');
+    await clickText(win, '.picker-pop .pick-item', 'fake-b');
+    await until(win, `document.querySelector('.dialog-title')?.textContent.startsWith('Compare with fake-b')`, 'Compare asks before it sends to two models');
+    await clickText(win, '.dialog .btn', 'Send to both');
+    await until(win, `[...document.querySelectorAll('.pane')].some(p => p.querySelector('.compare-strip') && p.textContent.includes('Answer from fake-b')) && [...document.querySelectorAll('.pane')].some(p => !p.querySelector('.compare-strip') && p.textContent.includes('Answer from fake-a'))`, 'both models answer side by side', 15000);
+    await shot(win, '12-compare');
+    await until(win, `[...document.querySelectorAll('.thread-row .thread-title')].some(t => t.textContent === 'Compare this · compare')`, 'the copy takes its title from the message');
+    await win.webContents.executeJavaScript(`[...document.querySelectorAll('.compare-strip .task-stop')].find(b => b.textContent === 'Apply to my folder')?.click()`);
+    await until(win, `document.querySelector('.toast')?.textContent === 'The copy changed no files.'`, 'Apply with no changes moves nothing');
+    const copyId = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.compare?.with === ${JSON.stringify(compareIds.threadId)})?.id)`);
+    if (!copyId) throw new Error('the comparison copy is not saved with its original');
+    await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);
+    fakeApi.close();
+    process.stdout.write('Smoke passed: compare, run review, model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

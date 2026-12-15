@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft } from 'lucide-react';
+import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2 } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, focusPane } from '../store.js';
+import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, openInSplit, focusPane } from '../store.js';
 import { CommandMenu, useMenuItems, trigger, builtin, BUILTINS } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
 import { PromptLibrary } from './PromptLibrary.jsx';
@@ -180,6 +180,31 @@ function TaskStrip({ threadId, tasks, running }) {
   );
 }
 
+// A comparison copy says what it compares with and where it works. With its own worktree, Apply moves its file
+// changes into the user's folder after a confirm that lists them; a change that does not fit moves nothing.
+function CompareStrip({ thread, running }) {
+  const original = useStore(s => s.app.threads.find(t => t.id === thread.compare.with));
+  const [busy, setBusy] = useState(false);
+  const apply = guard(async () => {
+    setBusy(true);
+    try {
+      const { files, stat } = await call('compare:changes', thread.id);
+      if (!files.length) { toast('The copy changed no files.'); return; }
+      if (!await askConfirm({ title: `Apply ${files.length} changed file${files.length === 1 ? '' : 's'} to your folder?`, message: stat, confirmLabel: 'Apply' })) return;
+      const result = await call('compare:apply', thread.id);
+      toast(result.applied ? `Applied ${result.files.length} file${result.files.length === 1 ? '' : 's'} to your folder.` : `Nothing applied: ${result.error}`);
+    } finally { setBusy(false); }
+  });
+  return (
+    <div className="task-strip compare-strip" role="status" aria-label="Comparison copy">
+      <div className="task-row">
+        <span className="task-name">Copy of “{original?.title || 'a deleted conversation'}” · {thread.compare.worktree ? 'edits its own git worktree' : 'read only'}</span>
+        {thread.compare.worktree ? <button className="task-stop" disabled={running || busy} onClick={apply}>Apply to my folder</button> : null}
+      </div>
+    </div>
+  );
+}
+
 export function Composer({ thread, workspace, modelLabel, navigation }) {
   const running = useStore(s => !!s.live[thread.id]);
   const tasks = useStore(s => s.tasks[thread.id]) || NO_TASKS;
@@ -313,6 +338,21 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
     if (getDraft(thread.id) === sent) update('');
     setFiles(list => list.filter(f => !sentFiles.includes(f)));
   });
+  // Compare: the same message goes to this conversation and to a copy on the chosen model, side by side.
+  const [comparing, setComparing] = useState(false);
+  const compareWith = guard(async (connectionId, model) => {
+    setComparing(false);
+    if (running || (!text.trim() && !files.length)) return;
+    const other = app.connections.find(c => c.id === connectionId);
+    const code = workspace.kind === 'code';
+    if (!await askConfirm({ title: `Compare with ${model || other?.name || 'that model'}?`, confirmLabel: 'Send to both',
+      message: `Your message goes to this conversation and to a copy on ${other?.name || 'the other model'}. The copy is one more reply on that plan or key.${code ? ' In git, the copy edits its own worktree; your folder changes only when you apply its changes. Without git, the copy is read only.' : ''}` })) return;
+    const sent = getDraft(thread.id), sentFiles = files;
+    const { copyId } = await call('compare:start', thread.id, { connectionId, model, text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })) });
+    if (getDraft(thread.id) === sent) update('');
+    setFiles(list => list.filter(f => !sentFiles.includes(f)));
+    await openInSplit(copyId).catch(() => toast('The copy is in the sidebar. Close a pane to show it here.'));
+  });
   const setting = patch => guard(() => call('thread:settings', thread.id, patch))();
   const onAccess = async id => {
     if (id === 'full' && !await askConfirm({ title: isCli ? 'Turn on full access?' : 'Allow tools without asking?', message: isCli ? 'The agent can run any tool without approval in this conversation, including outside this folder.' : 'Connected tools run without asking in this conversation.', confirmLabel: 'Turn on', danger: true })) return;
@@ -323,6 +363,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
     <div className="composer-wrap">
       <CommandMenu open={menu} items={items} index={index} onPick={choose} onHover={setIndex} />
       {waiting ? <TaskStrip threadId={thread.id} tasks={tasks} running={running} /> : null}
+      {thread.compare ? <CompareStrip thread={thread} running={running} /> : null}
       {suggestions.length && !text && !menu ? (
         <SuggestionRow suggestions={suggestions} onPick={s => { update(s); input.current?.focus(); }} />
       ) : null}
@@ -350,7 +391,9 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
       </div>
       <VoiceStatus threadId={thread.id} />
       <div className="composer-row">
-        <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onCommand={item => command(item)} />
+        <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onCommand={item => command(item)}
+          onCompare={running || waiting || thread.planner || thread.task != null || (!text.trim() && !files.length) ? null : () => setComparing(true)} />
+        {comparing ? <ModelPicker thread={thread} label="Compare with…" onChoose={compareWith} onDismiss={() => setComparing(false)} /> : null}
         <MicButton threadId={thread.id} />
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
         <PromptLibrary draft={text} messages={thread.messages} insert={body => {
@@ -375,7 +418,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
 
 // The + menu: add files, then Orin's commands and the workspace's skills and commands as lists of their own.
 // The lists open in place with a Back row, so the menu never needs a second popover.
-function AddButton({ workspace, onUpload, onMention, onCommand }) {
+function AddButton({ workspace, onUpload, onMention, onCommand, onCompare }) {
   const [anchor, setAnchor] = useState(null);
   const [page, setPage] = useState('main');
   const [commands, setCommands] = useState(null);
@@ -396,6 +439,7 @@ function AddButton({ workspace, onUpload, onMention, onCommand }) {
         {page === 'main' ? <>
           <MenuItem icon={Paperclip} hint="⌘U" onClick={run(onUpload)}>Upload files</MenuItem>
           {onMention ? <MenuItem icon={AtSign} hint="@" onClick={run(onMention)}>Add from workspace</MenuItem> : null}
+          <MenuItem icon={Columns2} disabled={!onCompare} title={onCompare ? 'Send this message to two models side by side' : 'Write a message first; not during a reply or in an Overseer run'} onClick={onCompare ? run(onCompare) : undefined}>Compare with another model…</MenuItem>
           <MenuSeparator />
           <MenuItem icon={Sparkles} more onClick={() => setPage('skills')}>Skills</MenuItem>
           <MenuItem icon={SquareSlash} more hint="/" onClick={() => setPage('commands')}>Commands</MenuItem>

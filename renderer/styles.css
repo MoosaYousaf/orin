@@ -870,3 +870,4 @@ dialog.prompt-library:not([open]) { display: none; }
 .run-file, .run-command { overflow-wrap: anywhere; color: var(--text-2); }
 .run-command code { font-size: 11.5px; }
 .run-command.failed { color: var(--danger); }
+.compare-strip .task-name { color: var(--text-2); }
