@@ -1,4 +1,5 @@
 import { DetailsQuery } from './FindBar.jsx';
+import { review, reviewText } from '../review.mjs';
 import { createContext, useContext, memo, useState, useRef, useLayoutEffect, useEffect } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -275,12 +276,34 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
         {message.signIn && onSignIn && !busy ? <SignInButton onSignIn={() => onSignIn(message)} /> : null}
         {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}
       {!message.parts.length && !message.error ? <div className="muted">No response.</div> : null}
+      <RunReview parts={message.parts} />
       {message.compact ? <div className="msg-note">Earlier turns are summarized. From here the model sees this summary and the turns after it.</div> : null}
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}
       {textOf(message) ? <div className="msg-actions start"><CopyAction message={message} /><DownloadAction message={message} /></div> : null}
     </article>
   );
 });
+
+// One closed line under a reply that used tools: files changed, commands, and the test result. Color only for the
+// test result. A click lists the files and commands.
+function RunReview({ parts }) {
+  const [open, setOpen] = useState(false);
+  const result = review(parts);
+  const base = reviewText({ ...result, testState: '' });
+  if (!base && !result.testState) return null;
+  return (
+    <div className={`run-review ${open ? 'open' : ''}`}>
+      <button className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}><ChevronRight size={13} />
+        <span>{base}</span>
+        {result.testState ? <span className={`run-tests ${result.testState.replace(' ', '-')}`}>{base ? '· ' : ''}Tests: {result.testState}</span> : null}
+      </button>
+      {open ? <div className="run-review-body">
+        {result.files.map(f => <div key={f} className="run-file">{f}</div>)}
+        {result.commands.map((c, i) => <div key={i} className={`run-command ${c.failed ? 'failed' : ''}`}><code>{c.command}</code>{c.failed ? ' · failed' : ''}</div>)}
+      </div> : null}
+    </div>
+  );
+}
 
 // The CLI's sign-in can take minutes in the browser, so the button shows that it waits.
 function SignInButton({ onSignIn }) {

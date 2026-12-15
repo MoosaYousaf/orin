@@ -856,3 +856,17 @@ dialog.prompt-library:not([open]) { display: none; }
 .thread .composer-row { flex-wrap: wrap; }
 .find-bar label { display: flex; align-items: center; gap: 3px; font-size: 12px; margin-right: 6px; }
 .find-bar label input[type=checkbox] { width: auto; accent-color: var(--accent); }
+
+/* Run review: one closed line under a reply that used tools. Color only for the test result. */
+.run-review { margin-top: 8px; font-size: 12px; color: var(--text-3); }
+.run-review .disclosure { display: flex; align-items: center; gap: 4px; color: var(--text-3); }
+.run-review .disclosure svg { transition: transform .15s; }
+.run-review.open .disclosure svg { transform: rotate(90deg); }
+.run-review .disclosure:hover { color: var(--text); }
+.run-tests.passed { color: var(--success); }
+.run-tests.failed { color: var(--danger); }
+.run-tests.not-run { color: var(--warning); }
+.run-review-body { padding: 4px 0 0 17px; display: grid; gap: 2px; }
+.run-file, .run-command { overflow-wrap: anywhere; color: var(--text-2); }
+.run-command code { font-size: 11.5px; }
+.run-command.failed { color: var(--danger); }
