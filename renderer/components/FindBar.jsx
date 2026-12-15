@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useEffect, useRef, useState } from 'react';
 import { ChevronUp, ChevronDown, X } from 'lucide-react';
 
+export const DetailsQuery = createContext('');
 const MAX = 1000;
 const BLOCK = 'p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, div, button, label, summary';
 
 // Every case-insensitive match of the query in the visible text of the window, as Ranges. A match can cross element
 // boundaries (for example **bold** text inside a sentence). Typed text is found through the composer's mirror,
-// which repeats the text of the message box behind it. Matching closed thinking and tool blocks open before scanning.
+// which repeats the text of the message box behind it.
 // opacity: false counts transparent text as visible, for text that is still fading in (a new last message starts at opacity 0).
 export function find(root, query, { opacity = true } = {}) {
   if (!root || !query) return [];
@@ -17,7 +18,7 @@ export function find(root, query, { opacity = true } = {}) {
   };
   let text = '';
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: n => (!n.data.trim() || n.parentElement?.closest('.find-bar, script, style, svg, textarea') || !visible(n.parentElement) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+    acceptNode: n => (!n.data.trim() || n.parentElement?.closest('.find-bar, .prompt-library, .ghost-rest, script, style, svg, textarea') || !visible(n.parentElement) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
   });
   // Text of inline elements (bold, code, links) joins its sentence; a boundary between blocks is a stop, so a match
   // never joins two lines, cells, or labels.
@@ -52,11 +53,17 @@ function reveal(range) {
   if (r.top < view.top + 8 || r.bottom > bottom - 8) box.scrollTop += r.top - (view.top + (bottom - view.top) / 2);
 }
 
-// Find in the window (⌘F): conversations, the sidebar, and text being typed. Matches are painted with the CSS
+// Find in the window (⌘F): the main view and text being typed. Matches are painted with the CSS
 // Custom Highlight API, so the page is not changed. Enter or ⌘G goes to the next match, Shift+Enter or ⇧⌘G to the
 // previous one, and Esc closes the bar.
-export function FindBar({ onClose }) {
+export function FindBar({ onClose, onDetails }) {
+  const [include, setInclude] = useState(false);
   const [query, setQuery] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => onDetails(include ? query.trim().toLowerCase() : ''), include ? 180 : 0);
+    return () => clearTimeout(timer);
+  }, [include, query, onDetails]);
+  useEffect(() => () => onDetails(''), [onDetails]);
   const [matches, setMatches] = useState([]);
   const [index, setIndex] = useState(0);
   const input = useRef(null);
@@ -64,16 +71,15 @@ export function FindBar({ onClose }) {
 
   // Search again when the query changes and when the window changes (new output, typing, another conversation).
   useEffect(() => {
-    const root = document.querySelector('.app');
-    window.dispatchEvent(new CustomEvent('orin-find-query', { detail: query.trim() }));
+    const root = document.querySelector('main.main');
     const run = () => { const found = find(root, query.trim()); setMatches(found); setIndex(i => (found.length ? Math.min(i, found.length - 1) : 0)); };
     jump.current = true;
     setIndex(0);
     run();
     let timer;
-    const observer = new MutationObserver(records => {
-      if (records.every(r => r.target.nodeType === 1 && r.target.closest?.('.find-bar'))) return;
-      clearTimeout(timer); timer = setTimeout(run, 150);
+    const observer = new MutationObserver(() => {
+      if (!query.trim()) return;
+      if (!timer) timer = setTimeout(() => { timer = null; run(); }, 150);
     });
     if (root) observer.observe(root, { childList: true, subtree: true, characterData: true });
     return () => { observer.disconnect(); clearTimeout(timer); };
@@ -101,13 +107,15 @@ export function FindBar({ onClose }) {
   }, []);
 
   return (
-    <div className="find-bar" role="search">
-      <input ref={input} autoFocus value={query} placeholder="Find in window" aria-label="Find in window" spellCheck={false}
+    <div className="find-bar" role="search" onKeyDown={e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
+    }}>
+      <input ref={input} autoFocus value={query} placeholder="Find in main view" aria-label="Find in window" spellCheck={false}
         onChange={e => setQuery(e.target.value)}
         onKeyDown={e => {
           if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
-          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
         }} />
+      <label title="Temporarily reveal matching tools and thinking"><input type="checkbox" checked={include} onChange={e => { setInclude(e.target.checked); jump.current = true; input.current?.focus(); }} />Details</label>
       <span className="find-count" aria-live="polite">{query.trim() ? (matches.length ? `${index + 1}/${matches.length}${matches.length >= MAX ? '+' : ''}` : 'No results') : ''}</span>
       <button className="icon-btn" title="Previous (⇧⌘G)" aria-label="Previous match" disabled={!matches.length} onClick={() => step(-1)}><ChevronUp size={15} /></button>
       <button className="icon-btn" title="Next (⌘G)" aria-label="Next match" disabled={!matches.length} onClick={() => step(1)}><ChevronDown size={15} /></button>

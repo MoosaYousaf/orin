@@ -72,3 +72,19 @@ Every known kink, fixed one by one before the next install. Status: `todo`, `don
 | B15 | Overseer phase 2: a planner (Opus or Fable) that cannot edit files and engineers of any model family in their own git worktrees. Design: `docs/superpowers/specs/2026-12-07-overseer-planner-design.md`. | v1 as in the design: one engineer at a time, budgets, run page, Apply and Discard. | L | done v1 (b944d6a, b1a4f4d; live run passed) |
 | B22 | Planner v2: up to 3 engineers at once, a reviewer from a different model family for each diff, and engineer conversations grouped under their run in the sidebar. | Two tasks run in parallel in a fake-CLI test; the reviewer's verdict appears in the result packet. | L | ready |
 | B16 | Release v0.7.0. A `v*` tag publishes a public DMG. | — | S | waiting: approved by the user for after the open kinks are fixed and the build has a few days of daily use |
+
+## Workflow plan queue (2026-12-14)
+
+From [WORKFLOW.md](WORKFLOW.md), re-ranked with measurements of the real data file (14 conversations, longest 46 messages, 1.9 MB, full save 16 ms, parse 15 ms on the 2017 i7).
+
+| ID | Item | Status |
+|---|---|---|
+| W0 | Prompt library (book), Find keeps tool and thinking blocks closed (Details box), input jumps (⌥⌘↑/↓). | done (this commit) |
+| W1 | Draft recovery: unsent text and attachments in `orin-drafts.json`; a send clears only the sent text. | done (this commit) |
+| W2 | Prompt library in main (`orin-prompts.json`, the renderer keeps no data), `{{name}}` blanks, Save as prompt on a user message. | done (this commit) |
+| W3 | Model switch preview: the model picker says what the next model gets (resume, catch-up of N turns, or a transcript replay with N omitted turns). | ready |
+| W4 | Run review: each reply shows the files it changed and the test commands it ran, with pass or fail. | ready |
+| W5 | Indexed Find and windowed rendering for long conversations. | deferred: no conversation is over the 80-message page; revisit when one passes 500 messages |
+| W6 | Storage change (database or split files). | no fix: a full save takes 16 ms on a 1.9 MB file |
+| W7 | Side-by-side comparison of two models on the same context. | needs-decision: each comparison costs two replies of plan quota |
+| W8 | Hosted community prompt market (accounts, public likes, moderation). | needs-decision: needs a server or a public GitHub repository and a moderator; conflicts with free-only unless GitHub is used |

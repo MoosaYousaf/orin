@@ -1,7 +1,8 @@
+import { DetailsQuery } from './FindBar.jsx';
 import { createContext, useContext, memo, useState, useRef, useLayoutEffect, useEffect } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChevronRight, Check, Copy, Wrench, CircleAlert, Ban, Clock, GitBranch, RotateCcw, Pencil, Download, Eye, Code, Play } from 'lucide-react';
+import { ChevronRight, Check, Copy, Bookmark, Wrench, CircleAlert, Ban, Clock, GitBranch, RotateCcw, Pencil, Download, Eye, Code, Play } from 'lucide-react';
 import { Working } from './Mark.jsx';
 import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
@@ -56,8 +57,7 @@ const Prose = memo(function Prose({ text, artifacts = false }) {
 });
 
 function Thinking({ text, live }) {
-  const [open, setOpen] = useState(false);
-  useExpandOnFind(text, setOpen);
+  const [open, setOpen] = useDisclosure(text);
   return (
     <div className={`thinking ${open ? 'open' : ''}`}>
       <button className="disclosure" onClick={() => setOpen(!open)}><ChevronRight size={13} />{live ? 'Thinking…' : 'Thought process'}</button>
@@ -67,23 +67,23 @@ function Thinking({ text, live }) {
 }
 
 const show = value => (typeof value === 'string' ? value : JSON.stringify(value, null, 2));
-function useExpandOnFind(text, setOpen) {
-  useEffect(() => {
-    const on = event => {
-      const query = String(event.detail || '').toLowerCase();
-      if (query && String(text || '').toLowerCase().includes(query)) setOpen(true);
-    };
-    window.addEventListener('orin-find-query', on);
-    return () => window.removeEventListener('orin-find-query', on);
-  }, [text, setOpen]);
+function useDisclosure(text, output) {
+  const [manual, setManual] = useState(false);
+  const [dismissed, setDismissed] = useState('');
+  const details = useContext(DetailsQuery);
+  const matches = query => String(text || '').toLowerCase().includes(query) || (output !== undefined && show(output).toLowerCase().includes(query));
+  useEffect(() => { setDismissed(''); }, [details]);
+  return [manual || !!(details && dismissed !== details && matches(details)), next => {
+    setManual(next);
+    setDismissed(next ? '' : details);
+  }];
 }
 const statusIcon = { running: null, pending: <Clock size={13} />, done: <Check size={13} />, error: <CircleAlert size={13} />, denied: <Ban size={13} /> };
 const statusLabel = { running: 'Running', pending: 'Waiting for approval', done: 'Done', error: 'Failed', denied: 'Declined' };
 
 function ToolCall({ part, live }) {
-  const [open, setOpen] = useState(false);
   const input = part.input && Object.keys(part.input).length !== 0 ? show(part.input) : '';
-  useExpandOnFind(`${input} ${part.output === undefined ? '' : show(part.output)}`, setOpen);
+  const [open, setOpen] = useDisclosure(input, part.output);
   const preview = typeof part.input === 'string' ? part.input : part.input?.command || part.input?.query || part.input?.path || part.input?.file_path || '';
   return <>
     <div className={`tool tool-${part.status}`}>
@@ -259,6 +259,7 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
           {!busy ? <Action label="Edit" onClick={() => setEditing(true)}><Pencil size={14} /></Action> : null}
           {!busy ? <Action label="Rewind" pressed={menu} onClick={() => setMenu(!menu)}><RotateCcw size={14} /></Action> : null}
           <Action label="Branch" onClick={() => onBranch(message)}><GitBranch size={14} /></Action>
+          {textOf(message).trim() ? <Action label="Save as prompt" onClick={() => call('prompts:add', 'saved', textOf(message)).then(() => toast('Saved to the prompt library.'), toast)}><Bookmark size={14} /></Action> : null}
           {menu ? <RewindMenu message={message} onRewind={onRewind} close={() => setMenu(false)} /> : null}
         </div>
       </article>

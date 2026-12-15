@@ -4,6 +4,7 @@ import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, focusPane } from '../store.js';
 import { CommandMenu, useMenuItems, trigger, builtin, BUILTINS } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
+import { PromptLibrary } from './PromptLibrary.jsx';
 import { ModelPicker, OptionPicker } from './ModelPicker.jsx';
 import { Attachments } from './Attachments.jsx';
 import { useLimits, refreshLimits, level, leftText, resetText, WARN } from '../limits.js';
@@ -130,12 +131,28 @@ export function completion(text, suggestions, messages) {
   return match ? match.slice(text.length) : '';
 }
 
-// Text drafts survive switching between conversations.
+// Drafts (text and attachments) survive switching between conversations, and a restart: main keeps a copy
+// (electron/drafts.js), written 300 ms after the last change. loadDrafts() fills them once before the first render.
 const drafts = new Map();
 const attachmentDrafts = new Map();
+const saveTimers = new Map();
+function persist(threadId) {
+  clearTimeout(saveTimers.get(threadId));
+  saveTimers.set(threadId, setTimeout(() => {
+    saveTimers.delete(threadId);
+    call('draft:set', threadId, { text: drafts.get(threadId) ?? '', files: attachmentDrafts.get(threadId) || [] }).catch(() => {});
+  }, 300));
+}
+export async function loadDrafts() {
+  const saved = await call('draft:all');
+  for (const [id, draft] of Object.entries(saved || {})) {
+    if (!drafts.has(id)) drafts.set(id, draft.text);
+    if (!attachmentDrafts.has(id) && draft.files.length) attachmentDrafts.set(id, draft.files);
+  }
+}
 // A mounted composer listens, so a draft set from outside (rewind, a suggestion) shows at once.
 export const getDraft = threadId => drafts.get(threadId) ?? '';
-export const setDraft = (threadId, text) => { drafts.set(threadId, text); window.dispatchEvent(new CustomEvent('orin-draft', { detail: threadId })); };
+export const setDraft = (threadId, text) => { drafts.set(threadId, text); persist(threadId); window.dispatchEvent(new CustomEvent('orin-draft', { detail: threadId })); };
 
 const NO_TASKS = [];
 const TASK_KIND = { local_bash: 'Shell', local_agent: 'Agent', local_workflow: 'Workflow' };
@@ -163,14 +180,14 @@ function TaskStrip({ threadId, tasks, running }) {
   );
 }
 
-export function Composer({ thread, workspace, modelLabel }) {
+export function Composer({ thread, workspace, modelLabel, navigation }) {
   const running = useStore(s => !!s.live[thread.id]);
   const tasks = useStore(s => s.tasks[thread.id]) || NO_TASKS;
   const waiting = tasks.length > 0; // settings stay fixed while the process waits for its tasks
   const app = useStore(s => s.app);
   const [text, setText] = useState(() => drafts.get(thread.id) ?? '');
   const [files, updateFiles] = useState(() => attachmentDrafts.get(thread.id) || []);
-  const setFiles = next => updateFiles(previous => { const value = typeof next === 'function' ? next(previous) : next; attachmentDrafts.set(thread.id, value); return value; }); // file parts already copied into the thread's folder
+  const setFiles = next => updateFiles(previous => { const value = typeof next === 'function' ? next(previous) : next; attachmentDrafts.set(thread.id, value); persist(thread.id); return value; }); // file parts already copied into the thread's folder
   const input = useRef(null);
   const mirror = useRef(null);
   const connection = app.connections.find(c => c.id === thread.connectionId);
@@ -179,7 +196,7 @@ export function Composer({ thread, workspace, modelLabel }) {
   const modes = app.modes[isCli ? 'cli' : 'api'].filter(m => !m.asks || preset?.asks);
   const mode = modes.find(m => m.id === thread.mode) || modes[0];
 
-  const update = value => { setText(value); drafts.set(thread.id, value); };
+  const update = value => { setText(value); drafts.set(thread.id, value); persist(thread.id); };
   // The / or @ menu follows the caret. A closed menu stays closed until the trigger word changes.
   const [menu, setMenu] = useState(null);
   const [index, setIndex] = useState(0);
@@ -290,8 +307,11 @@ export function Composer({ thread, workspace, modelLabel }) {
     const own = !files.length && builtin(text);
     if (own) { runBuiltin(own); return; }
     if (getState().voice.threadId === thread.id && getState().voice.state !== 'idle') await stopVoice({ finish: true });
-    await call('run:send', thread.id, { text: getDraft(thread.id), files: files.map(({ path, name }) => ({ path, name })) });
-    update(''); setFiles([]);
+    // Text typed while the send was on its way stays in the box; only what was sent is cleared.
+    const sent = getDraft(thread.id), sentFiles = files;
+    await call('run:send', thread.id, { text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })) });
+    if (getDraft(thread.id) === sent) update('');
+    setFiles(list => list.filter(f => !sentFiles.includes(f)));
   });
   const setting = patch => guard(() => call('thread:settings', thread.id, patch))();
   const onAccess = async id => {
@@ -333,6 +353,15 @@ export function Composer({ thread, workspace, modelLabel }) {
         <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onCommand={item => command(item)} />
         <MicButton threadId={thread.id} />
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
+        <PromptLibrary draft={text} messages={thread.messages} insert={body => {
+          setMenu(null);
+          update(text ? text + '\n\n' + body : body);
+          requestAnimationFrame(() => {
+            const el = input.current;
+            if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+          });
+        }} />
+        {navigation}
         <span className="grow" />
         <ModelPicker thread={thread} label={thread.planner ? `Overseer · ${modelLabel.split(' · ')[0]}` : modelLabel} disabled={running || waiting} openKey={`${thread.id}:model`} />
         {preset?.efforts?.length > 1 ? (

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, Fragment } from 'react';
-import { FindBar } from './components/FindBar.jsx';
+import { FindBar, DetailsQuery } from './components/FindBar.jsx';
 import { useStore, getState, setUi, focusPane, toggleFocus, equal } from './store.js';
 import { Sidebar } from './components/Sidebar.jsx';
 import { ThreadView, Home } from './components/ThreadView.jsx';
@@ -64,6 +64,7 @@ export function App() {
   const settings = useStore(s => s.ui.settings);
   const toast = useStore(s => s.toast);
   const focus = useStore(s => s.ui.focus);
+  const [details, setDetails] = useState('');
   const [finding, setFinding] = useState(false);
   // ⌘F, ⌘G, and ⇧⌘G come from the Edit menu as window events; the first ⌘F opens the bar.
   useEffect(() => {
@@ -85,12 +86,12 @@ export function App() {
   return (
     <div className={`app ${sidebar && !focus ? '' : 'no-sidebar'} ${panel && !focus ? 'with-panel' : ''} ${focus && threadId ? 'focus' : ''}`}>
       {sidebar && !focus ? <Sidebar /> : null}
-      <main className="main">{market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main>
+      <DetailsQuery.Provider value={details}><main className="main">{market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
       {panel && !focus ? <SidePanel /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
       <Viewer />
       <Dialog />
-      {finding ? <FindBar onClose={() => setFinding(false)} /> : null}
+      {finding ? <FindBar onDetails={setDetails} onClose={() => setFinding(false)} /> : null}
       {toast ? <div className="toast" role="status">{toast}</div> : null}
     </div>
   );

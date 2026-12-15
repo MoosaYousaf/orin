@@ -40,6 +40,8 @@ electron/main.js
   ├─ spend.js          estimated API spend per connection and month (tokens × models.dev price); the optional monthly limit stops new API replies
   ├─ market.js         public Market listings from the shared models.dev catalog and OpenRouter's free API (6-hour OpenRouter cache)
   ├─ search.js         sidebar message-text search with bounded excerpts and message ids
+  ├─ drafts.js         unsent composer drafts (text and attachments) per conversation in orin-drafts.json; restored at start, never sent
+  ├─ prompts.js        the prompt library in orin-prompts.json: saved, favorites, imported packs (community), likes
   ├─ planner.js        Overseer phase 2: planner runs, the planner's MCP server (127.0.0.1, one token per run), engineer choice, budgets, Apply and Discard
   ├─ worktree.js       git worktrees and branches for planner runs: integration branch, one per task, merge, apply, discard
   ├─ transfer.js       conversation export (JSON with file bytes, Markdown) and JSON import; native provider messages are left out

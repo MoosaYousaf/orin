@@ -17,6 +17,8 @@ const { cliPath, searchPath: cliSearchPath, login: cliLogin } = require('./provi
 const git = require('./git');
 const github = require('./github');
 const { Files, safeName, mediaType } = require('./files');
+const { Drafts } = require('./drafts');
+const { Prompts } = require('./prompts');
 const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
@@ -50,7 +52,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
+let store, drafts, prompts, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -136,7 +138,7 @@ function state() {
     voice: { language: store.data.preferences.voice?.language || 'en', available: speech.available() },
     local: { engine: engine.status(), downloads: downloads.list(), models: library.list() },
     desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, update },
-    modes, mcpStatus: mcp.statuses(), running: Object.keys(runner.live()), background: runner.backgroundTasks(), warning: store.warning || secrets.warning, secretsAvailable: secrets.available()
+    modes, mcpStatus: mcp.statuses(), running: Object.keys(runner.live()), background: runner.backgroundTasks(), warning: store.warning || secrets.warning || drafts.warning || prompts.warning, secretsAvailable: secrets.available()
   };
 }
 
@@ -274,6 +276,7 @@ const handlers = {
     for (const run of planner.list()) if (run.workspaceId === id && !['applied', 'discarded'].includes(run.state)) await planner.discard(run.id);
     await Promise.all(threadIds.map(threadId => files.remove(threadId)));
     store.removeWorkspace(id);
+    drafts.prune(store.data.threads.map(t => t.id));
     // A project folder belongs to Orin, so it goes with the project. A code folder stays on disk.
     if (workspace.kind === 'project' && fs.existsSync(projectsRoot()) && workspace.path.startsWith(fs.realpathSync(projectsRoot()) + path.sep)) fs.rmSync(workspace.path, { recursive: true, force: true });
     changed();
@@ -365,6 +368,15 @@ const handlers = {
     if (from.id !== to.id) store.update(id, { workspaceId, sessionId: null, replay: thread.messages.length > 0, parked: {}, catchUp: null });
     changed(); send('thread-changed', { threadId: id });
   },
+  // Unsent drafts: all of them once at start, then one write per change (coalesced in drafts.js).
+  'draft:all': () => drafts.all(store.data.threads.map(t => t.id)),
+  'draft:set': (id, draft) => { store.thread(id); drafts.set(id, draft); },
+  // The prompt library (electron/prompts.js). Each change returns the whole library.
+  'prompts:get': () => prompts.get(),
+  'prompts:toggle': (list, body) => prompts.toggle(String(list), body),
+  'prompts:add': (list, body) => prompts.add(String(list), body),
+  'prompts:import': text => prompts.import(text),
+  'prompts:remove-community': body => prompts.removeCommunity(body),
   'thread:rename': (id, title) => { store.update(id, { title: String(title).trim().slice(0, 100) || 'Conversation' }); changed(); },
   'thread:delete': async id => {
     if (runner.runs.has(id)) throw new Error('Stop the reply first.');
@@ -372,7 +384,7 @@ const handlers = {
     if (thread.task != null && open(planner.runs.get(thread.runId))) throw new Error('This engineer works for a planner run. Apply or discard the run first.');
     // A planner conversation takes its open runs with it: their engineers stop and their worktrees and branches go.
     for (const run of planner.list(id)) if (open(run)) await planner.discard(run.id);
-    runner.endBackground(id); store.removeThread(id); files.remove(id).catch(() => {}); changed();
+    runner.endBackground(id); store.removeThread(id); drafts.remove(id); files.remove(id).catch(() => {}); changed();
   },
   'thread:rewind': async (id, messageId, options) => { const result = await runner.rewind(id, messageId, options); changed(); send('thread-changed', { threadId: id }); if (options?.code) send('git-changed', store.thread(id).workspaceId); return result; },
   'thread:fork': (id, messageId) => { const branch = store.fork(id, messageId); changed(); return branch.id; },
@@ -619,6 +631,9 @@ app.whenReady().then(() => {
   secrets = new Secrets(path.join(app.getPath('userData'), 'orin-secrets.json'), safeStorage);
   mcp = new Mcp({ store, secrets, openExternal: url => shell.openExternal(url), onChange: changed });
   files = new Files(path.join(app.getPath('userData'), 'Files'), { printPdf, thumbnail });
+  drafts = new Drafts(path.join(app.getPath('userData'), 'orin-drafts.json'), { inbox: id => files.dir(id, 'in') });
+  drafts.prune(store.data.threads.map(t => t.id));
+  prompts = new Prompts(path.join(app.getPath('userData'), 'orin-prompts.json'));
   speech = new Speech({ helper: devEnv('ORIN_SPEECH_HELPER') || (app.isPackaged ? path.join(process.resourcesPath, 'orin-speech') : path.join(__dirname, '../dist/native/orin-speech')), onEvent: event => send('voice', event) });
   // Earlier versions kept Whisper models in Models/onnx-community for voice input; Apple speech recognition needs none.
   // Only that folder goes: local models live next to it in Models/<owner>__<repo>.
@@ -729,4 +744,4 @@ app.on('before-quit', event => {
     if ((win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) !== 0) { event.preventDefault(); return; }
     quitConfirmed = true;
   }
-  terminal?.closeAll(); speech?.cancel(); engine?.close(); runner?.stopAll(); planner?.close(); mcp?.closeAll(); store?.flush(); });
+  terminal?.closeAll(); speech?.cancel(); engine?.close(); runner?.stopAll(); planner?.close(); mcp?.closeAll(); store?.flush(); try { drafts?.flush(); } catch {} });

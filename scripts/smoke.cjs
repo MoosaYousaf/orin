@@ -262,6 +262,44 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.task-strip') && !document.querySelector('.dot-wait')`, 'the task strip clears');
     // The messages scroll under the composer: the scroller reaches the bottom of the pane, and space keeps the last message clear.
     await until(win, `(() => { const t = document.querySelector('.thread'), sc = t.querySelector('.scroller'), w = t.querySelector(':scope > .composer-wrap'); return Math.abs(sc.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom) < 1 && Math.abs(t.querySelector('.composer-space').offsetHeight - w.offsetHeight) < 1 && w.offsetHeight > 40; })()`, 'the scroller runs to the bottom under the composer');
+    await click(win, '[aria-label="Previous input"]');
+    await until(win, `document.querySelector('.input-jumps span')?.textContent === '1/1'`, 'jump to input');
+    const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library.dialog nav')`, 'the prompt library opens'); };
+    const clearDraft = () => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await openLibrary();
+    await clickText(win, '.prompt-library nav button', 'Recent');
+    await click(win, '.prompt-library [aria-label="Favorite"]');
+    await until(win, `document.querySelector('.prompt-library [aria-label="Favorite"]')?.getAttribute('aria-pressed') === 'true'`, 'a recent prompt becomes a favorite');
+    await clickText(win, '.prompt-library nav button', 'Favorites');
+    await click(win, '.prompt-body');
+    await until(win, `document.querySelector('.composer textarea').value.startsWith('Find every breaking')`, 'favorite inserts the recent prompt');
+    await clearDraft();
+    // A pick with a blank asks for its value, then adds the filled text.
+    await openLibrary();
+    await clickText(win, '.prompt-library nav button', 'Picks');
+    await click(win, '.prompt-body');
+    await until(win, `!!document.querySelector('form.dialog input') && document.querySelector('.dialog-title')?.textContent.includes('bug')`, 'a blank asks for its value');
+    await win.webContents.insertText('the login loop');
+    await clickText(win, '.dialog .btn', 'OK');
+    await until(win, `document.querySelector('.composer textarea').value.startsWith('Trace this bug from user action to the first incorrect state: the login loop.')`, 'the filled pick goes into the draft');
+    await clearDraft();
+    await openLibrary();
+    await clickText(win, '.prompt-library nav button', 'Community');
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('[aria-label="Prompt pack"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(t, JSON.stringify(['Pack test', 'Pack test'])); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await clickText(win, '.prompt-library .btn', 'Import');
+    await until(win, `!!document.querySelector('.prompt-library [aria-label="Like"]')`, 'the pack imports');
+    await click(win, '.prompt-library [aria-label="Like"]');
+    await until(win, `document.querySelector('.prompt-library [aria-label="Like"]')?.getAttribute('aria-pressed') === 'true'`, 'the like shows');
+    await click(win, '[aria-label="Close library"]');
+    await until(win, `!document.querySelector('.prompt-library.dialog')`, 'library closes');
+    await openLibrary();
+    await clickText(win, '.prompt-library nav button', 'Community');
+    await until(win, `document.querySelectorAll('.prompt-body').length === 1 && document.querySelector('[aria-label="Like"]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('.composer textarea').value`, 'pack import deduplicates and likes persist without changing the draft');
+    const library = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-prompts.json'), 'utf8'));
+    if (!library.community.includes('Pack test') || !library.liked.includes('Pack test') || !library.favorites.some(t => t.startsWith('Find every breaking'))) throw new Error('the prompt library is not saved in main');
+    await click(win, '[aria-label="Close library"]');
+    await click(win, '.msg.user [aria-label="Save as prompt"]');
+    await until(win, `document.querySelector('.toast')?.textContent === 'Saved to the prompt library.'`, 'a message saves as a prompt');
     // ⌘F (Edit menu) finds text in the conversation; Enter moves to the next match; Esc closes the bar.
     win.webContents.send('menu', 'find-open');
     await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find opens with its field focused');
@@ -272,21 +310,32 @@ app.whenReady().then(async () => {
     await shot(win, '1b-find');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
     await until(win, `!document.querySelector('.find-bar') && !CSS.highlights.has('orin-find')`, 'Esc closes Find and clears the highlights');
-    // A match inside closed tool output or thinking opens only its block and becomes a visible Find result.
+    // Hidden content stays closed by default. Details reveals matches temporarily.
     await until(win, `!document.querySelector('.tool-body') && !document.querySelector('.thinking-body')`, 'background blocks start closed');
     win.webContents.send('menu', 'find-open');
     await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find reopens for tool output');
     await win.webContents.insertText('fatal: not a git repository');
+    await until(win, `document.querySelector('.find-count').textContent === 'No results' && !document.querySelector('.tool-body')`, 'closed tools stay closed');
+    await click(win, '.find-bar input[type=checkbox]');
     await until(win, `document.querySelector('.tool-body')?.textContent.includes('fatal: not a git repository') && document.querySelector('.find-count')?.textContent === '1/1' && CSS.highlights.get('orin-find-current')?.size === 1`, 'Find opens closed tool output');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-    await until(win, `!document.querySelector('.find-bar')`, 'Find closes after tool result');
+    await until(win, `!document.querySelector('.find-bar, .tool-body')`, 'Find restores closed tools');
     win.webContents.send('menu', 'find-open');
     await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find reopens for thinking');
+    await click(win, '.find-bar input[type=checkbox]');
     await win.webContents.insertText('group the entries by version');
     await until(win, `document.querySelector('.thinking-body')?.textContent.includes('group the entries by version') && document.querySelector('.find-count')?.textContent === '1/1'`, 'Find opens closed thinking');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-    await until(win, `!document.querySelector('.find-bar')`, 'Find closes after thinking result');
-    // Find searches the whole window, including words being typed in the message box.
+    await until(win, `!document.querySelector('.find-bar, .thinking-body')`, 'Find restores closed thinking');
+    await click(win, '.tool-head');
+    win.webContents.send('menu', 'find-open');
+    await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find opens with a manually expanded tool');
+    await win.webContents.insertText('Quarterly table');
+    await until(win, `document.querySelector('.find-count').textContent === 'No results' && document.querySelector('.sidebar').textContent.includes('Quarterly table')`, 'Find ignores sidebar text');
+    await click(win, '[aria-label="Close find"]');
+    await until(win, `!document.querySelector('.find-bar') && !!document.querySelector('.tool-body')`, 'manually opened tools remain open');
+    await click(win, '.tool-head');
+    // Find includes words being typed in the message box.
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, 'Check the legacy notes'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     win.webContents.send('menu', 'find-open');
     await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find opens again');
@@ -649,6 +698,9 @@ app.whenReady().then(async () => {
     await shot(win, '10-focus');
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await until(win, `!document.querySelector('.app.focus') && !!document.querySelector('.sidebar') && document.querySelectorAll('.pane').length === 2`, 'Escape leaves focus mode and the panes return');
+    // The macOS full-screen transition can still be moving the window after React exits focus mode.
+    await sleep(1000);
+    win.focus();
     // Drag with real mouse input, as a user does: a press, small moves, and a release. Mid-drag, a neighbour has slid aside.
     const centre = code => win.webContents.executeJavaScript(`(() => { const r = (${code}).getBoundingClientRect(); return { x: Math.round(r.left + Math.min(40, r.width / 2)), y: Math.round(r.top + r.height / 2) }; })()`);
     const mouseDrag = async (from, to, during) => {
@@ -726,7 +778,28 @@ app.whenReady().then(async () => {
     if (!imported) throw new Error('the imported conversation is not marked to replay its transcript');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(imported)})`);
     await until(win, `[...document.querySelectorAll('.thread-row .thread-title')].filter(e => e.textContent.startsWith('Quarterly table')).length === 1`, 'the imported copy is deleted');
-    process.stdout.write('Smoke passed: home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
+    openTarget = path.join(ghBin, 'long.json');
+    fs.writeFileSync(openTarget, JSON.stringify({ format: 'orin-conversation', version: 1, title: 'Long thread',
+      messages: Array.from({ length: 90 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', parts: [text('Turn ' + i)] })) }));
+    win.webContents.send('menu', 'import');
+    await until(win, `document.querySelector('.pane .load-more') && document.querySelector('.pane .column').textContent.includes('Turn 89')`, 'long history starts paged');
+    await click(win, '.pane:has(.load-more) [aria-label="Previous input"]');
+    await until(win, `document.querySelector('.pane:has(.load-more) .input-jumps span')?.textContent === '45/45'`, 'previous selects last input');
+    await click(win, '.pane:has(.load-more) [aria-label="Next input"]');
+    await until(win, `[...document.querySelectorAll('.pane')].some(p => p.querySelector('.input-jumps span')?.textContent === '1/45' && p.querySelector('.msg.user')?.textContent.includes('Turn 0') && p.querySelector('.scroller').scrollTop < 60)`, 'next wraps to the first input beyond the initial page');
+    await win.webContents.executeJavaScript(`document.querySelector('.pane .composer textarea').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown', metaKey: true, altKey: true }))`);
+    await until(win, `document.querySelector('.input-jumps span')?.textContent === '2/45'`, 'keyboard advances to the next user input');
+    // An unsent draft survives a reload of the window (the renderer starts again; main keeps the draft).
+    await win.webContents.executeJavaScript(`document.querySelector('.pane .composer textarea').focus()`);
+    await win.webContents.insertText('draft that must survive');
+    await sleep(700);
+    const savedDrafts = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-drafts.json'), 'utf8'));
+    if (!Object.values(savedDrafts).some(d => d.text === 'draft that must survive')) throw new Error('the draft was not saved to orin-drafts.json');
+    win.webContents.reload();
+    await until(win, `!!document.querySelector('.sidebar .thread-row')`, 'the window loads again', 10000);
+    if (!await win.webContents.executeJavaScript(`!![...document.querySelectorAll('.composer textarea')].find(t => t.value === 'draft that must survive')`)) await clickText(win, '.thread-row', 'Long thread');
+    await until(win, `[...document.querySelectorAll('.composer textarea')].some(t => t.value === 'draft that must survive')`, 'a reload restores the unsent draft');
+    process.stdout.write('Smoke passed: draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

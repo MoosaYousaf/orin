@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronUp, ChevronDown, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
 import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closePane, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
 import { modelLabel } from '../labels.js';
 import { Message, LiveMessage } from './Message.jsx';
-import { find } from './FindBar.jsx';
+import { DetailsQuery, find } from './FindBar.jsx';
 import { ThreadContext } from './Files.jsx';
 import { Composer, setDraft } from './Composer.jsx';
 import { Mark } from './Mark.jsx';
@@ -41,6 +41,7 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   const focus = useStore(s => s.ui.focus);
   const app = useStore(s => s.app);
   const thread = useStore(s => s.threads[threadId]);
+  const details = useContext(DetailsQuery);
   const searchTarget = useStore(s => s.ui.searchTarget);
   const running = useStore(s => !!s.live[threadId]);
   const [count, setCount] = useState(PAGE);
@@ -48,13 +49,24 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   const column = useRef(null);
   const view = useRef(null);
   const pinned = useRef(true);
+  const [target, setTarget] = useState(null);
+  // A reflow can change scrollTop without the reader moving. Reset only on user navigation.
+  const leaveInput = () => { if (target) setTarget(null); };
+  useLayoutEffect(() => {
+    if (!target) return;
+    const box = scroller.current;
+    const row = [...column.current.querySelectorAll('.msg.user')].find(el => el.dataset.messageId === target.id);
+    if (!row || !box) return;
+    pinned.current = false;
+    box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+    row.animate([{ background: 'var(--selected)' }, { background: 'transparent' }], { duration: 950 });
+  }, [target]);
   useEffect(() => { if (!thread) loadThread(threadId); }, [threadId, thread]);
   // A sidebar text result may be older than the visible message page. Render it, open matching disclosures,
   // scroll to it, and paint its matching words without changing the saved message text.
   useLayoutEffect(() => {
     if (!searchTarget || searchTarget.threadId !== threadId || !thread) return;
     if (count !== Infinity) { setCount(Infinity); return; }
-    window.dispatchEvent(new CustomEvent('orin-find-query', { detail: searchTarget.query }));
     const frame = requestAnimationFrame(() => {
       const article = [...(column.current?.querySelectorAll('.msg') || [])].find(el => el.dataset.messageId === searchTarget.messageId);
       if (!article) return;
@@ -70,7 +82,7 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
   useLayoutEffect(() => { const el = scroller.current; if (el && pinned.current) el.scrollTop = el.scrollHeight; });
   // ⌘F (Edit menu) searches the window; earlier messages are shown, so find sees the whole conversation.
   useEffect(() => {
-    const on = e => { if (e.detail === 'open') setCount(Infinity); };
+    const on = e => { if (e.detail === 'open') { setTarget(null); setCount(Infinity); } };
     window.addEventListener('orin-find', on);
     return () => window.removeEventListener('orin-find', on);
   }, []);
@@ -119,14 +131,45 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
     const user = all.slice(0, all.findIndex(m => m.id === reply.id)).findLast(m => m.role === 'user');
     if (user) await edit(user, user.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n'));
   });
+  const inputs = thread.messages.filter(m => m.role === 'user');
+  const current = inputs.findIndex(m => m.id === target?.id);
+  const jumpInput = direction => {
+    const box = scroller.current;
+    let i = current;
+    if (i < 0) {
+      // Start at the visible page. Keep the selected ID when several rows share a scroll limit.
+      const top = box.getBoundingClientRect().top + 16;
+      const rows = [...column.current.querySelectorAll('.msg.user')];
+      const first = rows.find(row => row.getBoundingClientRect().top > top + direction * 2);
+      i = first ? inputs.findIndex(m => m.id === first.dataset.messageId) : inputs.length;
+      if (direction < 0) i--;
+      if (box.scrollHeight - box.clientHeight - box.scrollTop < 2 && direction < 0) i = inputs.length - 1;
+    } else i += direction;
+    const message = inputs[(i + inputs.length) % inputs.length];
+    const needed = thread.messages.length - thread.messages.indexOf(message);
+    if (needed > count) setCount(Math.ceil(needed / PAGE) * PAGE);
+    setTarget({ id: message.id });
+  };
+  const navigation = inputs.length > 0 && <div className="input-jumps">
+    <button className="icon-btn" aria-label="Previous input" title="Previous input (⌥⌘↑)" onClick={() => jumpInput(-1)}><ChevronUp size={14} /></button>
+    {current >= 0 && <span aria-live="polite">{current + 1}/{inputs.length}</span>}
+    <button className="icon-btn" aria-label="Next input" title="Next input (⌥⌘↓)" onClick={() => jumpInput(1)}><ChevronDown size={14} /></button>
+  </div>;
   const messages = thread.messages.slice(-count);
   return (
     <ThreadContext.Provider value={thread.id}>
-    <div className="thread" ref={view}>
+    <div className="thread" ref={view} onKeyDown={e => {
+      if (!inputs.length || !e.metaKey || !e.altKey || e.shiftKey || e.ctrlKey || !['ArrowUp', 'ArrowDown'].includes(e.key) || e.target.closest('dialog')) return;
+      e.preventDefault();
+      jumpInput(e.key === 'ArrowUp' ? -1 : 1);
+    }}>
       {focus
         ? <button className="focus-exit" title="Leave focus mode (Esc)" onClick={() => toggleFocus(false)}><Minimize2 size={14} /></button>
         : <Header thread={thread} workspace={workspace} panes={panes} index={index} />}
-      <div className="scroller" ref={scroller} onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      <div className="scroller" ref={scroller} onWheel={leaveInput}
+        onPointerDown={e => { if (e.target === scroller.current) leaveInput(); }}
+        onKeyDown={e => { if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) leaveInput(); }}
+        onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
         <div className="column" ref={column}>
           {thread.messages.length > count ? <button className="load-more" onClick={() => setCount(count + PAGE)}>Show earlier messages</button> : null}
           {!thread.messages.length && !running ? (
@@ -136,12 +179,16 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
               <p>{currentLabel} in <strong>{workspace.name}</strong>. Switch models below at any time, even mid-conversation.</p>
             </div>
           ) : null}
-          {messages.map(m => <Message key={m.id} message={m} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />)}
+          {messages.map(m => (
+            <DetailsQuery.Provider key={m.id} value={details || (searchTarget?.threadId === threadId && searchTarget.messageId === m.id ? searchTarget.query.toLowerCase() : '')}>
+              <Message message={m} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
+            </DetailsQuery.Provider>
+          ))}
           {running ? <LiveMessage threadId={threadId} modelLabel={currentLabel} /> : null}
         </div>
         <div className="composer-space" aria-hidden="true" />
       </div>
-      <Composer key={thread.id} thread={thread} workspace={workspace} modelLabel={currentLabel} />
+      <Composer key={thread.id} navigation={navigation} thread={thread} workspace={workspace} modelLabel={currentLabel} />
     </div>
     </ThreadContext.Provider>
   );
