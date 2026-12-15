@@ -79,10 +79,10 @@ From [WORKFLOW.md](WORKFLOW.md), re-ranked with measurements of the real data fi
 
 | ID | Item | Status |
 |---|---|---|
-| W0 | Prompt library (book), Find keeps tool and thinking blocks closed (Details box), input jumps (⌥⌘↑/↓). | done (this commit) |
-| W1 | Draft recovery: unsent text and attachments in `orin-drafts.json`; a send clears only the sent text. | done (this commit) |
-| W2 | Prompt library in main (`orin-prompts.json`, the renderer keeps no data), `{{name}}` blanks, Save as prompt on a user message. | done (this commit) |
-| W3 | Model switch preview: the model picker says what the next model gets (resume, catch-up of N turns, or a transcript replay with N omitted turns). | ready |
+| W0 | Prompt library (book), Find keeps tool and thinking blocks closed (Details box), input jumps (⌥⌘↑/↓). | done (19ea6c0) |
+| W1 | Draft recovery: unsent text and attachments in `orin-drafts.json`; a send clears only the sent text. | done (19ea6c0) |
+| W2 | Prompt library in main (`orin-prompts.json`, the renderer keeps no data), `{{name}}` blanks, Save as prompt on a user message. | done (19ea6c0) |
+| W3 | Model switch preview: the model picker says what the next model gets (resume, catch-up of N turns, or a transcript replay with N omitted turns). | done (this commit) |
 | W4 | Run review: each reply shows the files it changed and the test commands it ran, with pass or fail. | ready |
 | W5 | Indexed Find and windowed rendering for long conversations. | deferred: no conversation is over the 80-message page; revisit when one passes 500 messages |
 | W6 | Storage change (database or split files). | no fix: a full save takes 16 ms on a 1.9 MB file |

@@ -388,6 +388,7 @@ const handlers = {
   },
   'thread:rewind': async (id, messageId, options) => { const result = await runner.rewind(id, messageId, options); changed(); send('thread-changed', { threadId: id }); if (options?.code) send('git-changed', store.thread(id).workspaceId); return result; },
   'thread:fork': (id, messageId) => { const branch = store.fork(id, messageId); changed(); return branch.id; },
+  'thread:handoffs': id => runner.handoffs(id),
   'thread:settings': (id, next) => { runner.setThreadSettings(id, next); changed(); send('thread-changed', { threadId: id }); },
   'run:send': (id, message) => runner.start(id, message),
   'run:stop': id => runner.stop(id),

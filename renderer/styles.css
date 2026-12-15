@@ -392,6 +392,7 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .pick-route + .pick-route { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
 .pick-route-label { font-size: 10.5px; font-weight: 650; color: var(--text-3); text-transform: uppercase; letter-spacing: .07em; padding: 6px 8px 2px; }
 .pick-group-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 3px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.pick-group-note { padding: 0 8px 4px 25px; font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
 .pick-item { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px 4px 16px; border-radius: 7px; text-align: left; }
 .pick-item:hover:not(:disabled) { background: var(--hover); }
 .pick-item.selected { color: var(--accent); }

@@ -80,8 +80,8 @@ function replayParts(parts) {
 // (about 4 characters per token), at least 40,000 and at most 200,000. An unknown window counts as 128k tokens.
 const replayLimit = contextTokens => Math.min(200000, Math.max(40000, Math.round((contextTokens || 128000) * 4 * 0.25)));
 
-// Newest turns first, up to the limit. The list of changed files covers every turn, also the omitted ones.
-function transcript(messages, limit) {
+// Transcript lines, newest first, up to the limit; i is the index of the newest omitted message (-1: none omitted).
+function lastLines(messages, limit) {
   const lines = [];
   let size = 0, i = messages.length - 1;
   for (; i >= 0 && size < limit; i--) {
@@ -89,6 +89,14 @@ function transcript(messages, limit) {
     lines.unshift(line);
     size += line.length;
   }
+  return { lines, i };
+}
+// How many of the messages a transcript of this limit includes.
+const keptCount = (messages, limit) => lastLines(messages, limit).lines.length;
+
+// Newest turns first, up to the limit. The list of changed files covers every turn, also the omitted ones.
+function transcript(messages, limit) {
+  const { lines, i } = lastLines(messages, limit);
   const files = [...new Set(messages.flatMap(m => m.parts.flatMap(changedFiles)))];
   return [
     files.length ? `Files changed in this conversation: ${files.join(', ')}` : '',
@@ -120,4 +128,4 @@ function withReference(messages, reference) {
   return messages.map((m, i) => (i === first ? { ...message, content } : m));
 }
 
-module.exports = { withReference, toProvider, replayPrompt, catchUpPrompt, replayLimit, textOf, summary, COMPACT, compactPrompt, sinceCompact };
+module.exports = { withReference, toProvider, replayPrompt, catchUpPrompt, replayLimit, keptCount, textOf, summary, COMPACT, compactPrompt, sinceCompact };

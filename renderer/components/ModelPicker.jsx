@@ -36,7 +36,7 @@ export function useOpenOn(key, open) {
 const COLLAPSED = 'orin.collapsedModelGroups';
 const readCollapsed = () => { try { return new Set(JSON.parse(localStorage.getItem(COLLAPSED)) || []); } catch { return new Set(); } };
 
-function ConnectionGroup({ connection, query, current, onPick }) {
+function ConnectionGroup({ connection, query, current, onPick, note }) {
   const preset = useStore(s => s.app.presets[connection.preset]);
   const [models, setModels] = useState(preset.models || null);
   const [loading, setLoading] = useState(false);
@@ -76,6 +76,7 @@ function ConnectionGroup({ connection, query, current, onPick }) {
           {current.connectionId !== connection.id ? <button className="icon-btn sm pick-remove" title="Remove this family from the menu" aria-label={`Remove ${connection.name} from the menu`} onClick={remove}><X size={12} /></button> : null}
         </span>
       </div>
+      {note && !q ? <div className="pick-group-note" title="What the next reply on this model gets from this conversation">{note}</div> : null}
       {open ? <>
         {!connection.ready ? <div className="pick-note">{connection.detail}</div> : null}
         {connection.ready && models && !models.length && !q ? <button className="pick-item muted" onClick={load}>Load available models</button> : null}
@@ -111,6 +112,9 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
   const Icon = thread.planner ? OverseerIcon : routeIcon[connection?.route] || Terminal;
   const code = useStore(s => s.app.workspaces.find(w => w.id === thread.workspaceId)?.kind === 'code');
   const pick = guard(async (connectionId, model) => { close(); await call('thread:settings', thread.id, { connectionId, model }); });
+  // One line per family: the session it resumes or the transcript it gets. Read when the menu opens.
+  const [notes, setNotes] = useState({});
+  useEffect(() => { if (open) call('thread:handoffs', thread.id).then(setNotes, () => setNotes({})); }, [open, thread.id]);
   return (
     <div className="picker" ref={ref}>
       <button className="chip" disabled={disabled} onClick={() => setOpen(!open)} title={disabled ? 'Wait for the reply to finish' : 'Choose a model'}>
@@ -133,7 +137,7 @@ export function ModelPicker({ thread, label, disabled, openKey }) {
               return (
                 <div key={route} className="pick-route">
                   <div className="pick-route-label">{routeLabel[route]}</div>
-                  {list.map(c => <ConnectionGroup key={c.id} connection={c} query={query} current={thread} onPick={pick} />)}
+                  {list.map(c => <ConnectionGroup key={c.id} connection={c} query={query} current={thread} onPick={pick} note={notes[c.id]} />)}
                 </div>
               );
             })}

@@ -61,6 +61,7 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
 - Find (⌘F) searches the main view, including drafts. Check **Details** to reveal matching tool output and thinking temporarily. Escape closes Find and restores manually chosen disclosure states.
 - Jump between your inputs with ⌥⌘↑ and ⌥⌘↓ in the composer or use the arrows beside the book. Navigation wraps and keeps your draft.
 - Open the book between the access and model controls for starter prompts, favorites, saved prompts, and the last 30 distinct inputs in this conversation. A chosen prompt goes into the draft; it is not sent. `{{name}}` in a prompt is a blank: Orin asks for its value first. **Save as prompt** on one of your messages adds it to Saved. **Saved → Copy pack** copies one prompt to share. Paste a pack under **Community** to import it. The library is stored on this Mac (`orin-prompts.json`).
+- The model menu shows, under each model family, what the next reply gets from this conversation: its resumed session (and how many missed messages it catches up on), a new session with a transcript (and how many messages fit), or the API history.
 - Unsent drafts (text and attachments) survive a restart or a crash. Orin saves them 300 ms after the last change and never sends them by itself.
 - Sidebar search shows an excerpt from matching message text. Selecting a result scrolls to that message and highlights the match.
 - Multiple windows and keyboard shortcuts (`⌘N`, `⌘D`, `⌘K` for sidebar search, `⇧⌘F`, `⌘,`, `⌘\`).

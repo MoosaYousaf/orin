@@ -515,6 +515,11 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.icon-btn.mic.live') && !document.querySelector('.voice-status') && document.querySelector('.composer textarea').value === 'Note: Hello from en-US.'`, 'the final text replaces the partial text');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await clickText(win, '.thread-row', 'Parse the release notes');
+    // The model menu says what each family gets from this conversation before the switch.
+    await click(win, '.chip[title="Choose a model"]');
+    await until(win, `[...document.querySelectorAll('.picker-pop .pick-group-note')].some(n => /^New session with all \\d+ messages as a transcript$/.test(n.textContent))`, 'the model menu shows what a switch hands over');
+    await click(win, '.chip[title="Choose a model"]');
+    await until(win, `!document.querySelector('.picker-pop')`, 'the model menu closes');
     await click(win, '.new-chat');
     await until(win, `!!document.querySelector('.composer textarea')`, 'composer renders');
     await click(win, '.chip[title="Choose a model"]');
@@ -799,7 +804,7 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('.sidebar .thread-row')`, 'the window loads again', 10000);
     if (!await win.webContents.executeJavaScript(`!![...document.querySelectorAll('.composer textarea')].find(t => t.value === 'draft that must survive')`)) await clickText(win, '.thread-row', 'Long thread');
     await until(win, `[...document.querySelectorAll('.composer textarea')].some(t => t.value === 'draft that must survive')`, 'a reload restores the unsent draft');
-    process.stdout.write('Smoke passed: draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
+    process.stdout.write('Smoke passed: model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {
