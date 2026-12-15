@@ -385,6 +385,8 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
           />
         </div>
         {ghost || rest ? <kbd className="ghost-key" title="Press Tab to use the suggestion">Tab</kbd> : null}
+        {/* Input jumps: a rail to the right of the box in a wide pane, a small stack before Send in a narrow one (styles.css). */}
+        {navigation}
         {running
           ? <button className="send stop" title="Stop" onClick={guard(() => call('run:stop', thread.id))}><Square size={11} fill="currentColor" /></button>
           : <button className="send" title="Send (Enter)" disabled={!text.trim() && !files.length} onClick={send}><ArrowUp size={15} strokeWidth={2.4} /></button>}
@@ -395,7 +397,6 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
           onCompare={running || waiting || thread.planner || thread.task != null || (!text.trim() && !files.length) ? null : () => setComparing(true)} />
         {comparing ? <ModelPicker thread={thread} label="Compare with…" onChoose={compareWith} onDismiss={() => setComparing(false)} /> : null}
         <MicButton threadId={thread.id} />
-        {navigation}
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
         {/* Two equal gaps keep the Prompt library button in the middle between the access and model buttons. */}
         <span className="composer-gap" />

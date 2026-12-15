@@ -270,6 +270,17 @@ app.whenReady().then(async () => {
     await until(win, `(() => { const t = document.querySelector('.thread'), sc = t.querySelector('.scroller'), w = t.querySelector(':scope > .composer-wrap'); return Math.abs(sc.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom) < 1 && Math.abs(t.querySelector('.composer-space').offsetHeight - w.offsetHeight) < 1 && w.offsetHeight > 40; })()`, 'the scroller runs to the bottom under the composer');
     await click(win, '[aria-label="Previous input"]');
     await until(win, `document.querySelector('.input-jumps span')?.textContent === '1/1'`, 'jump to input');
+    // Input jumps sit on the box: up above down, on a rail right of the box in a wide pane, before Send in a narrow one.
+    const jumpPlace = `(() => { const box = document.querySelector('.composer'), j = box.querySelector(':scope > .input-jumps'); if (!j) return 'missing';
+      const b = box.getBoundingClientRect(), r = j.getBoundingClientRect(), up = j.querySelector('.jump-up').getBoundingClientRect(), down = j.querySelector('.jump-down').getBoundingClientRect();
+      if (up.bottom > down.top || Math.abs(up.left - down.left) > 1 || document.querySelector('.composer-row .input-jumps')) return 'not stacked';
+      return r.left >= b.right ? 'outside' : r.right <= box.querySelector('.send').getBoundingClientRect().left ? 'inside' : 'overlap'; })()`;
+    const paneStyle = await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText`);
+    await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText = 'flex: none; width: 1000px'`);
+    await until(win, `${jumpPlace} === 'outside'`, 'input jumps are a rail right of the box in a wide pane');
+    await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText = 'flex: none; width: 700px'`);
+    await until(win, `${jumpPlace} === 'inside'`, 'input jumps move into the box before Send in a narrow pane');
+    await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText = ${JSON.stringify(paneStyle)}`);
     await until(win, `(() => { const targets = document.getAnimations().filter(a => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)).map(a => a.effect?.target).filter(Boolean); return targets.some(t => t.classList.contains('user-bubble')) && !targets.some(t => t.classList.contains('msg')); })()`, 'the jump flash stays on the message bubble');
     const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library.dialog nav')`, 'the prompt library opens'); };
     const clearDraft = () => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
