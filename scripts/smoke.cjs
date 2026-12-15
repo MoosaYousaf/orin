@@ -63,6 +63,12 @@ fs.writeFileSync(path.join(folder, 'notes.md'), 'draft\n');
 const ghBin = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-gh-'));
 fs.copyFileSync(path.join(__dirname, '../test/fixtures/fake-gh.cjs'), path.join(ghBin, 'gh')); fs.chmodSync(path.join(ghBin, 'gh'), 0o755);
 process.env.PATH = `${ghBin}${path.delimiter}${process.env.PATH}`;
+// The prompt market reads open issues from a fake GitHub API (main reads ORIN_PROMPT_MARKET_BASE at each list).
+const fakeGitHub = require('node:http').createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(req.url.startsWith('/repos/MoosaYousaf/orin/issues?labels=prompt') ? [{ number: 21, title: 'Prompt: Explain a stack trace', body: '<!-- orin-prompt -->\n```text\nExplain this stack trace step by step.\n```', html_url: 'https://github.com/MoosaYousaf/orin/issues/21', user: { login: 'sam' }, reactions: { '+1': 2 } }] : []));
+});
+fakeGitHub.listen(0, '127.0.0.1', () => { process.env.ORIN_PROMPT_MARKET_BASE = `http://127.0.0.1:${fakeGitHub.address().port}`; });
 process.env.FAKE_GH_LOG = path.join(ghBin, 'log'); process.env.FAKE_GH_STATE = path.join(ghBin, 'state.json');
 fs.writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify({ pr: { number: 12, title: 'Parse breaking changes from the changelog', url: 'https://github.com/example/orin/pull/12', state: 'OPEN', isDraft: false, reviewDecision: 'CHANGES_REQUESTED', headRefName: 'feature/parser', baseRefName: 'main', author: { login: 'me' }, updatedAt: '2026-10-29T00:00:00Z' } }));
 // Fixed plan limits: the session window is fine, the week is near its cap.
@@ -294,13 +300,28 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.prompt-library.dialog')`, 'library closes');
     await openLibrary();
     await clickText(win, '.prompt-library nav button', 'Community');
-    await until(win, `document.querySelectorAll('.prompt-body').length === 1 && document.querySelector('[aria-label="Like"]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('.composer textarea').value`, 'pack import deduplicates and likes persist without changing the draft');
+    await until(win, `document.querySelectorAll('.prompt-library article:not(.market-prompt) .prompt-body').length === 1 && document.querySelector('[aria-label="Like"]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('.composer textarea').value`, 'pack import deduplicates and likes persist without changing the draft');
+    // The GitHub market: reviewed prompts with their likes; a like goes through gh and counts at once.
+    await until(win, `document.querySelector('.market-prompt .prompt-body')?.textContent.startsWith('Explain a stack trace') && document.querySelector('.market-prompt .like-count')?.textContent === '2'`, 'the community market lists a reviewed prompt with its likes');
+    await click(win, '.market-prompt .like-count');
+    await until(win, `document.querySelector('.market-prompt .like-count')?.textContent === '3' && document.querySelector('.market-prompt .like-count').getAttribute('aria-pressed') === 'true'`, 'a like on GitHub counts');
+    if (!fs.readFileSync(process.env.FAKE_GH_LOG, 'utf8').includes('"repos/MoosaYousaf/orin/issues/21/reactions"')) throw new Error('the like did not go through gh');
     await shot(win, '1c-library');
     const library = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-prompts.json'), 'utf8'));
     if (!library.community.includes('Pack test') || !library.liked.includes('Pack test') || !library.favorites.some(t => t.startsWith('Find every breaking'))) throw new Error('the prompt library is not saved in main');
     await click(win, '[aria-label="Close library"]');
     await click(win, '.msg.user [aria-label="Save as prompt"]');
     await until(win, `document.querySelector('.toast')?.textContent === 'Saved to the prompt library.'`, 'a message saves as a prompt');
+    // Publish asks for a name, says the text becomes public, then opens an issue through gh.
+    await openLibrary();
+    await clickText(win, '.prompt-library nav button', 'Saved');
+    await click(win, '.prompt-library [aria-label="Publish"]');
+    await until(win, `document.querySelector('form.dialog .dialog-title')?.textContent.startsWith('Name the prompt')`, 'publish asks for a name');
+    await clickText(win, '.dialog .btn', 'OK');
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Publish this prompt on GitHub?'`, 'publish says the prompt becomes public');
+    await clickText(win, '.dialog .btn', 'Publish');
+    await until(win, `document.querySelector('.toast')?.textContent === 'Published for review: https://github.com/MoosaYousaf/orin/issues/99'`, 'publish opens a GitHub issue');
+    if (!fs.readFileSync(process.env.FAKE_GH_LOG, 'utf8').split('\n').some(l => l.includes('"issue","create"') && l.includes('orin-prompt'))) throw new Error('publish did not send the prompt body to gh');
     // ⌘F (Edit menu) finds text in the conversation; Enter moves to the next match; Esc closes the bar.
     win.webContents.send('menu', 'find-open');
     await until(win, `document.activeElement?.matches('.find-bar input')`, 'Find opens with its field focused');
@@ -854,7 +875,7 @@ app.whenReady().then(async () => {
     if (!copyId) throw new Error('the comparison copy is not saved with its original');
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);
     fakeApi.close();
-    process.stdout.write('Smoke passed: compare, run review, model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
+    process.stdout.write('Smoke passed: prompt market, compare, run review, model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

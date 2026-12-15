@@ -20,6 +20,7 @@ const { Files, safeName, mediaType } = require('./files');
 const { Drafts } = require('./drafts');
 const { Prompts } = require('./prompts');
 const { Compare } = require('./compare');
+const { PromptMarket } = require('./prompt-market');
 const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
@@ -53,7 +54,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, drafts, prompts, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -379,6 +380,15 @@ const handlers = {
   'prompts:add': (list, body) => prompts.add(String(list), body),
   'prompts:import': text => prompts.import(text),
   'prompts:remove-community': body => prompts.removeCommunity(body),
+  // The GitHub prompt market (electron/prompt-market.js). A like is also kept in the library as "gh#<issue>".
+  'prompt-market:list': refresh => promptMarket.list({ refresh: !!refresh }),
+  'prompt-market:like': async (number, on) => {
+    await promptMarket.like(Number(number), !!on);
+    const key = `gh#${Number(number)}`;
+    if (prompts.get().liked.includes(key) !== !!on) prompts.toggle('liked', key);
+    return { library: prompts.get(), ...(await promptMarket.list()) };
+  },
+  'prompt-market:publish': (title, text) => { audit('prompt-published', { repo: promptMarket.repo }); return promptMarket.publish(title, text); },
   'thread:rename': (id, title) => { store.update(id, { title: String(title).trim().slice(0, 100) || 'Conversation' }); changed(); },
   'thread:delete': async id => {
     if (runner.runs.has(id)) throw new Error('Stop the reply first.');
@@ -641,6 +651,7 @@ app.whenReady().then(() => {
   drafts = new Drafts(path.join(app.getPath('userData'), 'orin-drafts.json'), { inbox: id => files.dir(id, 'in') });
   drafts.prune(store.data.threads.map(t => t.id));
   prompts = new Prompts(path.join(app.getPath('userData'), 'orin-prompts.json'));
+  promptMarket = new PromptMarket({ run: (args, options) => github.gh(os.homedir(), args, options), base: () => devEnv('ORIN_PROMPT_MARKET_BASE') || 'https://api.github.com' });
   speech = new Speech({ helper: devEnv('ORIN_SPEECH_HELPER') || (app.isPackaged ? path.join(process.resourcesPath, 'orin-speech') : path.join(__dirname, '../dist/native/orin-speech')), onEvent: event => send('voice', event) });
   // Earlier versions kept Whisper models in Models/onnx-community for voice input; Apple speech recognition needs none.
   // Only that folder goes: local models live next to it in Models/<owner>__<repo>.

@@ -23,4 +23,9 @@ else if (a === 'pr' && b === 'create') {
   chat: { entitlement: 200, remaining: 30, percent_remaining: 15, unlimited: false }, completions: { entitlement: 2000, remaining: 2000, percent_remaining: 100, unlimited: false },
   premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 0, unlimited: false } } }));
 else if (a === 'pr' && b === 'checkout') process.stdout.write('Switched\n');
+// The prompt market: likes are reactions, publishing opens an issue.
+else if (a === 'api' && args[1] === 'user') process.stdout.write('me\n');
+else if (a === 'api' && /\/reactions$/.test(args.at(-2) || '') && args.includes('--paginate')) process.stdout.write(JSON.stringify([{ id: 5, content: '+1', user: { login: 'me' } }]));
+else if (a === 'api' && /\/reactions(\/\d+)?$/.test(args.find(x => x.startsWith('repos/')) || '')) process.stdout.write('{}');
+else if (a === 'issue' && b === 'create') process.stdout.write('https://github.com/MoosaYousaf/orin/issues/99\n');
 else { process.stderr.write(`unknown command ${args.join(' ')}\n`); process.exit(2); }

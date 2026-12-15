@@ -42,6 +42,7 @@ electron/main.js
   ├─ search.js         sidebar message-text search with bounded excerpts and message ids
   ├─ compare.js        side-by-side comparison: a copy of the conversation on another model, its own worktree (worktree.startCompare), Apply
   ├─ drafts.js         unsent composer drafts (text and attachments) per conversation in orin-drafts.json; restored at start, never sent
+  ├─ prompt-market.js  community prompts on GitHub: open issues labeled "prompt" in the Orin repository (public API read), likes as reactions and publish through gh
   ├─ prompts.js        the prompt library in orin-prompts.json: saved, favorites, imported packs (community), likes
   ├─ planner.js        Overseer phase 2: planner runs, the planner's MCP server (127.0.0.1, one token per run), engineer choice, budgets, Apply and Discard
   ├─ worktree.js       git worktrees and branches for planner runs: integration branch, one per task, merge, apply, discard
