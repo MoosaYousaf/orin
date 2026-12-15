@@ -295,6 +295,7 @@ app.whenReady().then(async () => {
     await openLibrary();
     await clickText(win, '.prompt-library nav button', 'Community');
     await until(win, `document.querySelectorAll('.prompt-body').length === 1 && document.querySelector('[aria-label="Like"]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('.composer textarea').value`, 'pack import deduplicates and likes persist without changing the draft');
+    await shot(win, '1c-library');
     const library = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-prompts.json'), 'utf8'));
     if (!library.community.includes('Pack test') || !library.liked.includes('Pack test') || !library.favorites.some(t => t.startsWith('Find every breaking'))) throw new Error('the prompt library is not saved in main');
     await click(win, '[aria-label="Close library"]');
@@ -518,12 +519,14 @@ app.whenReady().then(async () => {
     // The model menu says what each family gets from this conversation before the switch.
     await click(win, '.chip[title="Choose a model"]');
     await until(win, `[...document.querySelectorAll('.picker-pop .pick-group-note')].some(n => /^New session with all \\d+ messages as a transcript$/.test(n.textContent))`, 'the model menu shows what a switch hands over');
+    await shot(win, '2a-handoff');
     await click(win, '.chip[title="Choose a model"]');
     await until(win, `!document.querySelector('.picker-pop')`, 'the model menu closes');
     // A reply that used tools ends with a closed review line; a click lists its commands.
     await until(win, `[...document.querySelectorAll('.run-review')].some(r => r.textContent === '1 command, 1 failed' && !r.querySelector('.run-review-body'))`, 'a reply shows its review line, closed');
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('.run-review')].find(r => r.textContent === '1 command, 1 failed').querySelector('button').click()`);
     await until(win, `document.querySelector('.run-review.open .run-command.failed code')?.textContent === 'git log --oneline -5'`, 'the review line lists the failed command');
+    await shot(win, '2b-review');
     await win.webContents.executeJavaScript(`document.querySelector('.run-review.open button').click()`);
     await click(win, '.new-chat');
     await until(win, `!!document.querySelector('.composer textarea')`, 'composer renders');
