@@ -365,15 +365,7 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .composer textarea::placeholder { color: var(--text-3); }
 .composer-row { display: flex; align-items: center; gap: 4px; margin: 6px 2px 0; }
 .composer-gap { flex: 1 1 0; }
-/* The one raised control in the row: Send is the only filled one, so the library stands out without the accent. */
-.prompt-library-btn { flex: none; white-space: nowrap; height: 30px; padding: 0 14px 0 12px; gap: 7px; border-radius: 9px; color: var(--text); font-weight: 500; background: var(--raised); border: 1px solid var(--border-strong);
-  box-shadow: inset 0 -1px 0 rgba(15, 20, 25, .06), 0 1px 2px rgba(15, 20, 25, .08), 0 3px 10px rgba(15, 20, 25, .07); transition: border-color .12s, transform .08s, box-shadow .12s; }
-.chip.prompt-library-btn:hover:not(:disabled) { background: var(--raised); color: var(--text); border-color: var(--text-3); }
-.prompt-library-btn:active { transform: translateY(1px); box-shadow: 0 1px 2px rgba(15, 20, 25, .08); }
-@media (prefers-color-scheme: dark) {
-  .prompt-library-btn { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 1px 0 rgba(0, 0, 0, .35), 0 3px 10px rgba(0, 0, 0, .28); }
-  .prompt-library-btn:active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
-}
+.prompt-library-btn { flex: none; white-space: nowrap; }
 .composer-row .picker-pop { left: auto; right: 0; }
 .composer-row > label.icon-btn { cursor: default; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--text-2); max-width: 300px; }

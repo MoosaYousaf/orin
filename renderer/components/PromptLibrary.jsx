@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Bookmark, BookOpen, Heart, Star, X, RefreshCw, Upload, Flag } from 'lucide-react';
+import { Bookmark, LibraryBig, Heart, Star, X, RefreshCw, Upload, Flag } from 'lucide-react';
 import { call, copyText, toast, askText, askConfirm } from '../store.js';
 import { blanks, fill } from '../blanks.mjs';
 
@@ -75,7 +75,7 @@ export function PromptLibrary({ draft, messages, insert }) {
   const source = data && ({ Favorites: data.favorites, Saved: data.saved, Community: data.community }[tab] ?? recent());
   const rows = source?.filter(s => s.toLowerCase().includes(query.trim().toLowerCase()));
   return <>
-    <button className="chip prompt-library-btn" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}><BookOpen size={14} aria-hidden="true" />Prompt library</button>
+    <button className="chip prompt-library-btn" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}><LibraryBig size={14} aria-hidden="true" />Prompt library</button>
     <dialog className={data ? 'prompt-library dialog' : 'prompt-library'} ref={modal} aria-label="Prompt library" onClose={() => setData(null)}
       onClick={e => { if (e.target === modal.current) modal.current.close(); }}>
       {data && <section>
