@@ -364,7 +364,6 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .composer .ghost-rest { color: var(--text-3); }
 .composer textarea::placeholder { color: var(--text-3); }
 .composer-row { display: flex; align-items: center; gap: 4px; margin: 6px 2px 0; }
-.composer-gap { flex: 1 1 0; }
 .prompt-library-btn { flex: none; white-space: nowrap; }
 .composer-row .picker-pop { left: auto; right: 0; }
 .composer-row > label.icon-btn { cursor: default; }
@@ -853,28 +852,8 @@ dialog.prompt-library:not([open]) { display: none; }
 .prompt-list { flex: 1; overflow: auto; }
 .prompt-list article { border-top: 1px solid var(--border); padding: 6px 0; align-items: flex-start; }
 .prompt-body { flex: 1; min-width: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; padding: 6px; border-radius: 6px; user-select: text; }
-/* Input jumps, up above down. Narrow pane or focus mode: a small stack before Send, the count at its left. */
-.composer { position: relative; }
-.composer .input-jumps { display: grid; grid-template-areas: "n up" "n down"; align-items: center; gap: 2px 6px; align-self: center; flex: none; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text-3); }
-.input-jumps .jump-up { grid-area: up; }
-.input-jumps .jump-down { grid-area: down; }
-.input-jumps span { grid-area: n; text-align: center; }
-.input-jumps .icon-btn { width: 34px; height: 22px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); }
-.input-jumps .icon-btn:hover:not(:disabled) { background: var(--raised); }
-.input-jumps .icon-btn svg { width: 16px; height: 16px; }
-/* The stack is taller than one line of text: center the line, the stack, and Send on each other. */
-.composer:has(> .input-jumps) { align-items: center; }
-/* A wide pane has room right of the box: large buttons on a rail, the count between them. */
-@container (min-width: 900px) {
-  .composer:has(> .input-jumps) { align-items: flex-end; }
-  .composer .input-jumps { position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%); grid-template-areas: "up" "n" "down"; gap: 3px; }
-  .input-jumps .icon-btn { width: 36px; height: 30px; border-radius: 9px; }
-  .input-jumps .icon-btn svg { width: 19px; height: 19px; }
-}
-.app.focus .composer:has(> .input-jumps) { align-items: center; }
-.app.focus .composer .input-jumps { position: static; transform: none; grid-template-areas: "n up" "n down"; gap: 2px 6px; }
-.app.focus .input-jumps .icon-btn { width: 34px; height: 22px; border-radius: 7px; }
-.app.focus .input-jumps .icon-btn svg { width: 16px; height: 16px; }
+.input-jumps { gap: 0; font-variant-numeric: tabular-nums; }
+.input-jumps .icon-btn { width: 23px; }
 .thread .composer-row { flex-wrap: wrap; }
 .find-bar label { display: flex; align-items: center; gap: 3px; font-size: 12px; margin-right: 6px; }
 .find-bar label input[type=checkbox] { width: auto; accent-color: var(--accent); }

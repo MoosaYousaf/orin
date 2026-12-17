@@ -153,9 +153,9 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
     setTarget({ id: message.id });
   };
   const navigation = inputs.length > 0 && <div className="input-jumps">
-    <button className="icon-btn jump-up" aria-label="Previous input" title="Previous input (⌥⌘↑)" onClick={() => jumpInput(-1)}><ChevronUp size={18} /></button>
+    <button className="icon-btn" aria-label="Previous input" title="Previous input (⌥⌘↑)" onClick={() => jumpInput(-1)}><ChevronUp size={14} /></button>
     {current >= 0 && <span aria-live="polite">{current + 1}/{inputs.length}</span>}
-    <button className="icon-btn jump-down" aria-label="Next input" title="Next input (⌥⌘↓)" onClick={() => jumpInput(1)}><ChevronDown size={18} /></button>
+    <button className="icon-btn" aria-label="Next input" title="Next input (⌥⌘↓)" onClick={() => jumpInput(1)}><ChevronDown size={14} /></button>
   </div>;
   const messages = thread.messages.slice(-count);
   return (

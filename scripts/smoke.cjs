@@ -270,24 +270,16 @@ app.whenReady().then(async () => {
     await until(win, `(() => { const t = document.querySelector('.thread'), sc = t.querySelector('.scroller'), w = t.querySelector(':scope > .composer-wrap'); return Math.abs(sc.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom) < 1 && Math.abs(t.querySelector('.composer-space').offsetHeight - w.offsetHeight) < 1 && w.offsetHeight > 40; })()`, 'the scroller runs to the bottom under the composer');
     await click(win, '[aria-label="Previous input"]');
     await until(win, `document.querySelector('.input-jumps span')?.textContent === '1/1'`, 'jump to input');
-    // Input jumps sit on the box: up above down, on a rail right of the box in a wide pane, before Send in a narrow one.
-    const jumpPlace = `(() => { const box = document.querySelector('.composer'), j = box.querySelector(':scope > .input-jumps'); if (!j) return 'missing';
-      const b = box.getBoundingClientRect(), r = j.getBoundingClientRect(), up = j.querySelector('.jump-up').getBoundingClientRect(), down = j.querySelector('.jump-down').getBoundingClientRect();
-      if (up.bottom > down.top || Math.abs(up.left - down.left) > 1 || document.querySelector('.composer-row .input-jumps')) return 'not stacked';
-      return r.left >= b.right ? 'outside' : r.right <= box.querySelector('.send').getBoundingClientRect().left ? 'inside' : 'overlap'; })()`;
-    const paneStyle = await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText`);
-    await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText = 'flex: none; width: 1000px'`);
-    await until(win, `${jumpPlace} === 'outside'`, 'input jumps are a rail right of the box in a wide pane');
-    await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText = 'flex: none; width: 700px'`);
-    await until(win, `${jumpPlace} === 'inside'`, 'input jumps move into the box before Send in a narrow pane');
-    await win.webContents.executeJavaScript(`document.querySelector('.pane').style.cssText = ${JSON.stringify(paneStyle)}`);
     await until(win, `(() => { const targets = document.getAnimations().filter(a => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)).map(a => a.effect?.target).filter(Boolean); return targets.some(t => t.classList.contains('user-bubble')) && !targets.some(t => t.classList.contains('msg')); })()`, 'the jump flash stays on the message bubble');
     const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library.dialog nav')`, 'the prompt library opens'); };
     const clearDraft = () => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    // The Prompt library button is text, in the middle between the access and model buttons.
+    // Prompt library sits left, right after the access button, with its drawn bookshelf and the label. The input jumps
+    // sit beside it in the row, and a spacer pushes the model button to the right.
     await until(win, `(() => { const row = document.querySelector('.pane .composer-row') || document.querySelector('.composer-row'); const r = s => row.querySelector(s).getBoundingClientRect();
-      const access = r('[aria-label="Access mode"]'), model = r('.chip[title="Choose a model"]'), book = r('[aria-label="Prompt library"]');
-      return row.querySelector('[aria-label="Prompt library"]').textContent === 'Prompt library' && Math.abs((book.left + book.right) / 2 - (access.right + model.left) / 2) < 1.5; })()`, 'the Prompt library button is centered between access and model');
+      const access = r('[aria-label="Access mode"]'), book = r('[aria-label="Prompt library"]'), jumps = r('.input-jumps'), model = r('.chip[title="Choose a model"]');
+      const button = row.querySelector('[aria-label="Prompt library"]'), middle = b => (b.top + b.bottom) / 2;
+      return button.textContent === 'Prompt library' && !!button.querySelector('svg.bookshelf-icon') && Math.abs(middle(book) - middle(access)) < 2 && Math.abs(middle(jumps) - middle(book)) < 2
+        && book.left >= access.right && book.left - access.right < 8 && jumps.left >= book.right && jumps.left - book.right < 8 && model.left - jumps.right > 8; })()`, 'Prompt library sits after access, with the input jumps beside it');
     await openLibrary();
     await clickText(win, '.prompt-library nav button', 'Recent');
     await click(win, '.prompt-library [aria-label="Favorite"]');

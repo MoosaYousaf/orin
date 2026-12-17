@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Bookmark, LibraryBig, Heart, Star, X, RefreshCw, Upload, Flag } from 'lucide-react';
+import { Bookmark, Heart, Star, X, RefreshCw, Upload, Flag } from 'lucide-react';
 import { call, copyText, toast, askText, askConfirm } from '../store.js';
 import { blanks, fill } from '../blanks.mjs';
 
@@ -20,6 +20,20 @@ async function fillBlanks(body) {
 
 // The book between the access and model controls. The library lives in main (electron/prompts.js);
 // Recent comes from this conversation's own messages.
+// A bookcase with one shelf: two books stand and one leans on the top shelf, two stand below. It is drawn on a
+// 16-unit grid with lines on pixel centers, so it stays sharp at 16 px on a 1x display. The stroke matches a
+// 16 px Lucide icon (2 units on 24 = 1.33 px).
+function BookshelfIcon() {
+  return (
+    <svg className="bookshelf-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.33" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="13" height="13" rx="1" />
+      <path d="M1.5 8.5h13" />
+      <path d="M4.5 4v4.5" /><path d="M7.5 4.5v4" /><path d="m9.5 4.5 2 4" />
+      <path d="M8.5 11v3.5" /><path d="M11.5 11.5v3" />
+    </svg>
+  );
+}
+
 export function PromptLibrary({ draft, messages, insert }) {
   const modal = useRef(null);
   const [data, setData] = useState(null);
@@ -75,7 +89,7 @@ export function PromptLibrary({ draft, messages, insert }) {
   const source = data && ({ Favorites: data.favorites, Saved: data.saved, Community: data.community }[tab] ?? recent());
   const rows = source?.filter(s => s.toLowerCase().includes(query.trim().toLowerCase()));
   return <>
-    <button className="chip prompt-library-btn" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}><LibraryBig size={14} aria-hidden="true" />Prompt library</button>
+    <button className="chip prompt-library-btn" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}><BookshelfIcon />Prompt library</button>
     <dialog className={data ? 'prompt-library dialog' : 'prompt-library'} ref={modal} aria-label="Prompt library" onClose={() => setData(null)}
       onClick={e => { if (e.target === modal.current) modal.current.close(); }}>
       {data && <section>
