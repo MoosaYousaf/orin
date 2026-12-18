@@ -42,7 +42,7 @@ function UsageRing({ thread, preset }) {
   const r = 6.5;
   return (
     <>
-      {nearest ? <span className={`limit-warn ${level(nearest.used)}`}>{nearest.label.replace(/ \(.*\)$/, '')}: {leftText(nearest)}</span> : null}
+      {nearest ? <span className={`limit-warn ${level(nearest.used)}`}><span className="limit-name">{nearest.label.replace(/ \(.*\)$/, '')}: </span>{leftText(nearest)}</span> : null}
       <span className={`usage-ring ${tone}`} aria-label={label} role="img" tabIndex={0} onMouseEnter={() => cli && refreshLimits(thread.connectionId, cli)}>
         <svg width="18" height="18" viewBox="0 0 18 18">
           <circle cx="9" cy="9" r={r} className="usage-track" />
@@ -65,6 +65,34 @@ function UsageRing({ thread, preset }) {
       </span>
     </>
   );
+}
+
+// The row under the box stays on one line. Each level hides one more item (`.composer-row[data-c1]` to `[data-c9]` in
+// styles.css). fit() measures the items at full width and picks the lowest level at which they all fit, so nothing
+// is hidden or cut while there is room. Past the last level the pickers get short (the model first).
+const ROW_LEVELS = 9;
+function useFitRow() {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const row = ref.current;
+    if (!row) return;
+    const set = level => { for (let i = 1; i <= ROW_LEVELS; i++) row.toggleAttribute(`data-c${i}`, i <= level); };
+    const overflows = () => { const right = row.getBoundingClientRect().right + 0.5; return [...row.children].some(child => child.getBoundingClientRect().right > right); };
+    const fit = () => {
+      row.setAttribute('data-measure', '');
+      let level = 0;
+      set(0);
+      while (level < ROW_LEVELS && overflows()) set(++level);
+      row.removeAttribute('data-measure');
+    };
+    fit();
+    // Width changes, and label changes (model, access, effort, the limit warning, the input count).
+    const resize = new ResizeObserver(fit), mutation = new MutationObserver(fit);
+    resize.observe(row);
+    mutation.observe(row, { childList: true, subtree: true, characterData: true });
+    return () => { resize.disconnect(); mutation.disconnect(); };
+  }, []);
+  return ref;
 }
 
 // Voice input with one button: a click starts and the next click stops; a press longer than HOLD_MS is
@@ -206,6 +234,7 @@ function CompareStrip({ thread, running }) {
 }
 
 export function Composer({ thread, workspace, modelLabel, navigation }) {
+  const row = useFitRow();
   const running = useStore(s => !!s.live[thread.id]);
   const tasks = useStore(s => s.tasks[thread.id]) || NO_TASKS;
   const waiting = tasks.length > 0; // settings stay fixed while the process waits for its tasks
@@ -390,7 +419,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
           : <button className="send" title="Send (Enter)" disabled={!text.trim() && !files.length} onClick={send}><ArrowUp size={15} strokeWidth={2.4} /></button>}
       </div>
       <VoiceStatus threadId={thread.id} />
-      <div className="composer-row">
+      <div className="composer-row" ref={row}>
         <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onCommand={item => command(item)}
           onCompare={running || waiting || thread.planner || thread.task != null || (!text.trim() && !files.length) ? null : () => setComparing(true)} />
         {comparing ? <ModelPicker thread={thread} label="Compare with…" onChoose={compareWith} onDismiss={() => setComparing(false)} /> : null}

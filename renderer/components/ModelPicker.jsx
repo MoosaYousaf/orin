@@ -97,6 +97,12 @@ function ConnectionGroup({ connection, query, current, onPick, note }) {
   );
 }
 
+// The route after the model name ("Opus 5.5 · Claude Code") is its own span, so a narrow composer row can hide it.
+const chipLabel = label => {
+  const at = label.indexOf(' · ');
+  return at < 0 ? label : <>{label.slice(0, at)}<span className="chip-route">{label.slice(at)}</span></>;
+};
+
 // onChoose turns the menu into a chooser (Compare): it opens at once, a pick calls onChoose instead of changing the
 // conversation's model, and closing without a pick calls onDismiss. The Overseer row and switch notes are left out.
 export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDismiss }) {
@@ -121,9 +127,9 @@ export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDism
   const [notes, setNotes] = useState({});
   useEffect(() => { if (open && !onChoose) call('thread:handoffs', thread.id).then(setNotes, () => setNotes({})); }, [open, thread.id, onChoose]);
   return (
-    <div className="picker" ref={ref}>
+    <div className="picker model-picker" ref={ref}>
       <button className="chip" disabled={disabled} onClick={() => (open ? close() : setOpen(true))} title={disabled ? 'Wait for the reply to finish' : onChoose ? 'Choose the model to compare with' : 'Choose a model'}>
-        <Icon size={13} /> <span className="chip-label">{label}</span> <ChevronDown size={13} />
+        <Icon size={13} /> <span className="chip-label">{chipLabel(label)}</span> <ChevronDown size={13} />
       </button>
       {open ? (
         <div className="popover picker-pop">

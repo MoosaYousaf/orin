@@ -363,8 +363,30 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .composer .ghost-mirror { position: absolute; inset: 0; overflow: hidden; pointer-events: none; font-size: 14.5px; line-height: 1.5; padding: 3px 0; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; }
 .composer .ghost-rest { color: var(--text-3); }
 .composer textarea::placeholder { color: var(--text-3); }
-.composer-row { display: flex; align-items: center; gap: 4px; margin: 6px 2px 0; }
+/* The row under the box stays on one line at every pane width. useFitRow (Composer.jsx) sets the lowest level at which
+   every item fits at full width. In order: the route after the model name, the Prompt library text, the limit window
+   name and the input count, the chevrons, the input jumps (⌥⌘↑/↓ still work), the mic (⌘⇧D), the limit text (the ring
+   keeps its color), the effort (/effort), the Prompt library. + and the ring always stay. Past the last level the
+   pickers get short, the model first. */
+.composer-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; margin: 6px 2px 0; }
+.composer-row > * { flex-shrink: 0; }
+/* Shrink factors at least 1: flexbox absorbs only part of the overflow when the factors of the shrinking items add up to less than 1. */
+.composer-row > .picker { flex-shrink: 1; min-width: 36px; }
+.composer-row > .model-picker { flex-shrink: 20; min-width: 56px; }
+.composer-row[data-measure] > * { flex-shrink: 0; }
+.chip > svg { flex: none; }
 .prompt-library-btn { flex: none; white-space: nowrap; }
+.composer-row .prompt-library-btn.tip[data-tip]::after { display: none; }
+.composer-row[data-c1] .chip-route { display: none; }
+.composer-row[data-c2] .prompt-library-btn .chip-label { display: none; }
+.composer-row[data-c2] .prompt-library-btn.tip[data-tip]:is(:hover, :focus-visible)::after { display: block; }
+.composer-row[data-c3] :is(.limit-name, .input-jumps [aria-live]) { display: none; }
+.composer-row[data-c4] .chip > svg:last-child { display: none; }
+.composer-row[data-c5] .input-jumps { display: none; }
+.composer-row[data-c6] .mic:not(.live) { display: none; }
+.composer-row[data-c7] .limit-warn { display: none; }
+.composer-row[data-c8] > .picker:has(> [aria-label="Effort"]) { display: none; }
+.composer-row[data-c9] .prompt-library-btn { display: none; }
 .composer-row .picker-pop { left: auto; right: 0; }
 .composer-row > label.icon-btn { cursor: default; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--text-2); max-width: 300px; }
@@ -865,7 +887,6 @@ dialog.prompt-library:not([open]) { display: none; }
 .prompt-body { flex: 1; min-width: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; padding: 6px; border-radius: 6px; user-select: text; }
 .input-jumps { gap: 0; font-variant-numeric: tabular-nums; }
 .input-jumps .icon-btn { width: 23px; }
-.thread .composer-row { flex-wrap: wrap; }
 .find-bar label { display: flex; align-items: center; gap: 3px; font-size: 12px; margin-right: 6px; }
 .find-bar label input[type=checkbox] { width: auto; accent-color: var(--accent); }
 

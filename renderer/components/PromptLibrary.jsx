@@ -89,7 +89,7 @@ export function PromptLibrary({ draft, messages, insert }) {
   const source = data && ({ Favorites: data.favorites, Saved: data.saved, Community: data.community }[tab] ?? recent());
   const rows = source?.filter(s => s.toLowerCase().includes(query.trim().toLowerCase()));
   return <>
-    <button className="chip prompt-library-btn" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}><BookshelfIcon />Prompt library</button>
+    <button className="chip prompt-library-btn tip" data-tip="Prompt library" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}><BookshelfIcon /><span className="chip-label">Prompt library</span></button>
     <dialog className={data ? 'prompt-library dialog' : 'prompt-library'} ref={modal} aria-label="Prompt library" onClose={() => setData(null)}
       onClick={e => { if (e.target === modal.current) modal.current.close(); }}>
       {data && <section>

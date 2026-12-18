@@ -278,10 +278,35 @@ app.whenReady().then(async () => {
     // Prompt library sits left, right after the access button, with its drawn bookshelf and the label. The input jumps
     // sit beside it in the row, and a spacer pushes the model button to the right.
     await until(win, `(() => { const row = document.querySelector('.pane .composer-row') || document.querySelector('.composer-row'); const r = s => row.querySelector(s).getBoundingClientRect();
-      const access = r('[aria-label="Access mode"]'), book = r('[aria-label="Prompt library"]'), jumps = r('.input-jumps'), model = r('.chip[title="Choose a model"]');
+      const access = r('[aria-label="Access mode"]'), book = r('[aria-label="Prompt library"]'), jumps = r('.input-jumps'), model = r('.chip[title="Choose a model"]'), ring = r('.usage-ring');
       const button = row.querySelector('[aria-label="Prompt library"]'), middle = b => (b.top + b.bottom) / 2;
       return button.textContent === 'Prompt library' && !!button.querySelector('svg.bookshelf-icon') && Math.abs(middle(book) - middle(access)) < 2 && Math.abs(middle(jumps) - middle(book)) < 2
-        && book.left >= access.right && book.left - access.right < 8 && jumps.left >= book.right && jumps.left - book.right < 8 && model.left - jumps.right > 8; })()`, 'Prompt library sits after access, with the input jumps beside it');
+        && book.left >= access.right && book.left - access.right < 8 && jumps.left >= book.right && jumps.left - book.right < 8 && model.left - jumps.right >= 8
+        && Math.abs(ring.right - row.getBoundingClientRect().right) < 1; })()`, 'Prompt library sits after access, with the input jumps beside it');
+    // The row never wraps: at every width its items share one line inside the row, + and the ring always show, and the
+    // model and access buttons keep a usable width. While a level is left, no label is cut: an item hides instead.
+    const rowFit = await win.webContents.executeJavaScript(`(async () => {
+      const row = document.querySelector('.pane .composer-row') || document.querySelector('.composer-row'), out = [];
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (const width of [900, 760, 700, 640, 560, 520, 460, 420, 360, 320, 280, 240, 200, 170]) {
+        row.style.width = width + 'px';
+        await frame();
+        const box = row.getBoundingClientRect(), items = [...row.children].filter(e => e.getClientRects().length).map(e => ({ e, r: e.getBoundingClientRect() }));
+        const middle = r => (r.top + r.bottom) / 2, first = middle(items[0].r), size = s => row.querySelector(s)?.getBoundingClientRect().width || 0;
+        const bad = items.filter(({ r }) => Math.abs(middle(r) - first) > 2 || r.left < box.left - 0.5 || r.right > box.right + 0.5).map(({ e }) => e.getAttribute('aria-label') || e.className);
+        const chips = [...row.querySelectorAll('.chip')].filter(c => c.getClientRects().length && c.scrollWidth > c.clientWidth + 1).map(c => c.getAttribute('aria-label') || c.title);
+        const cut = row.hasAttribute('data-c9') ? [] : [...row.querySelectorAll('.chip-label')].filter(l => l.getClientRects().length && l.scrollWidth > l.clientWidth + 1).map(l => l.textContent);
+        const level = [...Array(9).keys()].filter(i => row.hasAttribute('data-c' + (i + 1))).length;
+        if (bad.length || chips.length || cut.length || !size('.usage-ring') || !size('[aria-label="Add files and more"]') || size('.model-picker') < 50 || size('.picker:has(> [aria-label="Access mode"])') < 30) out.push({ width, level, bad, chips, cut, model: size('.model-picker'), access: size('.picker:has(> [aria-label="Access mode"])') });
+      }
+      row.style.width = '';
+      await frame();
+      return out;
+    })()`);
+    if (rowFit.length) throw new Error(`The composer row does not fit on one line: ${JSON.stringify(rowFit)}`);
+    const rowWidth = width => win.webContents.executeJavaScript(`(document.querySelector('.pane .composer-row') || document.querySelector('.composer-row')).style.width = ${JSON.stringify(width)}`);
+    for (const width of [760, 600, 420, 300, 200]) { await rowWidth(`${width}px`); await shot(win, `1d-composer-row-${width}`); }
+    await rowWidth('');
     await openLibrary();
     await clickText(win, '.prompt-library nav button', 'Recent');
     await click(win, '.prompt-library [aria-label="Favorite"]');
