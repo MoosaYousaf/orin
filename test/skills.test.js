@@ -1,0 +1,295 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { frontmatter, problems, discover } = require('../electron/skills');
+const { SkillLibrary, treeHash } = require('../electron/skill-library');
+const { SkillDelivery } = require('../electron/skill-delivery');
+const commands = require('../electron/commands');
+const cli = require('../electron/providers/cli');
+const { Store } = require('../electron/store');
+const { Mcp } = require('../electron/mcp');
+const { Runner } = require('../electron/runner');
+
+const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+const skill = (dir, name, description, body = 'Do the thing.') => write(path.join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n`);
+
+// A library in a throwaway folder; removal deletes instead of using the Trash, and records what it removed.
+function setup() {
+  const root = tmp('orin-skills-');
+  const trashed = [];
+  const library = new SkillLibrary({ dir: path.join(root, 'Skills'), file: path.join(root, 'orin-skills.json'), trash: async folder => { trashed.push(folder); fs.rmSync(folder, { recursive: true, force: true }); } });
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home);
+  const delivery = new SkillDelivery({ dir: path.join(root, 'Skills'), library, home: () => home, pluginRoot: () => path.join(home, '.claude/plugins/cache') });
+  return { root, home, library, delivery, trashed };
+}
+
+test('skills: frontmatter reads quoted, folded, and wrapped values; the spec rules apply', () => {
+  const { fields, body } = frontmatter('---\nname: pdf-tools\ndescription: >-\n  Read PDFs\n  and fill forms.\nlicense: "MIT"\ncompatibility: Needs\n  pdftotext\nmetadata:\n  author: me\n---\nBody text\n');
+  assert.equal(fields.name, 'pdf-tools');
+  assert.equal(fields.description, 'Read PDFs and fill forms.');
+  assert.equal(fields.license, 'MIT');
+  assert.equal(fields.compatibility, 'Needs pdftotext');
+  assert.deepEqual(fields.metadata, { nested: '  author: me' });
+  assert.equal(body, 'Body text\n');
+  assert.deepEqual(problems({ name: 'pdf-tools', description: 'x' }), []);
+  for (const bad of ['PDF', '-pdf', 'pdf-', 'pd--f', 'a'.repeat(65), 'pdf_tools']) assert.equal(problems({ name: bad, description: 'x' }).length, 1, bad);
+  assert.match(problems({ name: 'pdf', description: '' })[0], /no description/);
+  assert.match(problems({ name: 'pdf', description: 'x'.repeat(1025) })[0], /1,024/);
+  assert.match(problems({ name: 'pdf', description: 'x' }, 'other')[0], /folder name/);
+});
+
+test('skills: discovery reads the four personal folders and the repository, skips dot folders, follows links', async () => {
+  const { root, home } = setup();
+  const ws = path.join(root, 'ws');
+  skill(path.join(home, '.claude/skills'), 'claude-one', 'Claude personal');
+  skill(path.join(home, '.agents/skills'), 'agents-one', 'Shared personal');
+  skill(path.join(home, '.codex/skills'), 'codex-one', 'Codex personal');
+  skill(path.join(home, '.gemini/config/skills'), 'agy-one', 'Antigravity personal');
+  skill(path.join(home, '.claude/skills/.trash'), 'old', 'A removed skill');
+  skill(path.join(root, 'elsewhere'), 'linked', 'Reached through a link');
+  fs.symlinkSync(path.join(root, 'elsewhere/linked'), path.join(home, '.claude/skills/linked'));
+  skill(path.join(ws, '.agents/skills'), 'repo-one', 'Repository skill');
+  skill(path.join(ws, '.claude/skills'), 'repo-two', 'Repository Claude skill');
+  const found = await discover(ws, home);
+  assert.deepEqual(found.map(s => [s.kind, s.source, s.name, s.readers.join('+')]).sort(), [
+    ['personal', 'Agents', 'agents-one', 'codex+agy'], ['personal', 'Antigravity', 'agy-one', 'agy'], ['personal', 'Claude', 'claude-one', 'claude'],
+    ['personal', 'Claude', 'linked', 'claude'], ['personal', 'Codex', 'codex-one', 'codex'],
+    ['repository', 'Workspace', 'repo-one', 'codex+agy'], ['repository', 'Workspace', 'repo-two', 'claude']
+  ]);
+});
+
+test('skills: the library creates, copies, scopes, and removes skills; bad input is refused', async () => {
+  const { root, library, trashed } = setup();
+  const created = library.create('weekly-report', 'Write the weekly report from git log.', 'ws-a');
+  assert.deepEqual(created.scope, { all: false, workspaces: ['ws-a'], off: [] });
+  assert.match(fs.readFileSync(path.join(library.folder('weekly-report'), 'SKILL.md'), 'utf8'), /^---\nname: weekly-report\ndescription: "Write the weekly report from git log."\n---/);
+  assert.throws(() => library.create('weekly-report', 'again', 'ws-a'), /already has a skill named weekly-report/);
+  assert.throws(() => library.create('Weekly Report', 'x', 'ws-a'), /lowercase/);
+  // A folder copy takes the skill's name, and the source folder is left alone.
+  const source = path.join(root, 'src/some-folder');
+  write(path.join(source, 'SKILL.md'), '---\nname: pdf\ndescription: Work with PDF files.\n---\nUse pdftotext.\n');
+  write(path.join(source, 'references/guide.md'), '# Guide');
+  const added = library.addFolder(source, 'ws-b');
+  assert.equal(added.name, 'pdf');
+  assert.equal(added.source.kind, 'folder');
+  assert.equal(added.hash, treeHash(path.join(library.root, 'pdf')));
+  assert.equal(fs.readFileSync(path.join(library.root, 'pdf/references/guide.md'), 'utf8'), '# Guide');
+  assert.ok(fs.existsSync(path.join(source, 'SKILL.md')));
+  // A link inside, a missing SKILL.md, and a folder inside the library are refused; no staging folder is left.
+  const linked = path.join(root, 'src/linked');
+  write(path.join(linked, 'SKILL.md'), '---\nname: linked\ndescription: x\n---\n');
+  fs.symlinkSync('/etc/hosts', path.join(linked, 'hosts'));
+  assert.throws(() => library.addFolder(linked, 'ws-a'), /is a link/);
+  assert.throws(() => library.addFolder(path.join(root, 'src'), 'ws-a'), /no SKILL.md/);
+  assert.throws(() => library.addFolder(path.join(library.root, 'pdf'), 'ws-a'), /already in the Orin skills folder/);
+  assert.deepEqual(fs.readdirSync(path.join(library.dir, 'staging')), []);
+  // Scope: some workspaces, all workspaces except some, and routes.
+  assert.deepEqual(library.active('ws-a').map(s => s.name), ['weekly-report']);
+  library.toggle('pdf', 'ws-a', true);
+  assert.deepEqual(library.active('ws-a').map(s => s.name), ['pdf', 'weekly-report']);
+  library.setScope('weekly-report', { all: true });
+  library.toggle('weekly-report', 'ws-c', false);
+  assert.deepEqual(library.record('weekly-report').scope, { all: true, workspaces: [], off: ['ws-c'] });
+  assert.deepEqual(library.active('ws-c').map(s => s.name), []);
+  assert.deepEqual(library.active('ws-z').map(s => s.name), ['weekly-report']);
+  // The records survive a restart; a removed workspace leaves every scope.
+  const again = new SkillLibrary({ dir: library.dir, file: library.file, trash: library.trash });
+  assert.deepEqual(again.list().map(s => [s.name, s.description]), [['pdf', 'Work with PDF files.'], ['weekly-report', 'Write the weekly report from git log.']]);
+  again.forgetWorkspace('ws-a');
+  assert.deepEqual(again.record('pdf').scope.workspaces, ['ws-b']);
+  // Remove moves only the library folder to the Trash and forgets the record.
+  await again.remove('pdf');
+  assert.deepEqual(trashed, [path.join(library.root, 'pdf')]);
+  assert.ok(!fs.existsSync(path.join(library.root, 'pdf')));
+  assert.deepEqual(again.list().map(s => s.name), ['weekly-report']);
+  await assert.rejects(again.remove('pdf'), /no skill named pdf/);
+  assert.ok(fs.existsSync(path.join(source, 'SKILL.md')), 'the original folder stays');
+});
+
+test('skills: Claude Code gets a folder of copies for the active library skills; a changed copy is rebuilt', async () => {
+  const { home, library, delivery } = setup();
+  const wsA = { id: 'ws-a', path: path.join(home, 'a') }, wsB = { id: 'ws-b', path: path.join(home, 'b') };
+  fs.mkdirSync(wsA.path); fs.mkdirSync(wsB.path);
+  library.create('alpha', 'Alpha skill.', 'ws-a');
+  library.create('termdock-ast', 'Clashes with a personal skill.', 'ws-a');
+  skill(path.join(home, '.claude/skills'), 'termdock-ast', 'The personal one');
+  assert.equal(delivery.claude(wsB), null, 'no library skill applies to workspace B');
+  const dir = delivery.claude(wsA);
+  assert.match(dir, /Skills\/delivery\/ws-a\/[0-9a-f]{16}\/claude\/orin$/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, '.claude/skills')).sort(), ['alpha', 'termdock-ast']);
+  assert.ok(!fs.lstatSync(path.join(dir, '.claude/skills/alpha')).isSymbolicLink(), 'copies, not links');
+  assert.equal(delivery.claude(wsA), dir, 'the same set reuses its folder');
+  // A model that edits its copy does not change the library, and the next run gets a clean copy.
+  fs.writeFileSync(path.join(dir, '.claude/skills/alpha/SKILL.md'), 'changed');
+  assert.equal(delivery.claude(wsA), dir);
+  assert.match(fs.readFileSync(path.join(dir, '.claude/skills/alpha/SKILL.md'), 'utf8'), /Alpha skill/);
+  assert.match(fs.readFileSync(path.join(library.root, 'alpha/SKILL.md'), 'utf8'), /Alpha skill/);
+  // Claude Code names a clashing library skill orin:<name>; the / menu sends that name to Claude Code only.
+  assert.deepEqual([...await delivery.claudeNames(wsA)], [['alpha', 'alpha'], ['termdock-ast', 'orin:termdock-ast']]);
+  const saved = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const libraryList = await delivery.commandList(wsA);
+    assert.equal(await commands.expand('/termdock-ast now', wsA.path, 'claude', { library: libraryList }), '/orin:termdock-ast now');
+    assert.equal(await commands.expand('/alpha now', wsA.path, 'claude', { library: libraryList }), null, 'Claude Code runs its own alpha');
+    assert.match(await commands.expand('/alpha now', wsA.path, 'codex', { library: libraryList }), /<skill name="alpha">[\s\S]*now$/);
+    assert.equal(await commands.expand('/alpha now', wsB.path, 'codex', { library: await delivery.commandList(wsB) }), null, 'not active in B');
+  } finally { process.env.HOME = saved; }
+  // A new set makes a new generation; the old one stays for a day (a running process may still read it).
+  library.toggle('termdock-ast', 'ws-a', false);
+  const next = delivery.claude(wsA);
+  assert.notEqual(next, dir);
+  assert.ok(fs.existsSync(dir));
+});
+
+test('skills: API models get a catalog within the budget and two read-only tools', async () => {
+  const { root, home, library, delivery } = setup();
+  const ws = { id: 'ws-a', path: path.join(root, 'ws') };
+  fs.mkdirSync(ws.path);
+  library.create('alpha', 'Alpha <skill> description.', 'ws-a');
+  write(path.join(library.root, 'alpha/references/guide.md'), '# Guide text');
+  write(path.join(library.root, 'alpha/scripts/run.sh'), 'echo hi');
+  write(path.join(library.root, 'alpha/logo.png'), Buffer.from([0x89, 0x50, 0, 1]));
+  write(path.join(root, 'secret.txt'), 'no');
+  skill(path.join(ws.path, '.agents/skills'), 'alpha', 'The repository copy wins');
+  skill(path.join(ws.path, '.agents/skills'), 'repo-only', 'Repository skill');
+  skill(path.join(home, '.claude/skills'), 'personal-one', 'Personal skill');
+  library.create('beta', 'Beta skill.', 'ws-a');
+  const set = await delivery.api(ws, { window: 128000 });
+  assert.deepEqual(set.skills.map(s => [s.kind, s.name]), [['repository', 'alpha'], ['repository', 'repo-only'], ['library', 'beta'], ['personal', 'personal-one']]);
+  assert.match(set.catalog, /^Skills are folders of instructions/);
+  assert.match(set.catalog, /<skill name="alpha">The repository copy wins<\/skill>/);
+  assert.deepEqual(set.tools.map(t => t.qualified), ['orin__use_skill', 'orin__read_skill_file']);
+  const [use, read] = set.tools;
+  assert.match((await use.call({ name: 'beta' })).output, /^<skill name="beta">\n# Beta/);
+  assert.equal(library.record('beta').usage.count, 1);
+  assert.match((await use.call({ name: 'nope' })).output, /No skill named nope/);
+  // The library copy of alpha is not in this workspace's list (the repository's wins), so read it through beta's folder.
+  write(path.join(library.root, 'beta/references/guide.md'), '# Beta guide');
+  write(path.join(library.root, 'beta/scripts/run.sh'), 'echo hi');
+  const used = await use.call({ name: 'beta' });
+  assert.match(used.output, /references\/guide\.md \(12 B\)/);
+  assert.match(used.output, /Scripts cannot run here/);
+  assert.equal((await read.call({ name: 'beta', path: 'references/guide.md' })).output, '# Beta guide');
+  assert.match((await read.call({ name: 'beta', path: '../../../secret.txt' })).output, /outside the skill folder|does not exist/);
+  fs.symlinkSync(path.join(root, 'secret.txt'), path.join(library.root, 'beta/escape.txt'));
+  assert.equal((await read.call({ name: 'beta', path: 'escape.txt' })).output, 'That path is outside the skill folder.');
+  write(path.join(library.root, 'beta/logo.png'), Buffer.from([0x89, 0x50, 0, 1]));
+  assert.equal((await read.call({ name: 'beta', path: 'logo.png' })).output, 'The file is not text.');
+  // A small budget shortens descriptions, then drops the least-used skills.
+  for (let i = 0; i < 30; i++) library.create(`extra-${String(i).padStart(2, '0')}`, 'x'.repeat(400), 'ws-a');
+  const tight = await delivery.api(ws, { window: 30000 });
+  assert.ok(tight.catalog.length <= 2400 + 200, `catalog ${tight.catalog.length} characters`);
+  assert.ok(tight.dropped.length > 0);
+  assert.ok(!tight.dropped.includes('beta'), 'the used skill stays');
+  assert.ok(!/x{250}/.test(tight.catalog), 'descriptions are short');
+  // A workspace with no library or repository skills still gets the personal ones.
+  assert.deepEqual((await delivery.api({ id: 'ws-b', path: path.join(root, 'empty') })).skills.map(s => s.name), ['personal-one']);
+});
+
+// Calls orin__use_skill on the first request when the tool is there, then answers with the system prompt's skill names.
+function fakeOpenAI() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      if (req.url.endsWith('/models')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'fake-model', object: 'model' }] })); return; }
+      const request = JSON.parse(body);
+      requests.push(request);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const chunk = delta => res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, ...delta }] })}\n\n`);
+      const hasTool = (request.tools || []).some(t => t.function?.name === 'orin__use_skill');
+      if (hasTool && !request.messages.some(m => m.role === 'tool')) {
+        chunk({ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'orin__use_skill', arguments: '{"name":"alpha"}' } }] }, finish_reason: 'tool_calls' });
+      } else chunk({ delta: { content: 'Done.' }, finish_reason: 'stop' });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, requests, url: `http://127.0.0.1:${server.address().port}/v1` })));
+}
+const memorySecrets = () => { const data = {}; return { get: k => data[k] ?? null, has: k => k in data, set: (k, v) => { if (v == null) delete data[k]; else data[k] = v; }, available: () => true }; };
+function runnerWith(root, store, delivery) {
+  const mcp = new Mcp({ store, secrets: memorySecrets(), openExternal: () => {}, onChange: () => {} });
+  const waiters = [];
+  const runner = new Runner({ store, secrets: memorySecrets(), mcp, skills: delivery, send: (channel, value) => {
+    if (channel === 'run-state' && !value.running) waiters.splice(0).forEach(w => w(value));
+  } });
+  const run = (threadId, text) => { const done = new Promise(resolve => waiters.push(resolve)); runner.start(threadId, { text }); return done; };
+  return { runner, run };
+}
+
+test('skills: an API model in workspace A sees the library skill and loads it; workspace B does not see it', async () => {
+  const { root, library, delivery } = setup();
+  const fake = await fakeOpenAI();
+  const saved = process.env.HOME;
+  process.env.HOME = path.join(root, 'home');
+  try {
+    const store = new Store(path.join(root, 'data.json'));
+    const { run } = runnerWith(root, store, delivery);
+    store.data.connections.push({ id: 'api', preset: 'custom', name: 'Fake', baseURL: fake.url });
+    fs.mkdirSync(path.join(root, 'a')); fs.mkdirSync(path.join(root, 'b'));
+    const a = store.addWorkspace(path.join(root, 'a')), b = store.addWorkspace(path.join(root, 'b'));
+    library.create('alpha', 'Alpha skill for reports.', a.id);
+    const ta = store.addThread(a.id, { connectionId: 'api', model: 'fake-model', effort: '', mode: 'ask' });
+    const end = await run(ta.id, 'Write the report.');
+    assert.equal(end.error, undefined);
+    const first = fake.requests[0];
+    assert.match(first.messages[0].content, /<skill name="alpha">Alpha skill for reports.<\/skill>/);
+    const reply = store.thread(ta.id).messages.at(-1);
+    const call = reply.parts.find(p => p.type === 'tool');
+    assert.equal(call.name, 'orin__use_skill');
+    assert.match(call.output, /<skill name="alpha">/);
+    assert.equal(reply.parts.at(-1).text, 'Done.');
+    fake.requests.length = 0;
+    const tb = store.addThread(b.id, { connectionId: 'api', model: 'fake-model', effort: '', mode: 'ask' });
+    await run(tb.id, 'Write the report.');
+    assert.ok(!/<skills>/.test(fake.requests[0].messages[0]?.content || ''), 'no catalog in B');
+    assert.ok(!(fake.requests[0].tools || []).some(t => t.function.name === 'orin__use_skill'));
+  } finally { process.env.HOME = saved; fake.server.close(); }
+});
+
+test('skills: Claude Code in workspace A gets the library folder and the meter counts its init list; B gets none', async () => {
+  const { root, library, delivery } = setup();
+  const home = path.join(root, 'home'), bin = path.join(home, '.local/bin'), saved = process.env.HOME;
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fixtures/fake-claude-skills.cjs'), path.join(bin, 'claude'));
+  fs.chmodSync(path.join(bin, 'claude'), 0o755);
+  write(path.join(home, '.claude/plugins/cache/market/superpowers/1.0.0/skills/brainstorming/SKILL.md'), '---\nname: brainstorming\ndescription: Explore ideas first.\n---\n');
+  process.env.HOME = home;
+  try {
+    assert.equal(cli.cliPath('claude', true), path.join(bin, 'claude'));
+    const store = new Store(path.join(root, 'data.json'));
+    const { run } = runnerWith(root, store, delivery);
+    fs.mkdirSync(path.join(root, 'a')); fs.mkdirSync(path.join(root, 'b'));
+    const a = store.addWorkspace(path.join(root, 'a')), b = store.addWorkspace(path.join(root, 'b'));
+    library.create('alpha', 'Alpha skill for reports.', a.id);
+    const ta = store.addThread(a.id, { connectionId: 'claude-code', model: 'claude-haiku-4-5', effort: '', mode: 'auto' });
+    const endA = await run(ta.id, 'go');
+    assert.equal(endA.error, undefined);
+    const gotA = JSON.parse(store.thread(ta.id).messages.at(-1).parts.find(p => p.type === 'text').text);
+    assert.equal(gotA.dirs.length, 1);
+    assert.match(gotA.dirs[0], new RegExp(`Skills/delivery/${a.id}/[0-9a-f]{16}/claude/orin$`));
+    assert.deepEqual(library.loaded(a.id, 'claude').names, ['alpha', 'superpowers:brainstorming']);
+    const meter = await delivery.meter(a, () => 200000);
+    assert.equal(meter.count, 2);
+    assert.equal(meter.estimated, 0, 'both descriptions are known');
+    assert.equal(meter.chars, 'alpha'.length + 4 + 'Alpha skill for reports.'.length + 'superpowers:brainstorming'.length + 4 + 'Explore ideas first.'.length);
+    assert.equal(meter.budget, 8000);
+    const tb = store.addThread(b.id, { connectionId: 'claude-code', model: 'claude-haiku-4-5', effort: '', mode: 'auto' });
+    await run(tb.id, 'go');
+    const gotB = JSON.parse(store.thread(tb.id).messages.at(-1).parts.find(p => p.type === 'text').text);
+    assert.deepEqual(gotB.dirs, []);
+    // After Remove, workspace A gets no folder either.
+    await library.remove('alpha');
+    const tc = store.addThread(a.id, { connectionId: 'claude-code', model: 'claude-haiku-4-5', effort: '', mode: 'auto' });
+    await run(tc.id, 'go');
+    assert.deepEqual(JSON.parse(store.thread(tc.id).messages.at(-1).parts.find(p => p.type === 'text').text).dirs, []);
+    cli.closeAll();
+  } finally { process.env.HOME = saved; cli.cliPath('claude', true); }
+});

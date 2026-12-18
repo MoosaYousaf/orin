@@ -8,6 +8,7 @@ class Draft {
     this.suggestions = []; // replies the user could send next, when the provider makes them
     this.usage = null; // { used, window }: context tokens of the last model call, when the provider reports them
     this.turn = null; // { input, cached, output }: tokens of the whole turn, summed over its model calls
+    this.loadedSkills = null; // skill names that Claude Code listed in its system/init event
   }
   // One model call's tokens. input excludes cached input; cached is input read from the prompt cache.
   addTurn({ input = 0, cached = 0, output = 0 }) {

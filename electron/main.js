@@ -24,7 +24,10 @@ const { PromptMarket } = require('./prompt-market');
 const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
-const { skills } = require('./skills');
+const { discover } = require('./skills');
+const { SkillLibrary } = require('./skill-library');
+const { SkillDelivery } = require('./skill-delivery');
+const { contextWindow } = require('./providers/usage');
 const commands = require('./commands');
 const desktop = require('./desktop');
 const { Limits } = require('./limits');
@@ -54,7 +57,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -261,6 +264,22 @@ async function reveal(target, { file = false } = {}) {
   }
 }
 
+function skillsChanged() { send('skills-changed', {}); }
+// The Skills panel's view of one workspace: library skills with their scope, the folders found on disk, and the meter.
+async function skillView(id) {
+  const workspace = id ? store.workspace(id) : null;
+  const names = workspace ? await skillDelivery.claudeNames(workspace) : new Map();
+  const found = await discover(workspace?.path);
+  const window = model => runner.catalog?.find(model)?.context || contextWindow(model);
+  return {
+    library: skillLibrary.list().map(s => ({ name: s.name, description: s.description, path: s.path, source: s.source?.kind || 'folder', scope: s.scope, active: workspace ? skillLibrary.isActive(s, workspace.id) : false, claudeName: names.get(s.name) || null, clash: found.some(f => f.name === s.name) })),
+    found: found.map(f => ({ kind: f.kind, source: f.source, readers: f.readers, name: f.name, description: f.description, path: f.path })),
+    meter: workspace ? await skillDelivery.meter(workspace, window).catch(() => null) : null,
+    workspaces: store.data.workspaces.map(w => ({ id: w.id, name: w.name, kind: w.kind })),
+    warning: skillLibrary.warning
+  };
+}
+
 const handlers = {
   state: () => state(),
   thread: id => threadView(id),
@@ -279,6 +298,8 @@ const handlers = {
     await Promise.all(threadIds.map(threadId => files.remove(threadId)));
     for (const thread of store.data.threads.filter(t => t.workspaceId === id)) await compare.remove(thread).catch(() => {});
     store.removeWorkspace(id);
+    skillLibrary.forgetWorkspace(id);
+    fs.rmSync(path.join(app.getPath('userData'), 'Skills', 'delivery', id), { recursive: true, force: true });
     drafts.prune(store.data.threads.map(t => t.id));
     // A project folder belongs to Orin, so it goes with the project. A code folder stays on disk.
     if (workspace.kind === 'project' && fs.existsSync(projectsRoot()) && workspace.path.startsWith(fs.realpathSync(projectsRoot()) + path.sep)) fs.rmSync(workspace.path, { recursive: true, force: true });
@@ -525,9 +546,24 @@ const handlers = {
     changed();
     return { ...result, modelError };
   },
-  skills: id => skills(id ? store.workspace(id).path : null),
+  // Skills: the library (Orin's own copies, with a scope per skill) and the skill folders found on disk.
+  skills: id => skillView(id),
+  'skills:list': id => skillView(id),
+  'skills:create': (id, name, description) => { skillLibrary.create(name, description, store.workspace(id).id); skillsChanged(); },
+  'skills:add-folder': async id => {
+    const workspace = store.workspace(id);
+    const folder = devEnv('ORIN_SKILL_FOLDER') || (await dialog.showOpenDialog(activeWindow(), { title: 'Choose a skill folder (it holds SKILL.md)', buttonLabel: 'Add', properties: ['openDirectory'] })).filePaths?.[0];
+    if (!folder) return null;
+    const record = skillLibrary.addFolder(folder, workspace.id);
+    skillsChanged();
+    return record.name;
+  },
+  'skills:scope': (name, scope) => { skillLibrary.setScope(String(name), { all: !!scope?.all, workspaces: (scope?.workspaces || []).filter(id => store.data.workspaces.some(w => w.id === id)), off: (scope?.off || []).filter(id => store.data.workspaces.some(w => w.id === id)) }); skillsChanged(); },
+  'skills:toggle': (id, name, on) => { skillLibrary.toggle(String(name), store.workspace(id).id, !!on); skillsChanged(); },
+  'skills:remove': async name => { await skillLibrary.remove(String(name)); skillsChanged(); },
+  'skills:reveal': name => reveal(skillLibrary.folder(String(name))),
   // The / menu lists file commands and skills; the @ menu searches the workspace files.
-  'commands:list': id => commands.list(id ? store.workspace(id).path : null),
+  'commands:list': async id => commands.list(id ? store.workspace(id).path : null, { library: id ? await skillDelivery.commandList(store.workspace(id)) : [] }),
   'files:search': (id, query) => commands.searchFiles(store.workspace(id).path, String(query || '').slice(0, 200)),
   'git:status': id => git.status(store.workspace(id).path),
   'git:diff': (id, file, options) => git.diff(store.workspace(id).path, file, options || {}),
@@ -671,7 +707,14 @@ app.whenReady().then(() => {
     send('local', { downloads: jobs });
     if (jobs.some(j => lastStates.get(j.id) !== j.state) || lastStates.size !== jobs.length) { lastStates.clear(); for (const j of jobs) lastStates.set(j.id, j.state); changed(); }
   } });
-  runner = new Runner({ store, secrets, mcp, send, audit, files, limits, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  // Skills: staging folders of an install that did not finish are left over from a crash.
+  const skillsDir = path.join(app.getPath('userData'), 'Skills');
+  fs.rmSync(path.join(skillsDir, 'staging'), { recursive: true, force: true });
+  skillLibrary = new SkillLibrary({ dir: skillsDir, file: path.join(app.getPath('userData'), 'orin-skills.json'),
+    // Tests and smoke runs delete instead, so a throwaway library does not fill the user's Trash.
+    trash: devEnv('ORIN_SKILLS_NO_TRASH') ? folder => fs.promises.rm(folder, { recursive: true, force: true }) : folder => shell.trashItem(folder) });
+  skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
+  runner = new Runner({ store, secrets, mcp, send, audit, files, limits, skills: skillDelivery, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });
   planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } } });
   runner.planner = planner;

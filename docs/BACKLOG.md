@@ -97,8 +97,8 @@ From [the skills design](superpowers/specs/2026-12-17-skills-design.md). The use
 | ID | Item | Status |
 |---|---|---|
 | SK0 | Phase 0: measure how each CLI loads skills (no model calls). | done (results in the design and in ARCHITECTURE.md) |
-| SK1 | Phase 1: library (`<userData>/Skills/library`, `orin-skills.json`), scope (all, some, off here), Remove to the Trash, Create, Add from folder; delivery to Claude Code (`--add-dir`, `skillOverrides`) and API models (catalog, `orin__use_skill`, `orin__read_skill_file`); budget meter from `system/init`; Skills panel v2; discovery of all four personal folders. | ready |
-| SK2 | Phase 2: delivery to Codex and Antigravity; turn off personal and repository skills per workspace; Adopt with copies placed back; D1 switch. | needs-decision: D6 (move Codex Auto, Full, and Read only to `codex app-server`) |
+| SK1 | Phase 1: library (`<userData>/Skills/library`, `orin-skills.json`), scope (all, some, off here), Remove to the Trash, Create, Add from folder; delivery to Claude Code (`--add-dir`) and API models (catalog, `orin__use_skill`, `orin__read_skill_file`); budget meter from `system/init`; Skills panel v2; discovery of all four personal folders. | done 2026-12-17 (fake CLI and fake server tests, smoke step; no live CLI test) |
+| SK2 | Phase 2: delivery to Codex and Antigravity; turn off personal and repository skills per workspace, and the loser of a name clash (Claude Code `skillOverrides`, Codex `skills.config`); Adopt with copies placed back; D1 switch. | needs-decision: D6 (move Codex Auto, Full, and Read only to `codex app-server`) |
 | SK3 | Phase 3: review sheet and findings, `.zip` and `.skill`, GitHub URL at a pinned commit, marketplace files, updates with a diff, rollback. | ready (after SK1) |
 | SK4 | Phase 4: usage records, prune suggestion, reply line, Save as skill, portable copy. | ready (after SK1) |
 | SK5 | Phase 5: community tab on GitHub issues labeled `skill`, with moderation. | needs-decision: D4 says later, after real use; public posts need the user's approval |

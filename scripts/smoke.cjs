@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 process.env.ORIN_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-smoke-'));
+// A removed library skill is deleted, not moved to the user's Trash.
+process.env.ORIN_SKILLS_NO_TRASH = '1';
 // Seed one conversation so message rendering is exercised.
 const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orin-project-')));
 const now = Date.now();
@@ -421,6 +423,34 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.menu-item')].some(b => b.textContent === 'New branch…') && [...document.querySelectorAll('.menu-item')].some(b => b.textContent === 'feature/parser' && b.disabled)`, 'branch menu lists branches');
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await click(win, '.topbar [title="Changes"]');
+    // Skills: create a library skill in this workspace, turn it off and on here, then remove it.
+    const skillRow = `${find('.skills-panel .skills li', 'smoke-notes')}`;
+    const skillFolder = path.join(process.env.ORIN_USER_DATA, 'Skills', 'library', 'smoke-notes');
+    await click(win, '.topbar [title="Skills"]');
+    await until(win, `!!document.querySelector('.skills-panel [aria-label="Add skill"]')`, 'the Skills panel shows the library');
+    await click(win, '.skills-panel [aria-label="Add skill"]');
+    await clickText(win, '.menu .menu-item', 'Create new');
+    await until(win, `document.querySelector('form.dialog .dialog-title')?.textContent.startsWith('Skill name')`, 'Create asks for a name');
+    await win.webContents.insertText('smoke-notes');
+    await clickText(win, '.dialog .btn', 'OK');
+    await until(win, `document.querySelector('form.dialog .dialog-title')?.textContent.startsWith('Description')`, 'Create asks for a description');
+    await win.webContents.insertText('Write release notes from the changelog.');
+    await clickText(win, '.dialog .btn', 'OK');
+    await until(win, `${skillRow}?.querySelector('.badge')?.textContent === 'This workspace' && ${skillRow}.querySelector('.skill-cover').textContent.startsWith('Claude Code: native')`, 'the new skill applies to this workspace');
+    if (!fs.readFileSync(path.join(skillFolder, 'SKILL.md'), 'utf8').includes('description: "Write release notes from the changelog."')) throw new Error('The created skill has no SKILL.md');
+    await shot(win, '1c-skills');
+    await click(win, '.skills-panel [aria-label="smoke-notes on in this workspace"]');
+    await until(win, `${skillRow}?.classList.contains('off') && ${skillRow}.querySelector('.badge').textContent === 'No workspace'`, 'the skill turns off in this workspace');
+    await click(win, '.skills-panel [aria-label="smoke-notes on in this workspace"]');
+    await until(win, `!${skillRow}?.classList.contains('off') && ${skillRow}.querySelector('.badge').textContent === 'This workspace'`, 'the skill turns on again');
+    await click(win, '.skills-panel [aria-label="More for smoke-notes"]');
+    await clickText(win, '.menu .menu-item', 'Remove');
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Remove smoke-notes?'`, 'Remove asks first');
+    await clickText(win, '.dialog .btn', 'Move to Trash');
+    await until(win, `!${skillRow} && !!document.querySelector('.skills-panel')`, 'the removed skill leaves the panel');
+    const skillRecords = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-skills.json'), 'utf8')).skills;
+    if (fs.existsSync(skillFolder) || skillRecords['smoke-notes']) throw new Error('Remove left the skill folder or its record');
+    await click(win, '.topbar [title="Skills"]');
     fs.writeFileSync(path.join(folder, 'report.md'), '# Report\n');
     await clickText(win, '.thread-row', 'Quarterly table');
     // Named blocks become cards; unnamed blocks (Python, HTML, Mermaid here) stay open with their code bar.
@@ -895,7 +925,7 @@ app.whenReady().then(async () => {
     if (!copyId) throw new Error('the comparison copy is not saved with its original');
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);
     fakeApi.close();
-    process.stdout.write('Smoke passed: prompt market, compare, run review, model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, Terminal (tmux).\n');
+    process.stdout.write('Smoke passed: prompt market, compare, run review, model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, skills library, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

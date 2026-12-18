@@ -32,10 +32,13 @@ async function customCommands(cwd) {
   return found.flat().filter(c => NAME.test(c.name));
 }
 
-// Every file command for a workspace. Skills in Claude locations are native to Claude Code.
-async function list(cwd) {
+// Every file command for a workspace. Skills in Claude locations are native to Claude Code. library: the library skills
+// active in this workspace (SkillDelivery.commandList); Claude Code loads them too, under claudeName.
+async function list(cwd, { library = [] } = {}) {
   const [commands, found] = await Promise.all([customCommands(cwd), skills(cwd)]);
-  const skillList = found.filter(s => NAME.test(s.name)).map(s => ({ kind: 'skill', name: s.name, description: s.description, hint: '', source: s.source, claude: s.path.includes(`${path.sep}.claude${path.sep}`), path: s.path }));
+  const onDisk = found.filter(s => NAME.test(s.name)).map(s => ({ kind: 'skill', name: s.name, description: s.description, hint: '', source: s.source, claude: s.path.includes(`${path.sep}.claude${path.sep}`), path: s.path }));
+  // The repository's own skills win over the library, and the library over the personal folders.
+  const skillList = [...onDisk.filter(s => s.source === 'Workspace'), ...library, ...onDisk.filter(s => s.source !== 'Workspace')];
   // The first of two commands with one name wins: workspace files over home files, as in Claude Code.
   const seen = new Set();
   return [...commands.filter(c => c.source === 'Workspace'), ...commands.filter(c => c.source !== 'Workspace'), ...skillList]
@@ -44,15 +47,19 @@ async function list(cwd) {
 
 // The prompt that a /name message sends. Returns null when the text is not a file command, or when the CLI
 // runs that command itself (Claude Code with a Claude command or skill).
-async function expand(text, cwd, cli) {
+async function expand(text, cwd, cli, { library = [] } = {}) {
   const match = String(text).match(/^\/([\w][\w.:-]{0,80})(?:\s+([\s\S]*))?$/);
   if (!match) return null;
-  const command = (await list(cwd)).find(c => c.name === match[1]);
-  if (!command || (cli === 'claude' && command.claude)) return null;
+  const command = (await list(cwd, { library })).find(c => c.name === match[1]);
   const args = (match[2] || '').trim();
+  // A library skill whose name clashes with a personal or project skill is orin:<name> in Claude Code.
+  if (command && cli === 'claude' && command.claude && command.claudeName && command.claudeName !== command.name) return `/${command.claudeName}${args ? ` ${args}` : ''}`;
+  if (!command || (cli === 'claude' && command.claude)) return null;
   if (command.kind === 'skill') {
     const { body } = frontmatter(await fs.readFile(path.join(command.path, 'SKILL.md'), 'utf8'));
-    return `Use the "${command.name}" skill for this request. Its instructions follow; files it names are in ${command.path}.\n\n<skill name="${command.name}">\n${body.trim()}\n</skill>${args ? `\n\n${args}` : ''}`;
+    const api = cli === undefined || cli === null;
+    const tools = api ? ' Read them with orin__read_skill_file when it is in your tools.' : '';
+    return `Use the "${command.name}" skill for this request. Its instructions follow; files it names are in ${command.path}.${tools}\n\n<skill name="${command.name}">\n${body.trim()}\n</skill>${args ? `\n\n${args}` : ''}`;
   }
   const { body } = frontmatter(await fs.readFile(command.path, 'utf8'));
   const words = args.split(/\s+/).filter(Boolean);

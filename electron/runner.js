@@ -75,8 +75,9 @@ function validAnswers(questions, answers) {
 }
 
 class Runner {
-  constructor({ store, secrets, mcp, send, files, limits, catalog, local, audit = () => {} }) {
-    Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local, audit });
+  // skills: SkillDelivery (electron/skill-delivery.js), the workspace's skills for each run; optional.
+  constructor({ store, secrets, mcp, send, files, limits, catalog, local, skills = null, audit = () => {} }) {
+    Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local, skills, audit });
     this.waiting = new Map(); // threadId -> resolvers of done()
     this.planner = null; // set by main: the planner runs (electron/planner.js)
     this.runs = new Map(); // threadId -> { controller, draft }
@@ -261,7 +262,8 @@ class Runner {
     const checkpoint = chat ? null : await git.snapshot(workspace.path).catch(() => null);
     if (checkpoint) this.store.patchMessage(threadId, userId, { checkpoint });
     // A /name file command or skill becomes its prompt text. The message shows what the user typed.
-    const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli).catch(() => null);
+    const library = this.skills && compact == null ? await this.skills.commandList(workspace).catch(() => []) : [];
+    const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, { library }).catch(() => null);
     if (expanded) { this.store.patchMessage(threadId, userId, { prompt: expanded }); text = expanded; }
     const ticker = this.ticker(threadId, draft);
     const finish = message => this.endRun(threadId, { thread, draft, ticker, message });
@@ -287,7 +289,10 @@ class Runner {
           common.thread = thread = claude ? { ...thread, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
         const instructions = thread.planner ? [PLANNER_PROMPT, codexPlanner ? CODEX_PLANNER_RULE : ''].filter(Boolean).join('\n\n') : FILE_OUTPUT;
-        result = await cli.run({ ...common, preset, history, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
+        // Claude Code gets the workspace's library skills as a folder of copies (--add-dir). The planner gets none.
+        let skillDir = null;
+        if (claude && !thread.planner && this.skills) try { skillDir = this.skills.claude(workspace); } catch (error) { draft.write('thinking', `Orin could not prepare the library skills: ${error.message}\n`); }
+        result = await cli.run({ ...common, preset, history, addDirs: skillDir ? [skillDir] : [], replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
@@ -295,6 +300,7 @@ class Runner {
           background: claude ? this.backgroundHooks(threadId) : undefined });
         // The resumed session got its missed turns.
         if (thread.catchUp != null) this.store.update(threadId, { catchUp: null });
+        if (claude && draft.loadedSkills && this.skills) try { this.skills.library.noteLoaded(workspace.id, 'claude', draft.loadedSkills, thread.model || ''); } catch {}
       } else {
         // A small local model misuses Orin's own tools (a 0.5B model asked about 50 junk questions in a row), and their
         // text costs about 1,600 tokens of prompt on every first turn. Local models get only the connectors the user added.
@@ -303,9 +309,13 @@ class Runner {
         // model no file or shell tools, so it cannot edit.
         if (thread.planner && !this.planner) throw new Error('The Overseer is not available.');
         plannerTools = thread.planner && compact == null ? await this.planner.apiTools(await this.planner.ensure(threadId), controller.signal) : null;
-        const tools = compact != null ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])])];
+        // API models get the workspace's skills: a catalog in the system prompt and two read-only tools. Local models get
+        // none by default (decision D3): small models misuse tools; /name still works for them.
+        const skillSet = this.skills && !thread.planner && compact == null && !local
+          ? await this.skills.api(workspace, { window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
+        const tools = compact != null ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
         const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
-        const system = (thread.planner ? [PLANNER_PROMPT, this.store.data.preferences.systemPrompt] : [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, project?.instructions]).filter(Boolean).join('\n\n');
+        const system = (thread.planner ? [PLANNER_PROMPT, this.store.data.preferences.systemPrompt] : [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, project?.instructions, skillSet?.catalog]).filter(Boolean).join('\n\n');
         const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, reference: project?.reference || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.
         const baseURL = local ? await this.local.engine.use(thread.model, { signal: controller.signal, onStatus: text => draft.write('thinking', `${text}\n`) }) : connection.baseURL || preset.baseURL;

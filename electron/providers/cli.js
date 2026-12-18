@@ -86,13 +86,13 @@ const mcpName = name => String(name).replace(/[^A-Za-z0-9_-]/g, '_');
 const claudeAllowed = (thread, servers = []) => [...new Set([...(thread.allowed || []), ...(thread.mode === 'auto' ? servers.map(s => `mcp__${mcpName(s.name)}`) : [])])];
 
 // The prompt always goes through stdin, so prompt text can never be parsed as a CLI option.
-function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [], disallowed = [], allowed = [] }) {
+function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [], disallowed = [], allowed = [], addDirs = [] }) {
   const modelArgs = model ? ['--model', model] : [];
   if (cli === 'claude') {
     // The prompt goes to stdin as a stream-json message, and permission prompts and questions come back as control requests.
     // In "ask" Orin shows the permission prompts; in the other modes it denies them, as the CLI does without a person.
     const permission = { ask: ['--permission-mode', 'default'], default: ['--permission-mode', 'default'], read: ['--permission-mode', 'plan'], auto: ['--permission-mode', 'acceptEdits'], full: ['--permission-mode', 'bypassPermissions'] }[mode];
-    return ['-p', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...permission, ...modelArgs, ...(effort ? ['--effort', effort] : []), ...(sessionId ? ['--resume', sessionId] : []), ...(mcpConfig ? ['--mcp-config', mcpConfig] : []), ...(system ? ['--append-system-prompt', system] : []), ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []), ...(allowed.length ? ['--allowedTools', allowed.join(',')] : [])];
+    return ['-p', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...permission, ...modelArgs, ...addDirs.flatMap(dir => ['--add-dir', dir]), ...(effort ? ['--effort', effort] : []), ...(sessionId ? ['--resume', sessionId] : []), ...(mcpConfig ? ['--mcp-config', mcpConfig] : []), ...(system ? ['--append-system-prompt', system] : []), ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []), ...(allowed.length ? ['--allowedTools', allowed.join(',')] : [])];
   }
   if (cli === 'codex') {
     const access = { default: [], read: ['--sandbox', 'read-only', '-c', 'approval_policy="never"'], auto: ['--sandbox', 'workspace-write', '-c', 'approval_policy="never"'], full: ['--dangerously-bypass-approvals-and-sandbox'] }[mode];
@@ -112,7 +112,11 @@ const asText = value => (typeof value === 'string' ? value : Array.isArray(value
 // Applies one JSON event from a CLI to the draft. Returns a session id when the event carries one.
 function apply(cli, event, draft) {
   if (cli === 'claude') {
-    if (event.type === 'system' && event.subtype === 'init') return event.session_id;
+    if (event.type === 'system' && event.subtype === 'init') {
+      // The skills Claude Code loaded for this run, for the Skills panel's budget meter.
+      if (Array.isArray(event.skills)) draft.loadedSkills = event.skills.map(String);
+      return event.session_id;
+    }
     if (event.type === 'prompt_suggestion' && event.suggestion) draft.suggestions = [...new Set([...draft.suggestions, event.suggestion.trim()])];
     if (event.type === 'stream_event') {
       const e = event.event;
@@ -219,8 +223,8 @@ const EXIT_GRACE_MS = 400;
 // Claude Code runs in a ClaudeSession that can outlive the turn; see claude-session.js.
 const sessions = new Map(); // thread id -> ClaudeSession
 
-async function claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background }) {
-  const key = JSON.stringify([thread.model || '', thread.effort || '', thread.mode, cwd, system || '', mcpServers || [], thread.disallowed || [], thread.allowed || []]);
+async function claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, addDirs = [], draft, signal, onSession, approve, question, background }) {
+  const key = JSON.stringify([thread.model || '', thread.effort || '', thread.mode, cwd, system || '', mcpServers || [], thread.disallowed || [], thread.allowed || [], addDirs]);
   let session = thread.id ? sessions.get(thread.id) : null;
   // A wake-up turn that began while this message was being prepared ends first; its reply is saved before this one.
   while (session?.busy) {
@@ -245,7 +249,7 @@ async function claudeTurn({ preset, thread, input, resume, system, cwd, env, exe
     }
     const cleanup = () => { if (configDir) fs.rmSync(configDir, { recursive: true, force: true }); };
     let child;
-    try { child = track(spawn(executable, command('claude', { ...thread, sessionId: resume, mcpConfig, system, allowed: claudeAllowed(thread, mcpServers) }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })); }
+    try { child = track(spawn(executable, command('claude', { ...thread, sessionId: resume, mcpConfig, system, addDirs, allowed: claudeAllowed(thread, mcpServers) }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })); }
     catch (error) { cleanup(); throw error; }
     const id = thread.id;
     session = new ClaudeSession({
@@ -270,7 +274,7 @@ function childEnv() {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ELECTRON_|ORIN_)/.test(key))), PATH: searchPath().join(path.delimiter), NO_COLOR: '1' };
 }
 
-function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mcpServers, draft, signal, onSession, approve, question, background: hooks }) {
+function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mcpServers, addDirs, draft, signal, onSession, approve, question, background: hooks }) {
   const executable = cliPath(preset.cli);
   if (!executable) throw new Error(`${preset.name} is not installed or not on PATH.`);
   let resume = thread.replay ? null : thread.sessionId;
@@ -281,7 +285,7 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
   if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
   // A planner's dispatch tool call lasts as long as an engineer's run.
   if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
-  if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, draft, signal, onSession, approve, question, background: hooks });
+  if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, addDirs, draft, signal, onSession, approve, question, background: hooks });
   if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve, mcpServers });
   const codexConfig = preset.cli === 'codex' ? codexMcp(mcpServers, thread.mode) : { args: [], env: {} };
   Object.assign(env, codexConfig.env);

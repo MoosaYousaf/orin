@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { X, ExternalLink, Plus, Minus, GitBranch, GitPullRequest, Check, Circle, ChevronDown, ArrowUp, ArrowDown } from 'lucide-react';
-import { useStore, setUi, call, guard, toast, askText } from '../store.js';
+import { X, ExternalLink, Plus, Minus, GitBranch, GitPullRequest, Check, Circle, ChevronDown, ArrowUp, ArrowDown, MoreHorizontal, FolderOpen, Trash2 } from 'lucide-react';
+import { useStore, setUi, call, guard, toast, askText, askConfirm } from '../store.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { RunPanel } from './RunPanel.jsx';
 
@@ -164,14 +164,104 @@ function GitPanel({ workspaceId }) {
   );
 }
 
+// Where each route gets a library skill today (Phase 1): Claude Code loads it natively, API models through Orin's
+// catalog and tools, and Codex, Antigravity, and local models only when the user types /name.
+function coverage(skill) {
+  const claude = skill.claudeName && skill.claudeName !== skill.name ? `Claude Code: native as /${skill.claudeName}` : 'Claude Code: native';
+  return `${claude} · API models: Orin tools · Codex, Antigravity, local: /${skill.name}`;
+}
+const scopeLabel = (skill, workspaceId) => skill.scope.all
+  ? (skill.scope.off.includes(workspaceId) ? 'All workspaces, off here' : 'All workspaces')
+  : skill.scope.workspaces.length === 1 && skill.active ? 'This workspace' : skill.scope.workspaces.length ? `${skill.scope.workspaces.length} workspaces` : 'No workspace';
+
+function SkillMeter({ meter }) {
+  if (!meter) return <p className="muted skill-meter">Run Claude Code once in this workspace to measure its skill list.</p>;
+  const over = meter.chars > meter.budget;
+  return (
+    <p className={`skill-meter ${over ? 'over' : ''}`} title={`Budget: 1% of a ${meter.window.toLocaleString('en-US')}-token context, about 4 characters a token.${meter.estimated ? ` ${meter.estimated} skills Orin cannot read count as 250 characters each.` : ''}`}>
+      Claude Code lists {meter.count} skills: about {meter.chars.toLocaleString('en-US')} of {meter.budget.toLocaleString('en-US')} characters.
+      {over ? ' Over the budget, Claude Code drops descriptions, and those skills rarely trigger. Turn off skills that you do not use here.' : ''}
+    </p>
+  );
+}
+
 function SkillsPanel({ workspaceId }) {
-  const [skills, setSkills] = useState(null);
-  useEffect(() => { call('skills', workspaceId).then(setSkills, toast); }, [workspaceId]);
-  if (!skills) return <p className="muted pad">Loading skills…</p>;
-  if (!skills.length) return <p className="muted pad">No skills found. Skills installed for Claude Code or Codex, or in the workspace's .agents/skills folder for Antigravity, appear here, and those agents load them on their own.</p>;
+  const [view, setView] = useState(null);
+  const [menu, setMenu] = useState(null); // { anchor, trigger, skill } or { anchor, trigger, add: true }
+  const load = useCallback(() => call('skills:list', workspaceId).then(setView, toast), [workspaceId]);
+  useEffect(() => { load(); return window.orin.on('skills-changed', load); }, [load]);
+  const open = (event, extra) => setMenu({ anchor: event.currentTarget.getBoundingClientRect(), trigger: event.currentTarget, ...extra });
+  const close = () => setMenu(null);
+  const create = guard(async () => {
+    close();
+    const name = await askText('Skill name: lowercase letters, digits, and hyphens');
+    if (!name) return;
+    const description = await askText('Description: what the skill does, and when to use it');
+    if (!description) return;
+    await call('skills:create', workspaceId, name.trim(), description.trim());
+    toast(`Added ${name.trim()} to this workspace. Use Show in Finder to write its steps.`);
+  });
+  const addFolder = guard(async () => { close(); const name = await call('skills:add-folder', workspaceId); if (name) toast(`Added ${name} to this workspace.`); });
+  const scope = guard(async (skill, next) => { close(); await call('skills:scope', skill.name, next); });
+  const remove = guard(async skill => {
+    close();
+    const users = skill.scope.all ? 'every workspace' : `${skill.scope.workspaces.length} workspace${skill.scope.workspaces.length === 1 ? '' : 's'}`;
+    const ok = await askConfirm({ title: `Remove ${skill.name}?`, message: `Orin moves ${skill.path} to the Trash. It applies to ${users} now. A Claude Code conversation that is open keeps it until its process restarts.`, confirmLabel: 'Move to Trash', danger: true });
+    if (ok) await call('skills:remove', skill.name);
+  });
+  if (!view) return <p className="muted pad">Loading skills…</p>;
+  const library = [...view.library].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+  const repository = view.found.filter(s => s.kind === 'repository'), personal = view.found.filter(s => s.kind === 'personal');
+  return (
+    <div className="skills-panel">
+      {view.warning ? <p className="hint warn">{view.warning}</p> : null}
+      <SkillMeter meter={view.meter} />
+      <div className="skills-head">
+        <h3>Library</h3>
+        <button className="btn sm" aria-label="Add skill" onClick={e => open(e, { add: true })}><Plus size={13} />Add skill</button>
+      </div>
+      {library.length ? (
+        <ul className="skills">
+          {library.map(s => (
+            <li key={s.name} className={s.active ? '' : 'off'}>
+              <div className="skill-name">
+                <label className="skill-on" title={s.active ? 'On in this workspace' : 'Off in this workspace'}><input type="checkbox" aria-label={`${s.name} on in this workspace`} checked={s.active} onChange={guard(e => call('skills:toggle', workspaceId, s.name, e.target.checked))} /></label>
+                <span className="skill-title">{s.name}</span>
+                <span className="badge">{scopeLabel(s, workspaceId)}</span>
+                <button className="icon-btn skill-more" aria-label={`More for ${s.name}`} onClick={e => open(e, { skill: s })}><MoreHorizontal size={14} /></button>
+              </div>
+              {s.description ? <div className="skill-desc">{s.description}</div> : null}
+              <div className="skill-cover">{coverage(s)}</div>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="muted pad">The library is empty. Add a skill: it applies to this workspace, and every model in it gets the skill.</p>}
+      {repository.length ? <><h3 className="skills-group">Repository</h3><FoundList list={repository} /></> : null}
+      {personal.length ? <><h3 className="skills-group">Personal folders</h3><p className="muted skills-note">Each CLI loads these by itself. API models get them through Orin.</p><FoundList list={personal} /></> : null}
+      {menu?.add ? (
+        <Menu anchor={menu.anchor} trigger={menu.trigger} onClose={close} label="Add skill">
+          <MenuItem icon={Plus} onClick={create}>Create new…</MenuItem>
+          <MenuItem icon={FolderOpen} onClick={addFolder}>From folder…</MenuItem>
+        </Menu>
+      ) : null}
+      {menu?.skill ? (
+        <Menu anchor={menu.anchor} trigger={menu.trigger} onClose={close} label={`${menu.skill.name} actions`}>
+          <MenuItem icon={menu.skill.scope.all ? null : Check} onClick={() => scope(menu.skill, { all: false, workspaces: [workspaceId] })}>Only this workspace</MenuItem>
+          <MenuItem icon={menu.skill.scope.all ? Check : null} onClick={() => scope(menu.skill, { all: true })}>All workspaces</MenuItem>
+          <MenuSeparator />
+          <MenuItem icon={FolderOpen} onClick={guard(() => { close(); return call('skills:reveal', menu.skill.name); })}>Show in Finder</MenuItem>
+          <MenuSeparator />
+          <MenuItem icon={Trash2} danger onClick={() => remove(menu.skill)}>Remove…</MenuItem>
+        </Menu>
+      ) : null}
+    </div>
+  );
+}
+
+function FoundList({ list }) {
   return (
     <ul className="skills">
-      {skills.map(s => <li key={s.path}><div className="skill-name">{s.name}<span className="badge">{s.source}</span></div>{s.description ? <div className="skill-desc">{s.description}</div> : null}</li>)}
+      {list.map(s => <li key={s.path}><div className="skill-name"><span className="skill-title">{s.name}</span><span className="badge">{s.source}</span></div>{s.description ? <div className="skill-desc">{s.description}</div> : null}</li>)}
     </ul>
   );
 }
