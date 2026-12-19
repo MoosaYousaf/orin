@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronUp, ChevronDown, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
-import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closePane, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
+import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closeSlot, setLayout, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
+import { LayoutPicker } from './LayoutPicker.jsx';
 import { modelLabel } from '../labels.js';
 import { Message, LiveMessage } from './Message.jsx';
 import { DetailsQuery, find } from './FindBar.jsx';
@@ -10,9 +11,10 @@ import { Mark } from './Mark.jsx';
 
 const PAGE = 80;
 
-function Header({ thread, workspace, panes, index }) {
+function Header({ thread, workspace, slots, filled, index }) {
   const sidebar = useStore(s => s.ui.sidebar);
   const panel = useStore(s => s.ui.panel);
+  const layout = useStore(s => s.ui.layout);
   const rename = guard(async () => { const title = await askText('Conversation name', thread.title); if (title !== null) await call('thread:rename', thread.id, title); });
   const toggle = name => setUi({ panel: panel === name ? null : name });
   return (
@@ -29,15 +31,16 @@ function Header({ thread, workspace, panes, index }) {
         <button className={`icon-btn ${panel === 'git' ? 'on' : ''}`} title="Changes" onClick={() => toggle('git')}><GitCompare size={15} /></button>
         <span className="divider" />
         <button className="icon-btn" title="Terminal (tmux)" onClick={openTerminal}><SquareTerminal size={15} /></button>
-        {panes < MAX_PANES ? <button className="icon-btn" title="New split pane (⌘D)" onClick={guard(() => newThread(workspace.id, { split: true }))}><Columns2 size={15} /></button> : null}
+        {filled < MAX_PANES ? <button className="icon-btn" title="New split pane (⌘D)" onClick={guard(() => newThread(workspace.id, { split: true }))}><Columns2 size={15} /></button> : null}
+        <LayoutPicker value={layout} onChange={setLayout} />
         <button className="icon-btn" title="Focus mode (⇧⌘F)" onClick={() => toggleFocus(true)}><Maximize2 size={15} /></button>
-        {panes > 1 ? <button className="icon-btn" title="Close pane" onClick={() => closePane(thread.id)}><X size={15} /></button> : null}
+        {slots > 1 ? <button className="icon-btn" title="Close pane" onClick={() => closeSlot(index)}><X size={15} /></button> : null}
       </div>
     </header>
   );
 }
 
-export function ThreadView({ threadId, panes = 1, index = 0 }) {
+export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
   const focus = useStore(s => s.ui.focus);
   const app = useStore(s => s.app);
   const thread = useStore(s => s.threads[threadId]);
@@ -167,7 +170,7 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
     }}>
       {focus
         ? <button className="focus-exit" title="Leave focus mode (Esc)" onClick={() => toggleFocus(false)}><Minimize2 size={14} /></button>
-        : <Header thread={thread} workspace={workspace} panes={panes} index={index} />}
+        : <Header thread={thread} workspace={workspace} slots={slots} filled={filled} index={index} />}
       <div className="scroller" ref={scroller} onWheel={leaveInput}
         onPointerDown={e => { if (e.target === scroller.current) leaveInput(); }}
         onKeyDown={e => { if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) leaveInput(); }}

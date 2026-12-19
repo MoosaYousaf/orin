@@ -326,7 +326,7 @@ function VoiceSection() {
   return (
     <>
       <h3>Voice input</h3>
-      <p className="hint">Click the microphone to start and click again to stop, or hold it to talk and release to stop. <kbd>⌘⇧D</kbd> works the same way, and Esc cancels. The words show in the message box while you speak. Apple speech recognition runs on this Mac; audio is not sent anywhere. The first use asks for the Speech Recognition permission.</p>
+      <p className="hint">Click the microphone to start and click again to stop, or hold it to talk and release to stop. <kbd>Fn</kbd> works the same way, and Esc cancels. The words show in the message box while you speak. Apple speech recognition runs on this Mac; audio is not sent anywhere. The first use asks for the Speech Recognition permission.</p>
       {!voice.available ? <p className="hint warn">The speech helper is missing from this copy of Orin. Install the Xcode Command Line Tools (xcode-select --install), then run npm run build.</p> : null}
       <label className="field voice-language"><span>Language you speak</span>
         <select className="mini-select" value={voice.language} onChange={e => setVoice({ language: e.target.value })}>

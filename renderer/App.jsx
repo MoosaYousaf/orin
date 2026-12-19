@@ -1,7 +1,9 @@
 import { SkillDraft } from './components/SkillReview.jsx';
-import { lazy, Suspense, useEffect, useRef, useState, Fragment } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { FindBar, DetailsQuery } from './components/FindBar.jsx';
 import { useStore, getState, setUi, focusPane, toggleFocus, equal } from './store.js';
+import { LAYOUTS, gridStyle, dividers, dividerStyle, resize } from './layouts.mjs';
+import { EmptyPane } from './components/EmptyPane.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
 import { ThreadView, Home } from './components/ThreadView.jsx';
 import { SidePanel } from './components/SidePanel.jsx';
@@ -17,39 +19,56 @@ const SkillsPage = lazy(() => import('./components/Skills.jsx'));
 const Market = lazy(() => import('./components/Market.jsx').then(m => ({ default: m.Market })));
 
 const MIN_PANE = 340; // px
+const MIN_ROW = 220; // px
 
-// Threads side by side. Each divider resizes its two neighbours; a double click makes all panes equal.
+// Panes arranged in one of 8 grid presets. Dividers resize neighbouring tracks; a double click resets an axis.
 function Panes() {
   const panes = useStore(s => s.ui.panes);
-  const sizes = useStore(s => s.ui.sizes);
+  const layout = useStore(s => s.ui.layout);
+  const cols = useStore(s => s.ui.cols);
+  const rows = useStore(s => s.ui.rows);
   const threadId = useStore(s => s.ui.threadId);
   const focus = useStore(s => s.ui.focus);
   const ref = useRef(null);
-  const list = focus || !panes.includes(threadId) ? [threadId] : panes;
-  const fractions = list.length === sizes.length ? sizes : equal(list.length);
-  const drag = (i, start) => {
-    const total = ref.current.getBoundingClientRect().width;
-    const min = Math.min(MIN_PANE / total, 0.6 / list.length);
-    const pair = fractions[i] + fractions[i + 1];
+  const single = focus || !panes.includes(threadId);
+  const activeLayout = single || !LAYOUTS[layout] ? 'single' : layout;
+  const spec = LAYOUTS[activeLayout];
+  const activePanes = single ? [threadId] : panes;
+  const activeCols = cols.length === spec.cols ? cols : equal(spec.cols);
+  const activeRows = rows.length === spec.rows ? rows : equal(spec.rows);
+  const filled = activePanes.filter(Boolean).length;
+  const drag = (d, startEvent) => {
+    const isCol = d.axis === 'col';
+    const rect = ref.current.getBoundingClientRect();
+    const total = isCol ? rect.width : rect.height;
+    const startFracs = isCol ? activeCols : activeRows;
+    const start = isCol ? startEvent.clientX : startEvent.clientY;
+    const min = Math.min((isCol ? MIN_PANE : MIN_ROW) / total, 0.6 / startFracs.length);
     const move = e => {
-      const left = Math.min(pair - min, Math.max(min, fractions[i] + (e.clientX - start) / total));
-      setUi({ sizes: fractions.map((f, j) => (j === i ? left : j === i + 1 ? pair - left : f)) });
+      const delta = ((isCol ? e.clientX : e.clientY) - start) / total;
+      const next = resize(startFracs, d.index, delta, min);
+      setUi(isCol ? { cols: next } : { rows: next });
     };
-    const up = () => { document.body.classList.remove('resizing'); window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
-    document.body.classList.add('resizing');
+    const cls = isCol ? 'resizing' : 'resizing-rows';
+    const up = () => { document.body.classList.remove(cls); window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+    document.body.classList.add(cls);
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
   };
   return (
-    <div className="panes" ref={ref}>
-      {list.map((id, i) => (
-        <Fragment key={id}>
-          {i ? <div className="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize panes" title="Drag to resize. Double-click to make panes equal."
-            onMouseDown={e => { e.preventDefault(); drag(i - 1, e.clientX); }} onDoubleClick={() => setUi({ sizes: equal(list.length) })} /> : null}
-          <div className={`pane ${list.length > 1 && id === threadId ? 'active' : ''}`} style={{ flex: `${fractions[i]} 1 0` }} onMouseDownCapture={() => focusPane(id)}>
-            <ThreadView threadId={id} panes={list.length} index={i} />
-          </div>
-        </Fragment>
+    <div className="panes" ref={ref} style={gridStyle(activeLayout, activeCols, activeRows)}>
+      {activePanes.map((id, i) => (
+        <div key={id || `empty-${i}`} className={`pane ${activePanes.length > 1 && id === threadId ? 'active' : ''}`}
+          style={{ gridArea: `s${i}` }} onMouseDownCapture={() => id && focusPane(id)}>
+          {id ? <ThreadView threadId={id} slots={activePanes.length} filled={filled} index={i} /> : <EmptyPane index={i} />}
+        </div>
+      ))}
+      {dividers(activeLayout).map(d => (
+        <div key={`${d.axis}-${d.index}-${d.from}`} className={`pane-divider ${d.axis}`} role="separator"
+          aria-orientation={d.axis === 'col' ? 'vertical' : 'horizontal'} aria-label="Resize panes"
+          title="Drag to resize. Double-click to make panes equal." style={dividerStyle(d, activeCols, activeRows)}
+          onMouseDown={e => { e.preventDefault(); drag(d, e); }}
+          onDoubleClick={() => setUi(d.axis === 'col' ? { cols: equal(spec.cols) } : { rows: equal(spec.rows) })} />
       ))}
     </div>
   );

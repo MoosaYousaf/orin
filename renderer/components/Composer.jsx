@@ -97,8 +97,9 @@ function useFitRow() {
 }
 
 // Voice input with one button: a click starts and the next click stops; a press longer than HOLD_MS is
-// hold-to-talk and stops on release. ⌘⇧D works the same way in the active pane. Escape cancels.
+// hold-to-talk and stops on release. Fn works the same way in the active pane. Escape cancels.
 const HOLD_MS = 350;
+const isFn = e => e.key === 'Fn' || e.code === 'Fn';
 function useVoiceControl(threadId) {
   const pressedAt = useRef(0);
   const down = () => {
@@ -113,9 +114,10 @@ function useVoiceControl(threadId) {
     const active = () => getState().ui.threadId === threadId;
     const onDown = e => {
       if (e.key === 'Escape' && getState().voice.threadId === threadId && getState().voice.state === 'listening') { e.preventDefault(); cancelVoice(); }
-      if (e.code === 'KeyD' && e.metaKey && e.shiftKey && !e.repeat && active()) { e.preventDefault(); down(); }
+      if (isFn(e) && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.repeat && active()) { e.preventDefault(); down(); }
+      else if (pressedAt.current && !isFn(e) && active()) { pressedAt.current = 0; cancelVoice(); }
     };
-    const onUp = e => { if ((e.code === 'KeyD' || e.key === 'Meta') && pressedAt.current && active()) up(); };
+    const onUp = e => { if (isFn(e) && pressedAt.current && active()) up(); };
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
     return () => { window.removeEventListener('keydown', onDown); window.removeEventListener('keyup', onUp); };
@@ -129,7 +131,7 @@ function MicButton({ threadId }) {
   const mine = voice.threadId === threadId;
   const listening = mine && voice.state === 'listening';
   const busy = mine && (voice.state === 'transcribing' || voice.state === 'starting');
-  const label = listening ? 'Stop (click, or release when holding)' : busy ? 'Finishing…' : 'Voice input: click to start, or hold to talk (⌘⇧D)';
+  const label = listening ? 'Stop (click, or release when holding)' : busy ? 'Finishing…' : 'Voice input: click to start, or hold to talk (Fn)';
   return (
     <button className={`icon-btn mic tip ${listening ? 'live' : ''} ${busy ? 'busy' : ''}`} data-tip={label} aria-label={label} aria-pressed={listening}
       disabled={voice.state !== 'idle' && !mine}
