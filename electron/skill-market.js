@@ -5,10 +5,15 @@ const { frontmatter } = require('./skills');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 15 * 60 * 1000;
+const SEARCH_CACHE_MS = 10 * 60 * 1000;
+const MAX_SEARCH_CACHE = 50;
+const MAX_RESOLVED = 200;
 const MAX_PER_REPO = 1000;
 const MAX_FRONTMATTER_BYTES = 8192;
 const CONCURRENCY = 6;
 const REQUEST_TIMEOUT_MS = 10000;
+const GITHUB_REPO = /^[\w.-]+\/[\w.-]+$/;
+const PLUGIN_REPOS = new Set(['anthropics/claude-plugins-official', 'openai/plugins', 'microsoft/skills']);
 
 const OFFICIAL = [
   { repo: 'anthropics/skills', publisher: 'Anthropic', family: 'claude', roots: ['skills/'] },
@@ -104,6 +109,8 @@ class SkillMarket {
     this.errors = [];
     this.limitedUntil = null;
     this.pending = null;
+    this.searchCache = new Map();
+    this.installCounts = new Map();
     this.data = { version: 1, at: null, attempt: null, repos: {}, blobs: {}, resolved: {} };
     if (file) this.load();
   }
@@ -308,6 +315,237 @@ class SkillMarket {
     })();
     this.pending = job.finally(() => { this.pending = null; });
     return this.pending;
+  }
+
+  warningsFor(listing, repoInfo) {
+    const warnings = [];
+    if (listing.group && PLUGIN_REPOS.has(listing.source?.repo)) {
+      warnings.push(`Part of the ${listing.group} plugin. It can need the plugin's tools.`);
+    }
+    const isNew = repoInfo.createdAt && (this.now() - Date.parse(repoInfo.createdAt) < 30 * DAY_MS);
+    if (!listing.official && (listing.installs ?? 0) >= 10000 && (isNew || repoInfo.stars < 5)) {
+      warnings.push('New or little-known repository with many installs. Check the publisher before you install.');
+    }
+    if (repoInfo.archived) {
+      warnings.push('The repository is archived. It gets no updates.');
+    }
+    if (!listing.license) {
+      warnings.push('No license is stated.');
+    }
+    return warnings;
+  }
+
+  async search(query) {
+    const trimmed = String(query || '').trim();
+    if (trimmed.length < 2) return [];
+    const key = trimmed.toLowerCase();
+    const cached = this.searchCache.get(key);
+    if (cached && this.now() - cached.at < SEARCH_CACHE_MS) {
+      return cached.results;
+    }
+    let payload;
+    try {
+      const response = await this.fetch(`https://skills.sh/api/search?q=${encodeURIComponent(trimmed)}`, {
+        headers: { 'user-agent': 'Orin' },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
+      if (!response.ok) throw new Error('bad status');
+      payload = await response.json();
+    } catch {
+      throw new Error('Community search is unavailable.');
+    }
+    if (!Array.isArray(payload?.skills)) throw new Error('Community search is unavailable.');
+
+    const officialByRepo = new Map();
+    for (const item of this.items()) {
+      if (!item.official || !item.source?.repo) continue;
+      const repoKey = item.source.repo.toLowerCase();
+      if (!officialByRepo.has(repoKey)) officialByRepo.set(repoKey, []);
+      officialByRepo.get(repoKey).push(item);
+    }
+
+    const seen = new Set();
+    const results = [];
+    for (const row of payload.skills) {
+      const repo = text(row?.source);
+      const skillId = text(row?.skillId);
+      if (!repo || !skillId || !GITHUB_REPO.test(repo)) continue;
+      const installs = Number.isFinite(Number(row.installs)) ? Number(row.installs) : 0;
+      const repoKey = repo.toLowerCase();
+      const officialMatches = officialByRepo.get(repoKey);
+      const official = officialMatches?.find(item => path.posix.basename(item.source.subdir) === skillId);
+      if (official) {
+        if (seen.has(official.id)) continue;
+        seen.add(official.id);
+        this.installCounts.set(official.id, installs);
+        results.push({ ...official, installs });
+        continue;
+      }
+      const id = `sh:${repo}/${skillId}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      this.installCounts.set(id, installs);
+      const owner = repo.split('/')[0];
+      results.push({
+        id,
+        name: skillId,
+        title: text(row?.name) || skillId,
+        description: '',
+        category: '',
+        publisher: owner,
+        keywords: '',
+        requirements: '',
+        license: '',
+        compatibility: 'unknown',
+        source: null,
+        version: null,
+        revision: null,
+        feed: 'skills.sh',
+        url: `https://github.com/${repo}`,
+        family: 'community',
+        official: false,
+        group: '',
+        installs,
+        market: true
+      });
+    }
+
+    this.searchCache.delete(key);
+    this.searchCache.set(key, { at: this.now(), results });
+    while (this.searchCache.size > MAX_SEARCH_CACHE) {
+      this.searchCache.delete(this.searchCache.keys().next().value);
+    }
+    return results;
+  }
+
+  async repoInfo(repo) {
+    const info = await this.apiJson(`repos/${repo}`);
+    return {
+      stars: Number(info?.stargazers_count) || 0,
+      createdAt: text(info?.created_at),
+      archived: !!info?.archived
+    };
+  }
+
+  async detail(id) {
+    const key = String(id || '');
+    if (key.startsWith('gh:')) {
+      const existing = this.items().find(item => item.id === key);
+      if (!existing || !existing.source?.repo) throw new Error('This skill listing is no longer available.');
+      const repo = await this.repoInfo(existing.source.repo);
+      const installs = this.installCounts.has(key) ? this.installCounts.get(key) : existing.installs;
+      const listing = { ...existing, installs };
+      return { listing, repo, warnings: this.warningsFor(listing, repo) };
+    }
+    if (!key.startsWith('sh:')) throw new Error('This skill listing is no longer available.');
+    const parts = key.slice(3).split('/');
+    if (parts.length < 3) throw new Error('Invalid community skill ID.');
+    const repo = `${parts[0]}/${parts[1]}`;
+    const skillId = parts.slice(2).join('/');
+    if (!GITHUB_REPO.test(repo) || !skillId) throw new Error('Invalid community skill ID.');
+
+    const [sha, repoMeta] = await Promise.all([
+      this.apiJson(`repos/${repo}/commits/HEAD`, { jq: '.sha' }),
+      this.repoInfo(repo)
+    ]);
+    if (!/^[a-f0-9]{40}$/.test(String(sha || ''))) throw new Error('GitHub did not return a commit ID.');
+    const treeData = await this.apiJson(`repos/${repo}/git/trees/${sha}?recursive=1`);
+    const entries = Array.isArray(treeData?.tree) ? treeData.tree : [];
+    const treeShas = new Map();
+    for (const e of entries) {
+      if (e?.type === 'tree' && typeof e.path === 'string') treeShas.set(e.path, e.sha);
+    }
+    const repoName = parts[1];
+    const candidates = entries
+      .filter(e => e?.type === 'blob' && typeof e.path === 'string' && (e.path === 'SKILL.md' || e.path.endsWith('/SKILL.md')))
+      .map(e => {
+        const subdir = e.path === 'SKILL.md' ? '' : path.posix.dirname(e.path);
+        const folder = subdir ? path.posix.basename(subdir) : repoName;
+        return { entry: e, subdir, folder };
+      })
+      .filter(c => c.folder === skillId);
+
+    if (!candidates.length) {
+      throw new Error(`The skill folder was not found in ${repo}. It may have moved.`);
+    }
+
+    const withMeta = await mapLimit(candidates, CONCURRENCY, async c => {
+      const meta = (await this.readFrontmatter(repo, sha, c.entry.path)) || {
+        name: skillId,
+        description: '',
+        license: '',
+        compatibility: ''
+      };
+      return { ...c, meta };
+    });
+
+    withMeta.sort((a, b) => {
+      const aExact = Number(a.meta.name === skillId);
+      const bExact = Number(b.meta.name === skillId);
+      if (aExact !== bExact) return bExact - aExact;
+      return a.subdir.length - b.subdir.length || a.subdir.localeCompare(b.subdir);
+    });
+
+    const chosen = withMeta[0];
+    const installs = this.installCounts.get(key) ?? this.data.resolved[key]?.installs ?? null;
+    const owner = parts[0];
+    const name = chosen.meta.name || skillId;
+    const listing = {
+      id: key,
+      name,
+      title: name,
+      description: chosen.meta.description,
+      category: '',
+      publisher: owner,
+      keywords: '',
+      requirements: chosen.meta.compatibility,
+      license: chosen.meta.license,
+      compatibility: 'unknown',
+      source: { kind: 'github', repo, ref: sha, subdir: chosen.subdir },
+      version: sha,
+      revision: (chosen.subdir && treeShas.get(chosen.subdir)) || sha,
+      feed: 'skills.sh',
+      url: chosen.subdir
+        ? `https://github.com/${repo}/tree/${sha}/${encodePath(chosen.subdir)}`
+        : `https://github.com/${repo}/tree/${sha}`,
+      family: 'community',
+      official: false,
+      group: '',
+      installs,
+      market: true
+    };
+
+    delete this.data.resolved[key];
+    this.data.resolved[key] = listing;
+    const keys = Object.keys(this.data.resolved);
+    while (keys.length > MAX_RESOLVED) {
+      delete this.data.resolved[keys.shift()];
+    }
+    this.save();
+
+    return { listing, repo: repoMeta, warnings: this.warningsFor(listing, repoMeta) };
+  }
+
+  async files(listing) {
+    const repo = listing?.source?.repo;
+    const ref = listing?.version;
+    const subdir = listing?.source?.subdir || '';
+    if (!repo || !ref) throw new Error('Resolve this skill before installing.');
+    const treeData = await this.apiJson(`repos/${repo}/git/trees/${ref}?recursive=1`);
+    const entries = Array.isArray(treeData?.tree) ? treeData.tree : [];
+    const prefix = subdir ? `${subdir}/` : '';
+    const out = [];
+    for (const e of entries) {
+      if (typeof e?.path !== 'string') continue;
+      if (prefix && !e.path.startsWith(prefix)) continue;
+      if (e.type === 'commit' || String(e.mode) === '120000') {
+        throw new Error('This skill folder has links or submodules. Orin cannot install it.');
+      }
+      if (e.type === 'blob') {
+        out.push({ path: prefix ? e.path.slice(prefix.length) : e.path, size: Number(e.size) || 0 });
+      }
+    }
+    return out;
   }
 }
 

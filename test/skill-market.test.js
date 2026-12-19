@@ -220,3 +220,141 @@ test('market: the official list is exact', () => {
     'vercel-labs/agent-skills'
   ]);
 });
+
+test('market search: maps skills.sh results and drops non-GitHub sources', async t => {
+  const { market } = setup(t, url => {
+    if (url === 'https://skills.sh/api/search?q=review') {
+      return response({ skills: [
+        { id: 'one/repo/rev-a', source: 'one/repo', skillId: 'rev-a', name: 'Rev A', installs: 1200 },
+        { id: 'open.feishu.cn/lark', source: 'open.feishu.cn', skillId: 'lark', name: 'Lark', installs: 9999 },
+        { id: 'two/repo/rev-b', source: 'two/repo', skillId: 'rev-b', name: 'Rev B', installs: 45 }
+      ] });
+    }
+    return null;
+  });
+  const results = await market.search('review');
+  assert.equal(results.length, 2);
+  assert.ok(results.every(r => r.id.startsWith('sh:') && r.official === false && r.family === 'community'));
+  assert.deepEqual(results.map(r => r.installs), [1200, 45]);
+});
+
+test('market search: an official repo result returns the official listing', async t => {
+  const { market } = setup(t, url => {
+    if (url === 'https://api.github.com/repos/acme/skills/commits/HEAD') return response({ sha: sha('a') });
+    if (url.startsWith('https://api.github.com/repos/acme/skills/git/trees/')) {
+      return response({ tree: [
+        { path: 'skills/pdf', type: 'tree', sha: sha('b') },
+        { path: 'skills/pdf/SKILL.md', type: 'blob', sha: sha('c'), size: 40 }
+      ] });
+    }
+    if (url.startsWith('https://raw.githubusercontent.com/acme/skills/')) return response('---\nname: pdf\ndescription: PDFs\n---\n');
+    if (url === 'https://skills.sh/api/search?q=pdf') {
+      return response({ skills: [{ id: 'acme/skills/pdf', source: 'acme/skills', skillId: 'pdf', name: 'pdf', installs: 25000 }] });
+    }
+    return null;
+  });
+  await market.refresh({ force: true });
+  const results = await market.search('pdf');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].id, 'gh:acme/skills/skills/pdf');
+  assert.equal(results[0].official, true);
+  assert.equal(results[0].installs, 25000);
+});
+
+test('market search: lookalike repos never get the official mark', async t => {
+  const { market } = setup(t, url => {
+    if (url === 'https://skills.sh/api/search?q=superpowers') {
+      return response({ skills: [{ id: 'qu-skills/superpowers/video', source: 'qu-skills/superpowers', skillId: 'video', name: 'Video', installs: 966260 }] });
+    }
+    return null;
+  });
+  const [item] = await market.search('superpowers');
+  assert.equal(item.official, false);
+  assert.equal(item.family, 'community');
+});
+
+test('market search: a short query sends no request', async t => {
+  const { market, calls } = setup(t, () => response({ skills: [] }));
+  assert.deepEqual(await market.search(' a '), []);
+  assert.equal(calls.length, 0);
+});
+
+test('market search: a bad response fails clearly', async t => {
+  const first = setup(t, () => response({ message: 'down' }, { status: 503 }));
+  await assert.rejects(first.market.search('review'), /Community search is unavailable/);
+  const second = setup(t, () => response({ foo: 1 }));
+  await assert.rejects(second.market.search('review'), /Community search is unavailable/);
+});
+
+test('market detail: resolves a community skill to a pinned folder', async t => {
+  const commit = sha('d');
+  const treeSha = sha('e');
+  const { market } = setup(t, url => {
+    if (url === 'https://api.github.com/repos/org/kit/commits/HEAD') return response({ sha: commit });
+    if (url === `https://api.github.com/repos/org/kit/git/trees/${commit}?recursive=1`) {
+      return response({ tree: [
+        { path: 'skills/foo', type: 'tree', sha: treeSha },
+        { path: 'skills/foo/SKILL.md', type: 'blob', sha: sha('f'), size: 60 }
+      ] });
+    }
+    if (url === 'https://api.github.com/repos/org/kit') {
+      return response({ stargazers_count: 42, created_at: '2024-01-01T00:00:00Z', archived: false });
+    }
+    if (url === `https://raw.githubusercontent.com/org/kit/${commit}/skills/foo/SKILL.md`) {
+      return response('---\nname: foo\ndescription: Foo skill\nlicense: MIT\n---\n');
+    }
+    return null;
+  });
+  const detail = await market.detail('sh:org/kit/foo');
+  assert.equal(detail.listing.version, commit);
+  assert.equal(detail.listing.source.subdir, 'skills/foo');
+  assert.equal(detail.listing.description, 'Foo skill');
+  assert.equal(detail.listing.revision, treeSha);
+  assert.equal(detail.repo.stars, 42);
+  assert.ok(market.items().some(i => i.id === 'sh:org/kit/foo'));
+});
+
+test('market detail: no matching folder fails clearly', async t => {
+  const { market } = setup(t, url => {
+    if (url === 'https://api.github.com/repos/org/kit/commits/HEAD') return response({ sha: sha('a') });
+    if (url.includes('/git/trees/')) return response({ tree: [{ path: 'skills/other/SKILL.md', type: 'blob', sha: sha('b'), size: 10 }] });
+    if (url === 'https://api.github.com/repos/org/kit') return response({ stargazers_count: 10, created_at: '2024-01-01T00:00:00Z', archived: false });
+    return null;
+  });
+  await assert.rejects(market.detail('sh:org/kit/missing'), /was not found in org\/kit/);
+});
+
+test('market detail: warns about a new repository with many installs', async t => {
+  const { market } = setup(t, url => {
+    if (url === 'https://skills.sh/api/search?q=hot') {
+      return response({ skills: [{ id: 'new/repo/hot', source: 'new/repo', skillId: 'hot', name: 'Hot', installs: 50000 }] });
+    }
+    if (url === 'https://api.github.com/repos/new/repo/commits/HEAD') return response({ sha: sha('a') });
+    if (url.includes('/git/trees/')) return response({ tree: [{ path: 'skills/hot/SKILL.md', type: 'blob', sha: sha('b'), size: 10 }] });
+    if (url === 'https://api.github.com/repos/new/repo') return response({ stargazers_count: 20, created_at: '2026-12-16T00:00:00Z', archived: false });
+    if (url.startsWith('https://raw.githubusercontent.com/')) return response('---\nname: hot\ndescription: Hot\nlicense: MIT\n---\n');
+    return null;
+  });
+  await market.search('hot');
+  const detail = await market.detail('sh:new/repo/hot');
+  assert.ok(detail.warnings.includes('New or little-known repository with many installs. Check the publisher before you install.'));
+});
+
+test('market files: lists the folder and refuses links', async t => {
+  let tree = [
+    { path: 'skills/foo/SKILL.md', type: 'blob', mode: '100644', size: 60 },
+    { path: 'skills/foo/scripts/a.py', type: 'blob', mode: '100755', size: 15 },
+    { path: 'skills/bar/SKILL.md', type: 'blob', mode: '100644', size: 20 }
+  ];
+  const { market } = setup(t, url => {
+    if (url.includes('/git/trees/')) return response({ tree });
+    return null;
+  });
+  const listing = { version: sha('a'), source: { kind: 'github', repo: 'org/kit', ref: sha('a'), subdir: 'skills/foo' } };
+  assert.deepEqual(await market.files(listing), [
+    { path: 'SKILL.md', size: 60 },
+    { path: 'scripts/a.py', size: 15 }
+  ]);
+  tree = [...tree, { path: 'skills/foo/link', type: 'blob', mode: '120000', size: 5 }];
+  await assert.rejects(market.files(listing), /links or submodules/);
+});
