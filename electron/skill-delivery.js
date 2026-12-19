@@ -5,10 +5,7 @@ const { isUtf8 } = require('node:buffer');
 const { discover, readSkill } = require('./skills');
 const { treeHash, walk } = require('./skill-library');
 
-// Gives each run the skills of its workspace. Claude Code: a folder of copies passed with --add-dir (Claude Code loads
-// <dir>/.claude/skills; a name that clashes with a personal or project skill becomes orin:<name>). API models: a catalog in
-// the system prompt and two read-only tools. Other routes get library skills on request (/name). Measured facts:
-// ARCHITECTURE.md "Skill loading in the CLIs".
+// Per-workspace CLI copies and API tools. The library never becomes a CLI search root.
 const GENERATION_TTL = 24 * 60 * 60 * 1000;
 const READ_MAX = 256 * 1024;
 const DESCRIPTION_SHORT = 200;
@@ -27,11 +24,51 @@ class SkillDelivery {
     Object.assign(this, { dir, library, home, pluginRoot });
   }
 
+  async inventory(workspace) {
+    const placed = new Map(this.library.list().flatMap(r => r.placed.map(copy => [copy.path, { record: r, copy }])));
+    const found = await discover(workspace.path, this.home());
+    return found.map(skill => {
+      const owner = placed.get(skill.path);
+      const active = owner ? this.library.isActive(owner.record, workspace.id) : this.library.enabled(skill, workspace);
+      const changed = owner && !this.library.unchanged(owner.record, owner.copy);
+      return { ...skill, active, managed: !!owner, changed };
+    });
+  }
+
+  async commandOptions(workspace) {
+    const found = await this.inventory(workspace);
+    return { library: await this.commandList(workspace, found), found: found.filter(s => s.active && !s.managed) };
+  }
+
+  async cli(workspace, route, planner = false) {
+    if (!['claude', 'codex', 'agy'].includes(route)) return {};
+    const native = (await this.inventory(workspace)).filter(s => s.readers.includes(route));
+    const repo = new Set(native.filter(s => s.active && s.kind === 'repository').map(s => s.name));
+    const list = planner ? [] : this.library.active(workspace.id, route).filter(s => !repo.has(s.name));
+    const names = new Set(list.map(s => s.name));
+    const disabledSkills = [];
+    const delivered = new Set(repo);
+    for (const skill of native) {
+      const shadowed = skill.kind === 'personal' && (repo.has(skill.name) || (!skill.managed && names.has(skill.name)));
+      if (!skill.active || (planner && skill.managed) || shadowed || (skill.changed && route !== 'agy')) {
+        if (route === 'codex') disabledSkills.push(fs.realpathSync(path.join(skill.path, 'SKILL.md')));
+        // Claude overrides are by name. A repository skill and a personal skill can share it.
+        if (route === 'claude' && !native.some(s => s.active && s.name === skill.name && s.kind === 'repository')) disabledSkills.push(skill.name);
+      } else if (skill.managed) delivered.add(skill.name);
+    }
+    // A Claude name override also hides a same-named --add-dir skill. A plugin gives it a distinct orin: name.
+    const off = new Set(disabledSkills);
+    const plugin = route === 'claude' ? list.filter(s => off.has(s.name)) : [];
+    const dir = this.generation(workspace, route, list.filter(s => !delivered.has(s.name) && !plugin.includes(s)));
+    const pluginDir = plugin.length ? this.generation(workspace, 'plugin', plugin) : null;
+    return { addDirs: dir ? [dir] : [], disabledSkills: [...off], pluginDir };
+  }
+
   // Every skill that applies to a run in this workspace on this route. One skill per name: the repository's own wins over
   // the library, and the library over a personal folder. Personal and repository skills that the route reads by itself
   // are not repeated here (they are listed with native: true).
   async resolve(workspace, route) {
-    const found = await discover(workspace.path, this.home());
+    const found = (await this.inventory(workspace)).filter(s => s.active && !s.managed);
     const library = this.library.active(workspace.id, route).map(r => ({ kind: 'library', name: r.name, description: r.description, path: r.path, usage: r.usage?.count || 0 }));
     const seen = new Set(), out = [];
     for (const skill of [...found.filter(s => s.kind === 'repository'), ...library, ...found.filter(s => s.kind === 'personal')]) {
@@ -46,19 +83,43 @@ class SkillDelivery {
   // The folder holds copies, not links: a model that may write there changes only the copy, and the next run checks the
   // copies against the library hashes and rebuilds a changed generation.
   claude(workspace) {
-    const list = this.library.active(workspace.id, 'claude');
+    return this.generation(workspace, 'claude', this.library.active(workspace.id, 'claude'));
+  }
+
+  generation(workspace, route, list) {
+    const manifest = JSON.stringify({ name: 'orin', version: '1.0.0' });
+    const layout = { plugin: 'plugin/orin/skills', claude: 'claude/orin/.claude/skills', codex: 'codex', agy: 'agy/orin/.agents/skills' }[route];
+    list = list.map(s => ({ ...s, hash: treeHash(s.path) }));
     if (!list.length || !/^[\w-]+$/.test(workspace.id)) return null;
-    const id = crypto.createHash('sha256').update(JSON.stringify(list.map(s => [s.name, s.hash]).sort())).digest('hex').slice(0, 16);
+    const id = crypto.createHash('sha256').update(JSON.stringify([route, list.map(s => [s.name, s.hash]).sort()])).digest('hex').slice(0, 16);
     const base = path.join(this.dir, 'delivery', workspace.id);
     const generation = path.join(base, id);
-    const skillsDir = path.join(generation, 'claude', 'orin', '.claude', 'skills');
-    const intact = () => list.every(s => { try { return treeHash(path.join(skillsDir, s.name)) === s.hash; } catch { return false; } })
-      && fs.readdirSync(skillsDir).filter(n => !n.startsWith('.')).length === list.length;
+    const skillsDir = path.join(generation, layout);
+    const pluginIntact = () => {
+      const root = path.join(generation, 'plugin/orin');
+      try {
+        return fs.readdirSync(root).sort().join(',') === '.claude-plugin,skills'
+          && fs.readdirSync(path.join(root, '.claude-plugin')).join(',') === 'plugin.json'
+          && fs.readFileSync(path.join(root, '.claude-plugin/plugin.json'), 'utf8') === manifest;
+      } catch { return false; }
+    };
+    const intact = () => {
+      for (let dir = skillsDir; dir !== base; dir = path.dirname(dir)) {
+        if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
+      }
+      return (route !== 'plugin' || pluginIntact()) && list.every(s => { try { return fs.lstatSync(path.join(skillsDir, s.name)).isDirectory() && treeHash(path.join(skillsDir, s.name)) === s.hash; } catch { return false; } })
+        && fs.readdirSync(skillsDir).length === list.length;
+    };
     if (!fs.existsSync(generation) || !intact()) {
       const temp = `${generation}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
-      const tempSkills = path.join(temp, 'claude', 'orin', '.claude', 'skills');
+      const tempSkills = path.join(temp, layout);
       try {
         fs.mkdirSync(tempSkills, { recursive: true });
+        if (route === 'plugin') {
+          const metadata = path.join(temp, 'plugin/orin/.claude-plugin');
+          fs.mkdirSync(metadata);
+          fs.writeFileSync(path.join(metadata, 'plugin.json'), manifest);
+        }
         for (const s of list) fs.cpSync(this.library.folder(s.name), path.join(tempSkills, s.name), { recursive: true });
         fs.rmSync(generation, { recursive: true, force: true });
         fs.renameSync(temp, generation);
@@ -72,19 +133,19 @@ class SkillDelivery {
       try { if (now - fs.statSync(full).mtimeMs > GENERATION_TTL) fs.rmSync(full, { recursive: true, force: true }); } catch {}
     }
     fs.utimesSync(generation, new Date(), new Date());
-    return path.join(generation, 'claude', 'orin');
+    return route === 'codex' ? skillsDir : path.join(generation, route, 'orin');
   }
 
   // The name Claude Code gives a library skill: orin:<name> when a personal or project skill has the same name.
-  async claudeNames(workspace) {
-    const found = await discover(workspace.path, this.home());
+  async claudeNames(workspace, inventory) {
+    const found = (inventory || await this.inventory(workspace)).filter(s => (!s.managed || s.changed) && !(s.kind === 'repository' && s.active));
     const taken = new Set(found.filter(s => s.readers.includes('claude')).map(s => s.name));
     return new Map(this.library.active(workspace.id, 'claude').map(s => [s.name, taken.has(s.name) ? `orin:${s.name}` : s.name]));
   }
 
   // Library skills for the / menu and its expansion. Claude Code loads them itself, under the name it uses.
-  async commandList(workspace) {
-    const names = await this.claudeNames(workspace);
+  async commandList(workspace, found) {
+    const names = await this.claudeNames(workspace, found);
     return this.library.active(workspace.id).map(s => ({ kind: 'skill', name: s.name, description: s.description, hint: '', source: 'Library', claude: names.has(s.name), claudeName: names.get(s.name) || s.name, path: s.path }));
   }
 

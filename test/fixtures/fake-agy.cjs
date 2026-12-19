@@ -8,6 +8,7 @@ if (process.argv[2] !== 'acp') { console.error('expected acp'); process.exit(2);
 const update = (sessionId, u) => out({ method: 'session/update', params: { sessionId, update: u } });
 const options = [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }];
 const log = line => fs.appendFileSync(process.env.FAKE_AGY_LOG, line + '\n');
+if (process.argv.includes('--add-dir')) log(JSON.stringify(process.argv.slice(2)));
 let prompt = null;
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line);

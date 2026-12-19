@@ -24,10 +24,10 @@ function setup({ model, effort, mode }) {
   };
 }
 
-function run({ thread, approve, mcpServers = [], ...rest }) {
+function run({ thread, approve, mcpServers = [], addDirs = [], ...rest }) {
   const { model = '', effort = '', mode = 'ask' } = thread;
   const policy = MODES[mode] || MODES.ask;
-  return acp.run({ ...rest, model, effort, name: 'Antigravity', args: ['acp'], setup: setup({ model, effort, mode: MODES[mode] ? mode : 'ask' }),
+  return acp.run({ ...rest, model, effort, name: 'Antigravity', args: ['acp', ...addDirs.flatMap(dir => ['--add-dir', dir])], setup: setup({ model, effort, mode: MODES[mode] ? mode : 'ask' }),
     approve: policy.answer ? undefined : approve, answer: policy.answer, mcp: capabilities => acp.acpMcp(mcpServers, capabilities),
     // In Auto, agy asks before connector tools (titles like "Run mcp_<server>_<tool>"); Orin's own connectors are allowed.
     trusted: mode === 'auto' ? tool => mcpServers.some(s => String(tool).toLowerCase().includes(`mcp_${String(s.name).toLowerCase().replace(/[^a-z0-9]/g, '_')}_`)) : undefined });

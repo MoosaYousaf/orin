@@ -66,6 +66,9 @@ test('sessions: leaving a CLI parks its session; coming back resumes it and send
     store.append(thread.id, { role: 'user', parts: [{ type: 'text', text: 'codex question' }] });
     store.append(thread.id, { role: 'assistant', connectionId: 'codex', parts: [{ type: 'text', text: 'codex answer' }, { type: 'tool', name: 'File change', input: [{ path: 'src/a.js', diff: '-old\n+new' }], output: 'completed' }] });
 
+    // The one-shot fixture exits after writing its result. Wait for the close event before testing --resume.
+    for (let i = 0; cli.background(thread.id) && i < 500; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(cli.background(thread.id), null);
     // Back to Claude: the parked session resumes with a catch-up from message 2.
     runner.setThreadSettings(thread.id, { connectionId: 'claude-code', model: 'claude-opus-5-5' });
     const back = store.thread(thread.id);

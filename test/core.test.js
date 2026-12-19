@@ -54,7 +54,7 @@ test('CLI prompts never enter argv, so a prompt cannot act as an option', () => 
     assert.ok(!args.includes('--dangerously-bypass-approvals-and-sandbox'), cli);
   }
   assert.deepEqual(command('codex', { sessionId: 's', model: 'gpt-6.1-sol', effort: 'high', mode: 'auto' }),
-    ['--search', 'exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-c', 'approval_policy="never"', '--model', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="high"', 'resume', 's', '-']);
+    ['-c', 'web_search="live"', 'app-server']);
   assert.ok(command('claude', { mode: 'full' }).includes('bypassPermissions'));
   const mcp = command('claude', { mode: 'auto', mcpConfig: '/tmp/private-config.json' });
   assert.equal(mcp[mcp.indexOf('--mcp-config') + 1], '/tmp/private-config.json');
@@ -408,7 +408,7 @@ test('projects: instructions files for CLIs, documents, and the API context', as
   }
   // Chats follow the access mode like code (Claude Code in Ask first gets no tool limit); old workspaces become code folders.
   assert.ok(!command('claude', { mode: 'ask' }).includes('--tools'));
-  assert.ok(command('codex', { mode: 'auto' }).includes('workspace-write'));
+  assert.ok(require('../electron/providers/codex-server').policies.auto.sandbox === 'workspace-write');
   assert.equal(migrate({ version: 2, workspaces: [{ id: 'w', name: 'x', path: '/x' }] }).workspaces[0].kind, 'code');
 });
 

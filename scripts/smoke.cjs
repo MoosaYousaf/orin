@@ -449,10 +449,17 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await click(win, '.topbar [title="Changes"]');
     // Skills: create a library skill in this workspace, turn it off and on here, then remove it.
+    const repoSkill = path.join(folder, '.agents', 'skills', 'smoke-repo');
+    fs.mkdirSync(repoSkill, { recursive: true });
+    fs.writeFileSync(path.join(repoSkill, 'SKILL.md'), '---\nname: smoke-repo\ndescription: Check visibility.\n---\n');
     const skillRow = `${find('.skills-panel .skills li', 'smoke-notes')}`;
     const skillFolder = path.join(process.env.ORIN_USER_DATA, 'Skills', 'library', 'smoke-notes');
     await click(win, '.topbar [title="Skills"]');
     await until(win, `!!document.querySelector('.skills-panel [aria-label="Add skill"]')`, 'the Skills panel shows the library');
+    await click(win, '.skills-panel [aria-label="Workspace smoke-repo on in this workspace"]');
+    await until(win, `${find('.skills-panel .skills li', 'smoke-repo')}?.textContent.includes('Antigravity still loads')`, 'turning off a repository skill explains Antigravity coverage');
+    await until(win, `window.orin.invoke('commands:list', 'w1').then(items => !items.some(item => item.name === 'smoke-repo'))`, 'disabled repository skills leave the command menu');
+    fs.rmSync(repoSkill, { recursive: true });
     await click(win, '.skills-panel [aria-label="Add skill"]');
     await clickText(win, '.menu .menu-item', 'Create new');
     await until(win, `document.querySelector('form.dialog .dialog-title')?.textContent.startsWith('Skill name')`, 'Create asks for a name');
@@ -461,7 +468,7 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('form.dialog .dialog-title')?.textContent.startsWith('Description')`, 'Create asks for a description');
     await win.webContents.insertText('Write release notes from the changelog.');
     await clickText(win, '.dialog .btn', 'OK');
-    await until(win, `${skillRow}?.querySelector('.badge')?.textContent === 'This workspace' && ${skillRow}.querySelector('.skill-cover').textContent.startsWith('Claude Code: native')`, 'the new skill applies to this workspace');
+    await until(win, `${skillRow}?.querySelector('.badge')?.textContent === 'This workspace' && ${skillRow}.querySelector('.skill-cover').textContent.includes('Codex and Antigravity')`, 'the new skill applies to this workspace');
     if (!fs.readFileSync(path.join(skillFolder, 'SKILL.md'), 'utf8').includes('description: "Write release notes from the changelog."')) throw new Error('The created skill has no SKILL.md');
     await shot(win, '1c-skills');
     await click(win, '.skills-panel [aria-label="smoke-notes on in this workspace"]');

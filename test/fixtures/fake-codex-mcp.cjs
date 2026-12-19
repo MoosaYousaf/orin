@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Acts as `codex exec --json` with Orin connectors: reads `-c mcp_servers.<name>.<field>=<value>` overrides, starts
+// Acts as `codex app-server` with Orin connectors: reads `-c mcp_servers.<name>.<field>=<value>` overrides, starts
 // each stdio server as Codex does (only PATH, HOME, and the env_vars it names), calls read_note, and replies with the result.
 const path = require('node:path');
 const { Client } = require(path.join(process.env.FAKE_CODEX_ROOT, 'node_modules/@modelcontextprotocol/sdk/dist/cjs/client/index.js'));
@@ -10,9 +10,12 @@ for (let i = 0; i < args.length; i++) {
   if (m) (servers[m[1]] ||= {})[m[2]] = m[2] === 'env_http_headers' ? m[3] : JSON.parse(m[3]);
 }
 const out = e => process.stdout.write(JSON.stringify(e) + '\n');
-process.stdin.resume();
-process.stdin.on('end', async () => {
-  out({ type: 'thread.started', thread_id: 'th-mcp' });
+require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') return out({ id, result: {} });
+  if (method === 'thread/start') return out({ id, result: { thread: { id: 'th-mcp' } } });
+  if (method !== 'turn/start') return;
+  out({ id, result: {} });
   const texts = [`argv=${JSON.stringify(args)}`];
   for (const [name, s] of Object.entries(servers)) {
     if (!s.command) { texts.push(`${name}: http ${s.url} ${s.env_http_headers || ''}`); continue; }
@@ -21,10 +24,10 @@ process.stdin.on('end', async () => {
     const client = new Client({ name: 'fake-codex', version: '1' });
     await client.connect(new StdioClientTransport({ command: s.command, args: s.args || [], env }));
     const result = await client.callTool({ name: 'read_note', arguments: { name: 'plan' } });
-    out({ type: 'item.completed', item: { id: `m-${name}`, type: 'mcp_tool_call', server: name, tool: 'read_note', arguments: { name: 'plan' }, result, status: 'completed' } });
+    out({ method: 'item/completed', params: { item: { id: `m-${name}`, type: 'mcpToolCall', server: name, tool: 'read_note', arguments: { name: 'plan' }, result, status: 'completed' } } });
     texts.push(`${name}: ${result.content[0].text}`);
     await client.close();
   }
-  out({ type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: texts.join('\n') } });
-  out({ type: 'turn.completed', usage: {} });
+  out({ method: 'item/completed', params: { item: { id: 'a1', type: 'agentMessage', text: texts.join('\n') } } });
+  out({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
 });

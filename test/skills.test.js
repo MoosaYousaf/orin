@@ -131,6 +131,12 @@ test('skills: Claude Code gets a folder of copies for the active library skills;
   assert.match(fs.readFileSync(path.join(library.root, 'alpha/SKILL.md'), 'utf8'), /Alpha skill/);
   // Claude Code names a clashing library skill orin:<name>; the / menu sends that name to Claude Code only.
   assert.deepEqual([...await delivery.claudeNames(wsA)], [['alpha', 'alpha'], ['termdock-ast', 'orin:termdock-ast']]);
+  const deliveryOptions = await delivery.cli(wsA, 'claude');
+  const args = cli.command('claude', deliveryOptions);
+  assert.equal(args[args.indexOf('--plugin-dir') + 1], deliveryOptions.pluginDir);
+  assert.deepEqual(deliveryOptions.disabledSkills, ['termdock-ast']);
+  assert.deepEqual(fs.readdirSync(path.join(deliveryOptions.pluginDir, 'skills')), ['termdock-ast']);
+  assert.deepEqual(fs.readdirSync(path.join(deliveryOptions.addDirs[0], '.claude/skills')), ['alpha']);
   const saved = process.env.HOME;
   process.env.HOME = home;
   try {
@@ -292,4 +298,116 @@ test('skills: Claude Code in workspace A gets the library folder and the meter c
     assert.deepEqual(JSON.parse(store.thread(tc.id).messages.at(-1).parts.find(p => p.type === 'text').text).dirs, []);
     cli.closeAll();
   } finally { process.env.HOME = saved; cli.cliPath('claude', true); }
+});
+
+test('workspace overrides follow the workspace into a worktree and filter commands, native routes and the API', async () => {
+  const { root, home, delivery, library } = setup();
+  const a = { id: 'a', path: path.join(root, 'repo') }, b = { ...a, id: 'b' };
+  skill(path.join(a.path, '.agents/skills'), 'repo', 'Repository');
+  skill(path.join(home, '.claude/skills'), 'personal', 'Personal');
+  for (const s of await delivery.inventory(a)) library.toggleExternal(s, a, false);
+  assert.equal(await delivery.api(a), null);
+  assert.equal(await commands.expand('/repo', a.path, 'codex', await delivery.commandOptions(a)), null);
+  assert.equal((await delivery.api(b)).skills.length, 2);
+  const claude = cli.command('claude', await delivery.cli(a, 'claude'));
+  assert.deepEqual(JSON.parse(claude[claude.indexOf('--settings') + 1]), { skillOverrides: { personal: 'off' } });
+  const worktree = { id: 'a', path: path.join(root, 'worktree') };
+  skill(path.join(worktree.path, '.agents/skills'), 'repo', 'Repository');
+  assert.deepEqual((await delivery.cli(worktree, 'codex')).disabledSkills, [path.join(worktree.path, '.agents/skills/repo/SKILL.md')]);
+  assert.deepEqual((await delivery.cli(a, 'agy')).disabledSkills, []);
+  library.forgetWorkspace('a');
+  assert.deepEqual(library.data.external, {});
+});
+
+test('Codex and Antigravity get distinct real copies, scoped and repaired independently', async () => {
+  const { root, library, delivery } = setup();
+  const ws = { id: 'a', path: root };
+  library.create('hello', 'Say hello.', 'a');
+  const { addDirs: [codex] } = await delivery.cli(ws, 'codex');
+  const { addDirs: [agy] } = await delivery.cli(ws, 'agy');
+  assert.equal(path.basename(codex), 'codex');
+  const file = path.join(agy, '.agents/skills/hello/SKILL.md');
+  fs.writeFileSync(file, 'edited');
+  assert.match(fs.readFileSync(path.join(codex, 'hello/SKILL.md'), 'utf8'), /Say hello/);
+  await delivery.cli(ws, 'agy');
+  assert.match(fs.readFileSync(file, 'utf8'), /Say hello/);
+  for (const route of ['codex', 'agy']) {
+    assert.deepEqual((await delivery.cli(ws, route, true)).addDirs, []);
+    assert.deepEqual((await delivery.cli({ ...ws, id: 'b' }, route)).addDirs, []);
+  }
+});
+
+test('adoption reviews differences, retains matching copies once, and protects subsequent edits', async () => {
+  const { home, root, library, delivery, trashed } = setup();
+  const ws = { id: 'a', path: root };
+  assert.throws(() => library.personalPaths('demo'), /installed app/);
+  library.placementHome = home;
+  const [claude, agents, codex] = library.personalPaths('demo');
+  for (const folder of [claude, agents, codex]) skill(path.dirname(folder), 'demo', 'Test');
+  write(path.join(codex, 'other.txt'), 'Different');
+  const preview = library.preview('demo', agents);
+  assert.deepEqual(preview.differences, [{ folder: codex, changed: ['other.txt'] }]);
+  write(path.join(claude, 'new.txt'), 'Changed');
+  assert.throws(() => library.adopt('demo', agents, preview), /Review/);
+  fs.unlinkSync(path.join(claude, 'new.txt'));
+  library.adopt('demo', agents, preview);
+  assert.equal(library.record('demo').placed.length, 2);
+  for (const route of ['claude', 'codex', 'agy']) assert.deepEqual((await delivery.cli(ws, route)).addDirs, []);
+  library.toggle('demo', 'a', false);
+  assert.deepEqual((await delivery.cli(ws, 'claude')).disabledSkills, ['demo']);
+  assert.ok((await delivery.cli(ws, 'codex')).disabledSkills.includes(path.join(agents, 'SKILL.md')));
+  write(path.join(agents, 'edited'), 'keep');
+  await library.remove('demo');
+  assert.ok(trashed.includes(claude));
+  assert.ok(fs.existsSync(path.join(agents, 'edited')) && fs.existsSync(codex));
+});
+
+test('terminal sharing is opt-in, skips occupied folders, and removes only matching shared copies', async () => {
+  const { home, library } = setup();
+  library.placementHome = home;
+  library.create('demo', 'Test', 'a');
+  library.setScope('demo', { all: true });
+  const [claude, agents] = library.personalPaths('demo');
+  await library.syncCopies();
+  assert.ok(!fs.existsSync(agents));
+  skill(path.dirname(claude), 'demo', 'Original');
+  library.data.share = true;
+  assert.deepEqual(await library.syncCopies(), [claude]);
+  assert.equal(treeHash(agents), library.record('demo').hash);
+  library.data.share = false;
+  await library.syncCopies();
+  assert.ok(fs.existsSync(claude) && !fs.existsSync(agents));
+});
+
+test('app-server keeps the selected sandbox, roots and existing disables on resume, counting only new usage', async () => {
+  const { Draft } = require('../electron/draft');
+  const { home } = setup();
+  const bin = path.join(home, '.local/bin'), saved = process.env.HOME;
+  fs.mkdirSync(bin, { recursive: true });
+  for (const name of ['codex', 'agy']) {
+    fs.copyFileSync(path.join(__dirname, 'fixtures', `fake-${name}.cjs`), path.join(bin, name));
+    fs.chmodSync(path.join(bin, name), 0o755);
+  }
+  process.env.HOME = home;
+  process.env.FAKE_AGY_LOG = path.join(home, 'agy.log');
+  try {
+    for (const name of ['codex', 'agy']) cli.cliPath(name, true);
+    const base = { cwd: home, history: [], prompt: 'hello', signal: AbortSignal.timeout(15000), onSession() {}, addDirs: [home] };
+    for (const [mode, sandbox] of Object.entries({ ask: 'workspace-write', auto: 'workspace-write', read: 'read-only', full: 'danger-full-access' })) {
+      const draft = new Draft();
+      await cli.run({ ...base, preset: { cli: 'codex' }, thread: { mode, sessionId: 'prior', model: 'test', effort: 'high' }, draft, disabledSkills: ['/a/SKILL.md'] });
+      const { roots, settings, effort } = JSON.parse(draft.parts.at(-1).text);
+      assert.deepEqual(roots, [home]);
+      assert.deepEqual([settings.threadId, settings.model, effort, settings.sandbox, settings.approvalPolicy], ['prior', 'test', 'high', sandbox, mode === 'ask' ? 'untrusted' : 'never']);
+      assert.deepEqual(settings.config['skills.config'], [{ name: 'previous', enabled: false }, { path: '/a/SKILL.md', enabled: false }]);
+      assert.deepEqual(draft.turn, { input: 20, cached: 10, output: 5 });
+      assert.deepEqual(draft.usage, { used: 35, window: 10000 });
+    }
+    await cli.run({ ...base, preset: { cli: 'agy' }, thread: { mode: 'auto' }, draft: new Draft() });
+    assert.deepEqual(JSON.parse(fs.readFileSync(process.env.FAKE_AGY_LOG, 'utf8').split('\n')[0]), ['acp', '--add-dir', home]);
+  } finally {
+    process.env.HOME = saved;
+    delete process.env.FAKE_AGY_LOG;
+    for (const name of ['codex', 'agy']) cli.cliPath(name, true);
+  }
 });

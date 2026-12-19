@@ -24,7 +24,6 @@ const { PromptMarket } = require('./prompt-market');
 const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
-const { discover } = require('./skills');
 const { SkillLibrary } = require('./skill-library');
 const { SkillDelivery } = require('./skill-delivery');
 const { contextWindow } = require('./providers/usage');
@@ -268,16 +267,35 @@ function skillsChanged() { send('skills-changed', {}); }
 // The Skills panel's view of one workspace: library skills with their scope, the folders found on disk, and the meter.
 async function skillView(id) {
   const workspace = id ? store.workspace(id) : null;
-  const names = workspace ? await skillDelivery.claudeNames(workspace) : new Map();
-  const found = await discover(workspace?.path);
+  const inventory = await skillDelivery.inventory(workspace || {});
+  const names = workspace ? await skillDelivery.claudeNames(workspace, inventory) : new Map();
+  const found = inventory.filter(f => !f.managed);
   const window = model => runner.catalog?.find(model)?.context || contextWindow(model);
   return {
-    library: skillLibrary.list().map(s => ({ name: s.name, description: s.description, path: s.path, source: s.source?.kind || 'folder', scope: s.scope, active: workspace ? skillLibrary.isActive(s, workspace.id) : false, claudeName: names.get(s.name) || null, clash: found.some(f => f.name === s.name) })),
-    found: found.map(f => ({ kind: f.kind, source: f.source, readers: f.readers, name: f.name, description: f.description, path: f.path })),
+    library: skillLibrary.list().map(s => ({ name: s.name, description: s.description, path: s.path, source: s.source?.kind || 'folder', scope: s.scope,
+      placed: s.placed.map(c => c.path), changed: s.placed.filter(c => !skillLibrary.unchanged(s, c)).map(c => c.path),
+      agy: inventory.some(f => f.managed && f.name === s.name && f.readers.includes('agy')),
+      active: workspace ? skillLibrary.isActive(s, workspace.id) : false, claudeName: names.get(s.name) || null, clash: found.some(f => f.name === s.name) })),
+    canPlace: !!skillLibrary.placementHome, share: skillLibrary.data.share,
+    found: found.map(f => ({ active: f.active, kind: f.kind, source: f.source, readers: f.readers, name: f.name, description: f.description, path: f.path })),
     meter: workspace ? await skillDelivery.meter(workspace, window).catch(() => null) : null,
     workspaces: store.data.workspaces.map(w => ({ id: w.id, name: w.name, kind: w.kind })),
     warning: skillLibrary.warning
   };
+}
+
+// Serialize scope changes and Trash operations so a second request cannot reuse a pending placement.
+let pendingCopies = Promise.resolve();
+function changeCopies(change) {
+  const job = pendingCopies.then(async () => {
+    try {
+      await change();
+      const conflicts = await skillLibrary.syncCopies();
+      if (conflicts.length) throw new Error(`Kept existing personal folders unchanged: ${conflicts.join(', ')}`);
+    } finally { skillsChanged(); }
+  });
+  pendingCopies = job.catch(() => {});
+  return job;
 }
 
 const handlers = {
@@ -558,12 +576,26 @@ const handlers = {
     skillsChanged();
     return record.name;
   },
-  'skills:scope': (name, scope) => { skillLibrary.setScope(String(name), { all: !!scope?.all, workspaces: (scope?.workspaces || []).filter(id => store.data.workspaces.some(w => w.id === id)), off: (scope?.off || []).filter(id => store.data.workspaces.some(w => w.id === id)) }); skillsChanged(); },
+  'skills:external': async (id, folder, on) => {
+    const workspace = store.workspace(id);
+    const skill = (await skillDelivery.inventory(workspace)).find(f => !f.managed && f.path === folder);
+    if (!skill) throw new Error('This skill is no longer available.');
+    skillLibrary.toggleExternal(skill, workspace, !!on);
+    skillsChanged();
+  },
+  'skills:preview': (name, folder) => skillLibrary.preview(String(name), String(folder)),
+  'skills:adopt': (name, folder, reviewed) => changeCopies(() => skillLibrary.adopt(String(name), String(folder), reviewed)),
+  'skills:share': on => changeCopies(() => {
+    if (!skillLibrary.placementHome) throw new Error('Personal copies require the installed app.');
+    skillLibrary.data.share = !!on;
+    skillLibrary.write();
+  }),
+  'skills:scope': (name, scope) => changeCopies(() => skillLibrary.setScope(String(name), { all: !!scope?.all, workspaces: (scope?.workspaces || []).filter(id => store.data.workspaces.some(w => w.id === id)), off: (scope?.off || []).filter(id => store.data.workspaces.some(w => w.id === id)) })),
   'skills:toggle': (id, name, on) => { skillLibrary.toggle(String(name), store.workspace(id).id, !!on); skillsChanged(); },
-  'skills:remove': async name => { await skillLibrary.remove(String(name)); skillsChanged(); },
+  'skills:remove': name => changeCopies(() => skillLibrary.remove(String(name))),
   'skills:reveal': name => reveal(skillLibrary.folder(String(name))),
   // The / menu lists file commands and skills; the @ menu searches the workspace files.
-  'commands:list': async id => commands.list(id ? store.workspace(id).path : null, { library: id ? await skillDelivery.commandList(store.workspace(id)) : [] }),
+  'commands:list': async id => commands.list(id ? store.workspace(id).path : null, id ? await skillDelivery.commandOptions(store.workspace(id)) : {}),
   'files:search': (id, query) => commands.searchFiles(store.workspace(id).path, String(query || '').slice(0, 200)),
   'git:status': id => git.status(store.workspace(id).path),
   'git:diff': (id, file, options) => git.diff(store.workspace(id).path, file, options || {}),
@@ -710,7 +742,7 @@ app.whenReady().then(() => {
   // Skills: staging folders of an install that did not finish are left over from a crash.
   const skillsDir = path.join(app.getPath('userData'), 'Skills');
   fs.rmSync(path.join(skillsDir, 'staging'), { recursive: true, force: true });
-  skillLibrary = new SkillLibrary({ dir: skillsDir, file: path.join(app.getPath('userData'), 'orin-skills.json'),
+  skillLibrary = new SkillLibrary({ dir: skillsDir, placementHome: app.isPackaged && !process.env.ORIN_USER_DATA ? os.homedir() : null, file: path.join(app.getPath('userData'), 'orin-skills.json'),
     // Tests and smoke runs delete instead, so a throwaway library does not fill the user's Trash.
     trash: devEnv('ORIN_SKILLS_NO_TRASH') ? folder => fs.promises.rm(folder, { recursive: true, force: true }) : folder => shell.trashItem(folder) });
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });

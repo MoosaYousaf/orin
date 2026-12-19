@@ -164,11 +164,10 @@ function GitPanel({ workspaceId }) {
   );
 }
 
-// Where each route gets a library skill today (Phase 1): Claude Code loads it natively, API models through Orin's
-// catalog and tools, and Codex, Antigravity, and local models only when the user types /name.
 function coverage(skill) {
-  const claude = skill.claudeName && skill.claudeName !== skill.name ? `Claude Code: native as /${skill.claudeName}` : 'Claude Code: native';
-  return `${claude} · API models: Orin tools · Codex, Antigravity, local: /${skill.name}`;
+  if (!skill.active) return skill.agy ? 'Off here · Antigravity still loads the personal copy' : 'Off here';
+  const claude = skill.claudeName !== skill.name ? `Claude Code as /${skill.claudeName}` : 'Claude Code';
+  return `${claude}, Codex and Antigravity load skills directly · API through Orin · Local /${skill.name}`;
 }
 const scopeLabel = (skill, workspaceId) => skill.scope.all
   ? (skill.scope.off.includes(workspaceId) ? 'All workspaces, off here' : 'All workspaces')
@@ -203,10 +202,22 @@ function SkillsPanel({ workspaceId }) {
   });
   const addFolder = guard(async () => { close(); const name = await call('skills:add-folder', workspaceId); if (name) toast(`Added ${name} to this workspace.`); });
   const scope = guard(async (skill, next) => { close(); await call('skills:scope', skill.name, next); });
+  const adopt = guard(async skill => {
+    const review = await call('skills:preview', skill.name, skill.path);
+    const others = review.differences.map(d => `Keep ${d.folder} separate. Files that differ include ${d.changed.join(', ')}.`);
+    const ok = await askConfirm({ title: `Adopt ${skill.name}?`, confirmLabel: 'Adopt',
+      message: [`Use ${skill.path} in the library across workspaces. Orin will manage these matching folders and move unchanged copies to Trash if you remove the skill.`, ...review.copies, ...others].join('\n') });
+    if (ok) await call('skills:adopt', skill.name, skill.path, review);
+  });
+  const share = guard(async e => {
+    const on = e.target.checked;
+    const message = on ? 'Copy all-workspace skills to ~/.claude/skills and ~/.agents/skills for use outside Orin. Existing folders stay intact. Antigravity loads personal copies even where you turn them off.' : 'Move unchanged shared copies to the Trash. Adopted and edited folders stay in place.';
+    if (await askConfirm({ title: on ? 'Share with terminal CLIs?' : 'Stop sharing?', message, confirmLabel: on ? 'Share' : 'Stop sharing' })) await call('skills:share', on);
+  });
   const remove = guard(async skill => {
     close();
     const users = skill.scope.all ? 'every workspace' : `${skill.scope.workspaces.length} workspace${skill.scope.workspaces.length === 1 ? '' : 's'}`;
-    const ok = await askConfirm({ title: `Remove ${skill.name}?`, message: `Orin moves ${skill.path} to the Trash. It applies to ${users} now. A Claude Code conversation that is open keeps it until its process restarts.`, confirmLabel: 'Move to Trash', danger: true });
+    const ok = await askConfirm({ title: `Remove ${skill.name}?`, message: `Orin moves ${[skill.path, ...skill.placed.filter(p => !skill.changed.includes(p))].join(', ')} to the Trash. ${skill.changed.length ? 'Edited or missing copies stay untouched. ' : ''} It applies to ${users} now. A Claude Code conversation that is open keeps it until its process restarts.`, confirmLabel: 'Move to Trash', danger: true });
     if (ok) await call('skills:remove', skill.name);
   });
   if (!view) return <p className="muted pad">Loading skills…</p>;
@@ -216,6 +227,7 @@ function SkillsPanel({ workspaceId }) {
     <div className="skills-panel">
       {view.warning ? <p className="hint warn">{view.warning}</p> : null}
       <SkillMeter meter={view.meter} />
+      {view.canPlace && <label className="skills-note"><input type="checkbox" checked={view.share} onChange={share} /> Share all-workspace skills with terminal CLIs</label>}
       <div className="skills-head">
         <h3>Library</h3>
         <button className="btn sm" aria-label="Add skill" onClick={e => open(e, { add: true })}><Plus size={13} />Add skill</button>
@@ -232,12 +244,13 @@ function SkillsPanel({ workspaceId }) {
               </div>
               {s.description ? <div className="skill-desc">{s.description}</div> : null}
               <div className="skill-cover">{coverage(s)}</div>
+              {s.changed.length > 0 && <div className="hint warn">Personal copies changed or missing at {s.changed.join(', ')}. Orin keeps edits intact.</div>}
             </li>
           ))}
         </ul>
       ) : <p className="muted pad">The library is empty. Add a skill: it applies to this workspace, and every model in it gets the skill.</p>}
-      {repository.length ? <><h3 className="skills-group">Repository</h3><FoundList list={repository} /></> : null}
-      {personal.length ? <><h3 className="skills-group">Personal folders</h3><p className="muted skills-note">Each CLI loads these by itself. API models get them through Orin.</p><FoundList list={personal} /></> : null}
+      {repository.length ? <><h3 className="skills-group">Repository</h3><FoundList list={repository} workspaceId={workspaceId} /></> : null}
+      {personal.length ? <><h3 className="skills-group">Personal folders</h3><p className="muted skills-note">Each CLI loads these by itself. API models get them through Orin.</p><FoundList list={personal} workspaceId={workspaceId} adopt={view.canPlace ? adopt : null} /></> : null}
       {menu?.add ? (
         <Menu anchor={menu.anchor} trigger={menu.trigger} onClose={close} label="Add skill">
           <MenuItem icon={Plus} onClick={create}>Create new…</MenuItem>
@@ -258,10 +271,20 @@ function SkillsPanel({ workspaceId }) {
   );
 }
 
-function FoundList({ list }) {
+function FoundList({ list, workspaceId, adopt }) {
   return (
     <ul className="skills">
-      {list.map(s => <li key={s.path}><div className="skill-name"><span className="skill-title">{s.name}</span><span className="badge">{s.source}</span></div>{s.description ? <div className="skill-desc">{s.description}</div> : null}</li>)}
+      {list.map(s => (
+        <li key={s.path} title={s.path}>
+          <div className="skill-name">
+            <label className="skill-on"><input type="checkbox" aria-label={`${s.source} ${s.name} on in this workspace`} checked={s.active} onChange={guard(e => call('skills:external', workspaceId, s.path, e.target.checked))} /></label>
+            <span className="skill-title">{s.name}</span><span className="badge">{s.source}</span>
+            {adopt && <button className="btn sm" onClick={() => adopt(s)}>Adopt…</button>}
+          </div>
+          {s.description && <div className="skill-desc">{s.description}</div>}
+          {!s.active && <div className="skill-cover">Off here{s.readers.includes('agy') ? ' · Antigravity still loads this folder' : ''}</div>}
+        </li>
+      ))}
     </ul>
   );
 }

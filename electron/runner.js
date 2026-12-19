@@ -262,8 +262,9 @@ class Runner {
     const checkpoint = chat ? null : await git.snapshot(workspace.path).catch(() => null);
     if (checkpoint) this.store.patchMessage(threadId, userId, { checkpoint });
     // A /name file command or skill becomes its prompt text. The message shows what the user typed.
-    const library = this.skills && compact == null ? await this.skills.commandList(workspace).catch(() => []) : [];
-    const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, { library }).catch(() => null);
+    const options = this.skills && compact == null && text.startsWith('/')
+      ? await this.skills.commandOptions(workspace).catch(() => ({ found: [] })) : {};
+    const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, options).catch(() => null);
     if (expanded) { this.store.patchMessage(threadId, userId, { prompt: expanded }); text = expanded; }
     const ticker = this.ticker(threadId, draft);
     const finish = message => this.endRun(threadId, { thread, draft, ticker, message });
@@ -289,10 +290,8 @@ class Runner {
           common.thread = thread = claude ? { ...thread, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
         const instructions = thread.planner ? [PLANNER_PROMPT, codexPlanner ? CODEX_PLANNER_RULE : ''].filter(Boolean).join('\n\n') : FILE_OUTPUT;
-        // Claude Code gets the workspace's library skills as a folder of copies (--add-dir). The planner gets none.
-        let skillDir = null;
-        if (claude && !thread.planner && this.skills) try { skillDir = this.skills.claude(workspace); } catch (error) { draft.write('thinking', `Orin could not prepare the library skills: ${error.message}\n`); }
-        result = await cli.run({ ...common, preset, history, addDirs: skillDir ? [skillDir] : [], replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
+        const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner) : {};
+        result = await cli.run({ ...common, preset, history, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),

@@ -34,8 +34,8 @@ async function customCommands(cwd) {
 
 // Every file command for a workspace. Skills in Claude locations are native to Claude Code. library: the library skills
 // active in this workspace (SkillDelivery.commandList); Claude Code loads them too, under claudeName.
-async function list(cwd, { library = [] } = {}) {
-  const [commands, found] = await Promise.all([customCommands(cwd), skills(cwd)]);
+async function list(cwd, { library = [], found: selected } = {}) {
+  const [commands, found] = await Promise.all([customCommands(cwd), selected ?? skills(cwd)]);
   const onDisk = found.filter(s => NAME.test(s.name)).map(s => ({ kind: 'skill', name: s.name, description: s.description, hint: '', source: s.source, claude: s.path.includes(`${path.sep}.claude${path.sep}`), path: s.path }));
   // The repository's own skills win over the library, and the library over the personal folders.
   const skillList = [...onDisk.filter(s => s.source === 'Workspace'), ...library, ...onDisk.filter(s => s.source !== 'Workspace')];
@@ -47,10 +47,10 @@ async function list(cwd, { library = [] } = {}) {
 
 // The prompt that a /name message sends. Returns null when the text is not a file command, or when the CLI
 // runs that command itself (Claude Code with a Claude command or skill).
-async function expand(text, cwd, cli, { library = [] } = {}) {
+async function expand(text, cwd, cli, options = {}) {
   const match = String(text).match(/^\/([\w][\w.:-]{0,80})(?:\s+([\s\S]*))?$/);
   if (!match) return null;
-  const command = (await list(cwd, { library })).find(c => c.name === match[1]);
+  const command = (await list(cwd, options)).find(c => c.name === match[1]);
   const args = (match[2] || '').trim();
   // A library skill whose name clashes with a personal or project skill is orin:<name> in Claude Code.
   if (command && cli === 'claude' && command.claude && command.claudeName && command.claudeName !== command.name) return `/${command.claudeName}${args ? ` ${args}` : ''}`;

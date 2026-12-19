@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { writeJson } = require('./atomic');
-const { frontmatter, problems, NAME } = require('./skills');
+const { frontmatter, problems, NAME, PERSONAL } = require('./skills');
 
 // The skills library: one copy of each skill that Orin manages, in <userData>/Skills/library/<name>/, and the records in
 // orin-skills.json (source, tree hash, scope, usage). Design: docs/superpowers/specs/2026-12-17-skills-design.md.
@@ -11,6 +11,7 @@ const ROUTES = ['claude', 'codex', 'agy', 'api', 'local'];
 
 // Every file of a skill folder, sorted. A link, a device, or a folder over the limits stops the walk: a skill is plain files.
 function walk(root) {
+  if (!fs.lstatSync(root).isDirectory()) throw new Error('A skill folder must be a real directory.');
   const files = [];
   let bytes = 0;
   const visit = (dir, rel) => {
@@ -38,7 +39,7 @@ function treeHash(root) {
   return hash.digest('hex');
 }
 
-const emptyData = () => ({ version: 1, skills: {}, loaded: {} });
+const emptyData = () => ({ version: 1, skills: {}, loaded: {}, external: {}, share: false });
 const cleanScope = scope => ({
   all: !!scope?.all,
   workspaces: [...new Set((Array.isArray(scope?.workspaces) ? scope.workspaces : []).map(String))],
@@ -47,8 +48,8 @@ const cleanScope = scope => ({
 
 class SkillLibrary {
   // dir: <userData>/Skills; file: orin-skills.json; trash(path): moves a folder to the Trash (shell.trashItem in the app).
-  constructor({ dir, file, trash, now = () => new Date().toISOString() }) {
-    Object.assign(this, { dir, file, trash, now });
+  constructor({ dir, file, trash, placementHome = null, now = () => new Date().toISOString() }) {
+    Object.assign(this, { dir, file, trash, now, placementHome: placementHome ? path.resolve(placementHome) : null });
     this.root = path.join(dir, 'library');
     this.warning = null;
     try {
@@ -71,7 +72,7 @@ class SkillLibrary {
     return path.join(this.root, name);
   }
   record(name) {
-    const record = this.data.skills[name];
+    const record = Object.hasOwn(this.data.skills, name) && this.data.skills[name];
     if (!record) throw new Error(`The library has no skill named ${name}.`);
     return record;
   }
@@ -109,7 +110,7 @@ class SkillLibrary {
     return this.install(name, staging => fs.cpSync(real, staging, { recursive: true, verbatimSymlinks: true }), { kind: 'folder', path: real }, workspaceId);
   }
   // Fills a staging folder, checks it, and moves it into the library in one rename.
-  install(name, fill, source, workspaceId) {
+  install(name, fill, source, workspaceId, adopted = []) {
     if (this.data.skills[name] || fs.existsSync(this.folder(name))) throw new Error(`The library already has a skill named ${name}. Remove it first, or rename the new one.`);
     const staging = path.join(this.dir, 'staging', crypto.randomUUID());
     fs.mkdirSync(staging, { recursive: true });
@@ -120,6 +121,12 @@ class SkillLibrary {
       fs.renameSync(staging, this.folder(name));
       const at = this.now();
       this.data.skills[name] = { name, source, hash, installedAt: at, updatedAt: at, scope: cleanScope({ workspaces: workspaceId ? [workspaceId] : [] }), routes: { off: [] }, placed: [], usage: { count: 0, last: null } };
+      if (adopted.length) {
+        const record = this.record(name);
+        record.scope = cleanScope({ all: true, off: adopted.flatMap(folder => this.data.external['personal:' + folder]?.off || []) });
+        record.placed = adopted.map(folder => ({ path: folder, hash, adopted: true }));
+        for (const folder of adopted) delete this.data.external['personal:' + folder];
+      }
       this.write();
       return structuredClone(this.data.skills[name]);
     } finally { fs.rmSync(staging, { recursive: true, force: true }); }
@@ -146,9 +153,108 @@ class SkillLibrary {
     return record.scope.all ? !record.scope.off.includes(workspaceId) : record.scope.workspaces.includes(workspaceId);
   }
   active(workspaceId, route) { return this.list().filter(record => this.isActive(record, workspaceId, route)); }
-  // Moves the skill folder to the Trash and forgets the record. Only the library folder goes: it is Orin's own.
+  externalKey(skill, workspace) {
+    // Engineers use a different worktree for the same repository.
+    const key = skill.kind === 'repository' ? path.relative(workspace.path, skill.path) : skill.path;
+    return `${skill.kind}:${key}`;
+  }
+  enabled(skill, workspace) {
+    return !this.data.external[this.externalKey(skill, workspace)]?.off.includes(workspace.id);
+  }
+  toggleExternal(skill, workspace, on) {
+    const key = this.externalKey(skill, workspace);
+    const off = new Set(this.data.external[key]?.off);
+    if (on) off.delete(workspace.id);
+    else off.add(workspace.id);
+    if (off.size) this.data.external[key] = { off: [...off] };
+    else delete this.data.external[key];
+    this.write();
+  }
+  personalPaths(name) {
+    if (!this.placementHome || !NAME.test(name)) throw new Error('Personal copies require the installed app and a valid skill name.');
+    return PERSONAL.map(p => path.join(this.placementHome, p.folder, name));
+  }
+  checkPath(name, folder) {
+    if (!this.personalPaths(name).includes(folder)) throw new Error('Unknown personal skill folder.');
+    for (let dir = folder; dir !== this.placementHome; dir = path.dirname(dir)) {
+      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) throw new Error(`Cannot manage a linked or non-directory path: ${dir}`);
+    }
+  }
+  // Only identical folders transfer to Orin. Show file-level differences before the user picks a version.
+  preview(name, source) {
+    this.checkPath(name, source);
+    const hash = treeHash(source);
+    const files = dir => new Map(walk(dir).map(f => [f.rel, crypto.createHash('sha256').update(fs.readFileSync(f.full)).digest('hex')]));
+    const chosen = files(source), copies = [], differences = [];
+    for (const folder of this.personalPaths(name)) {
+      if (!fs.existsSync(path.join(folder, 'SKILL.md'))) continue;
+      this.checkPath(name, folder);
+      if (treeHash(folder) === hash) copies.push(folder);
+      else {
+        const other = files(folder);
+        const changed = [...new Set([...chosen.keys(), ...other.keys()])].filter(f => chosen.get(f) !== other.get(f));
+        differences.push({ folder, changed });
+      }
+    }
+    if (!copies.includes(source)) throw new Error('This personal skill no longer exists.');
+    return { hash, copies, differences };
+  }
+  adopt(name, source, reviewed) {
+    const preview = this.preview(name, source);
+    if (JSON.stringify(preview) !== JSON.stringify(reviewed)) throw new Error('The copies changed. Review them again.');
+    const fields = frontmatter(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).fields;
+    const issues = problems({ ...fields, name: fields.name || name }, name);
+    if (issues.length) throw new Error(issues[0]);
+    // Keep the original bytes and permissions in place. Ownership transfers only after the library copy is verified.
+    this.install(name, staging => {
+      fs.cpSync(source, staging, { recursive: true, verbatimSymlinks: true });
+      if (treeHash(staging) !== preview.hash) throw new Error('The personal skill changed during adoption.');
+    }, { kind: 'adopted' }, null, preview.copies);
+  }
+  unchanged(record, copy) {
+    try {
+      this.checkPath(record.name, copy.path);
+      return treeHash(copy.path) === copy.hash;
+    } catch { return false; }
+  }
+  async unplace(record, includeAdopted) {
+    for (const copy of [...record.placed]) {
+      if (copy.adopted && !includeAdopted) continue;
+      if (this.unchanged(record, copy)) await this.trash(copy.path);
+      // A changed folder belongs to the user again.
+      record.placed.splice(record.placed.indexOf(copy), 1);
+      this.write();
+    }
+  }
+  async syncCopies() {
+    if (!this.placementHome) return;
+    const conflicts = [];
+    for (const record of Object.values(this.data.skills)) {
+      if (!this.data.share || !record.scope.all) { await this.unplace(record, false); continue; }
+      const destinations = this.personalPaths(record.name).filter((_, i) => ['Claude', 'Agents'].includes(PERSONAL[i].source));
+      for (const folder of destinations) {
+        this.checkPath(record.name, folder);
+        const existing = record.placed.find(c => c.path === folder);
+        if (existing) {
+          if (!this.unchanged(record, existing)) conflicts.push(folder);
+          continue;
+        }
+        if (fs.existsSync(folder)) { conflicts.push(folder); continue; }
+        const source = this.folder(record.name), hash = treeHash(source);
+        fs.mkdirSync(path.dirname(folder), { recursive: true });
+        fs.mkdirSync(folder);
+        fs.cpSync(source, folder, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        if (treeHash(folder) !== hash) throw new Error(`Copy changed during install: ${folder}`);
+        record.placed.push({ path: folder, hash });
+        this.write();
+      }
+    }
+    return conflicts;
+  }
   async remove(name) {
-    this.record(name);
+    const record = this.record(name);
+    await this.unplace(record, true);
     const folder = this.folder(name);
     if (fs.existsSync(folder)) await this.trash(folder);
     delete this.data.skills[name];
@@ -174,6 +280,10 @@ class SkillLibrary {
     for (const record of Object.values(this.data.skills)) {
       record.scope.workspaces = record.scope.workspaces.filter(x => x !== workspaceId);
       record.scope.off = record.scope.off.filter(x => x !== workspaceId);
+    }
+    for (const [key, value] of Object.entries(this.data.external)) {
+      value.off = value.off.filter(id => id !== workspaceId);
+      if (!value.off.length) delete this.data.external[key];
     }
     delete this.data.loaded[workspaceId];
     this.write();

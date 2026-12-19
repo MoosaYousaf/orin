@@ -1,8 +1,17 @@
 const { spawn } = require('node:child_process');
 
-// Codex "Ask first" runs `codex app-server`: JSON-RPC lines on stdio. The server asks before commands and file
-// changes with requests that Orin answers after the user decides. Sessions are the same threads that `codex exec` uses.
+// Each chat turn gets its own app-server. Session ids also resume threads started with codex exec.
 const POLICY = { approvalPolicy: 'untrusted', sandbox: 'workspace-write' };
+const policies = {
+  ask: POLICY,
+  auto: { approvalPolicy: 'never', sandbox: 'workspace-write' },
+  read: { approvalPolicy: 'never', sandbox: 'read-only' },
+  full: { approvalPolicy: 'never', sandbox: 'danger-full-access' },
+  default: {}
+};
+function args(mode, config = []) {
+  return [...(mode === 'ask' ? [] : ['-c', 'web_search="live"']), ...config, 'app-server'];
+}
 const NAMES = { 'item/commandExecution/requestApproval': 'Command', 'item/fileChange/requestApproval': 'File change' };
 
 const asText = value => (typeof value === 'string' ? value : Array.isArray(value) ? value.map(v => v.text ?? JSON.stringify(v)).join('\n') : JSON.stringify(value ?? ''));
@@ -10,7 +19,14 @@ const asText = value => (typeof value === 'string' ? value : Array.isArray(value
 // Applies one server notification to the draft. Throws when the turn fails.
 function apply(method, params, draft) {
   const item = params.item || {};
-  if (method === 'item/agentMessage/delta') { draft.streamed.add(params.itemId); draft.write('text', params.delta); }
+  if (method === 'thread/tokenUsage/updated') {
+    // total includes earlier turns on resume. last is the model call that just finished.
+    const { last, modelContextWindow } = params.tokenUsage || {};
+    if (!last) return;
+    const cached = last.cachedInputTokens || 0;
+    draft.addTurn({ input: (last.inputTokens || 0) - cached, cached, output: last.outputTokens });
+    if (modelContextWindow) draft.usage = { used: last.totalTokens, window: modelContextWindow };
+  } else if (method === 'item/agentMessage/delta') { draft.streamed.add(params.itemId); draft.write('text', params.delta); }
   else if (method === 'item/reasoning/summaryTextDelta') draft.write('thinking', params.delta);
   else if (method === 'item/started') {
     if (item.type === 'agentMessage' && draft.last('text')?.text) draft.write('text', '\n\n');
@@ -27,14 +43,14 @@ function apply(method, params, draft) {
   else if (method === 'turn/completed' && params.turn?.status === 'failed') throw new Error(params.turn.error?.message || 'Codex turn failed.');
 }
 
-function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, question, config = [] }) {
-  const child = spawn(executable, [...config, 'app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, question, config = [], mode = 'ask', addDirs = [], disabledSkills = [] }) {
+  const child = spawn(executable, args(mode, config), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
   const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + '\n'); };
   const calls = new Map(); // request id -> { resolve, reject }
   const asking = new Map(); // server request id -> cancel
-  let nextId = 1;
-  const request = (method, params) => new Promise((resolve, reject) => { const id = nextId++; calls.set(id, { resolve, reject }); write({ id, method, params }); });
+  let nextId = 1, turnId;
+  const request = (method, params) => new Promise((resolve, reject) => { const id = nextId++; calls.set(id, { method, resolve, reject }); write({ id, method, params }); });
 
   let finished, failure = null, stderr = '';
   const done = new Promise(resolve => { finished = resolve; });
@@ -57,6 +73,7 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
       return;
     }
     const name = NAMES[message.method];
+    if (name && mode !== 'ask') { write({ id: message.id, result: { decision: 'decline' } }); return; }
     if (!name || !approve) { write({ id: message.id, error: { code: -32601, message: `Orin does not handle ${message.method}.` } }); return; }
     const p = message.params || {};
     const callId = p.itemId;
@@ -77,6 +94,9 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
     try { message = JSON.parse(line); } catch { return; }
     if (message.method && message.id !== undefined) serve(message);
     else if (message.method) {
+      // On resume Codex replays the preceding turn's usage before acknowledging turn/start.
+      if (message.method === 'turn/started') turnId = message.params?.turn?.id;
+      if (message.method === 'thread/tokenUsage/updated' && (!turnId || message.params?.turnId !== turnId)) return;
       try { apply(message.method, message.params || {}, draft); } catch (error) { fail(error); }
       // The server withdrew a request, for example because the turn ended.
       if (message.method === 'serverRequest/resolved') { asking.get(message.params?.requestId)?.(); asking.delete(message.params?.requestId); }
@@ -84,6 +104,7 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
     } else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
+      if (call.method === 'turn/start') turnId = message.result?.turn?.id;
       if (message.error) call.reject(new Error(message.error.message || 'Codex app-server error.'));
       else call.resolve(message.result);
     }
@@ -106,11 +127,20 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
   // Ending the process also rejects open requests, so the handshake cannot keep a stopped run waiting.
   const stop = () => { child.kill('SIGTERM'); finished(); };
   signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) stop();
 
   const turn = (async () => {
     await request('initialize', { clientInfo: { name: 'orin', title: 'Orin', version: '1' }, capabilities: { experimentalApi: false, requestAttestation: false } });
     write({ method: 'initialized' });
-    const settings = { cwd, ...POLICY, ...(model ? { model } : {}) };
+    if (addDirs.length) await request('skills/extraRoots/set', { extraRoots: addDirs });
+    const settings = { cwd, ...(policies[mode] || POLICY), ...(model ? { model } : {}) };
+    if (disabledSkills.length) {
+      // Preserve existing user overrides and disable only the selected copies, even when names collide.
+      const current = await request('config/read', { cwd });
+      const off = new Set(disabledSkills);
+      const keep = (current.config.skills?.config || []).filter(s => !off.has(s.path));
+      settings.config = { 'skills.config': [...keep, ...disabledSkills.map(path => ({ path, enabled: false }))] };
+    }
     const started = resume ? await request('thread/resume', { threadId: resume, ...settings, excludeTurns: true }) : await request('thread/start', settings);
     onSession(started.thread.id);
     await request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: input, text_elements: [] }], ...(effort ? { effort } : {}) });
@@ -180,4 +210,4 @@ async function rateLimits(options) {
   return (await request({ ...options, method: 'account/rateLimits/read', what: 'read its plan usage', timeout: 15000 }))?.rateLimits || null;
 }
 
-module.exports = { apply, run, listModels, rateLimits, POLICY };
+module.exports = { args, policies, apply, run, listModels, rateLimits, POLICY };

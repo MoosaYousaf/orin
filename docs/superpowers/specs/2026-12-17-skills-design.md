@@ -1,6 +1,6 @@
 # Skills: one library for every model
 
-Status: approved design, not built. The user accepted D1 to D5 on 2026-12-17. Phase 0 (measurements) done on 2026-12-17. D6 is open. Replaces the attached "Universal Skills Marketplace" plan.
+Status: Phases 1 and 2 implemented. The user accepted D1 to D5 on 2026-12-17. Phase 0 (measurements) done on 2026-12-17. D6 accepted 2026-12-19. Replaces the attached "Universal Skills Marketplace" plan.
 
 ## Intent
 
@@ -184,10 +184,9 @@ Real copies, not links: Antigravity ignores symlinked skill folders (measured). 
 
 ### Codex
 
-- Ask first runs `codex app-server` (`codex-server.js`). After `initialize`, Orin calls `skills/extraRoots/set` with `<generation>/codex` (measured on `skills/list`).
-- Turn off personal skills for this workspace: `-c 'skills.config=[{name="<x>",enabled=false}]'` (measured). It works for `codex exec` and `codex app-server`.
-- Auto, Full, and Read only run `codex exec` (`cli.js:100`). `codex exec` has no per-run way to add a skill (measured). Decision D6 chooses between two options. Option 1 moves these modes to `codex app-server`. Option 2 makes library skills "On request" in these modes.
-- Before the build: one fake-server turn checks that an extra-root skill reaches the model's prompt.
+- All chat modes use `codex app-server`. After initialization, Orin calls `skills/extraRoots/set` with `<generation>/codex` before starting or resuming the thread.
+- Orin reads existing skill overrides and adds `enabled=false` for specific `SKILL.md` paths in the thread configuration.
+- On 2026-12-19 a local fake Responses server verified the extra skill in the prompt, workspace overrides across resume, web search and token counts. Helpers keep `codex exec --ephemeral`.
 
 ### Antigravity
 
@@ -399,4 +398,4 @@ Tests: unit tests with a temporary `HOME` and the fake CLIs in `test/fixtures/` 
 | D3 | Local models pick skills by themselves | Accepted 2026-12-17: off by default, a switch per connection |
 | D4 | A public community index on GitHub | Accepted 2026-12-17: later, after Phases 1–3 and real use; public posts need the user's approval |
 | D5 | Adopt the 6 existing skills | Accepted 2026-12-17: Phase 2, one skill at a time, with a confirm sheet. Changed after Phase 0: Orin places real copies back, not links |
-| D6 | Codex Auto, Full, and Read only: move from `codex exec` to `codex app-server`, so library skills are native in every Codex mode | Open. Recommendation: yes, in Phase 2, after one fake-server turn shows that an extra-root skill reaches the model's prompt. The other option: library skills are "On request" in those modes |
+| D6 | Codex Auto, Full, and Read only: move from `codex exec` to `codex app-server`, so library skills are native in every Codex mode | Accepted 2026-12-19 after local verification with a fake Responses server |

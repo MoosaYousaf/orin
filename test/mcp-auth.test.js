@@ -126,7 +126,7 @@ test('Claude gets Orin instructions as a system prompt, and Codex gets its web s
   const claude = command('claude', { mode: 'full', system: 'Return files as fenced blocks.' });
   assert.equal(claude[claude.indexOf('--append-system-prompt') + 1], 'Return files as fenced blocks.');
   assert.ok(!command('claude', { mode: 'full' }).includes('--append-system-prompt'));
-  assert.deepEqual(command('codex', { mode: 'auto' }).slice(0, 2), ['--search', 'exec']);
+  assert.deepEqual(command('codex', { mode: 'auto' }).slice(0, 2), ['-c', 'web_search="live"']);
   assert.equal(signedOut('codex', 'Error: Not logged in. Run codex login.'), true);
   assert.equal(signedOut('codex', 'Rate limit reached'), false);
 });
