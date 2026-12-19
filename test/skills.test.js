@@ -969,3 +969,36 @@ test('SK-R6 diagnostics distinguish manual use, catalog disabled and context bud
   assert.equal(off.plan, null);
   assert.ok(off.entries.some(entry => entry.reason === 'catalog-off' && entry.selectable));
 });
+
+test('removeExternal moves a personal copy to the Trash and forgets its settings', async t => {
+  const { root, home, library, trashed } = setup();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const folder = path.join(home, '.claude/skills/notes');
+  skill(path.dirname(folder), 'notes', 'Personal notes');
+  const workspace = { id: 'a', path: root };
+  const entry = { kind: 'personal', path: folder, name: 'notes' };
+  library.toggleExternal(entry, workspace, false);
+  await library.removeExternal(entry, workspace);
+  assert.equal(trashed.at(-1), folder);
+  assert.equal(fs.existsSync(folder), false);
+  assert.equal(library.data.external['personal:' + folder], undefined);
+});
+
+test('removeExternal on a linked folder removes only the link', async t => {
+  const { root, home, library } = setup();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'elsewhere/linked');
+  skill(path.dirname(target), 'linked', 'Linked skill');
+  const link = path.join(home, '.claude/skills/linked');
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(target, link);
+  await library.removeExternal({ kind: 'personal', path: link, name: 'linked' }, { id: 'a', path: root });
+  assert.throws(() => fs.lstatSync(link), /ENOENT/);
+  assert.ok(fs.existsSync(path.join(target, 'SKILL.md')));
+});
+
+test('removeExternal refuses folders inside Orin skill storage', async t => {
+  const { root, library } = setup();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  await assert.rejects(library.removeExternal({ kind: 'personal', path: path.join(library.dir, 'library', 'x'), name: 'x' }, { id: 'a', path: root }), /Orin manages this folder/);
+});

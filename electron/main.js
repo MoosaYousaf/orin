@@ -751,6 +751,13 @@ const handlers = {
     skillLibrary.toggleExternal(skill, workspace, !!on);
     skillsChanged();
   },
+  'skills:remove-external': async (id, folder) => {
+    const workspace = store.workspace(id);
+    const skill = (await skillDelivery.inventory(workspace)).find(f => !f.managed && f.path === folder);
+    if (!skill) throw new Error('This skill folder changed. Refresh the list.');
+    await skillLibrary.removeExternal(skill, workspace);
+    skillsChanged();
+  },
   'skills:import': async (id, folder) => {
     const found = await skillDelivery.inventory(store.workspace(id));
     const skill = found.find(s => !s.managed && s.path === folder);

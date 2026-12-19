@@ -296,6 +296,18 @@ class SkillLibrary {
     else delete this.data.external[key];
     this.write();
   }
+  async removeExternal(skill, workspace) {
+    const managed = path.resolve(this.dir);
+    const target = path.resolve(skill.path);
+    if (target === managed || target.startsWith(managed + path.sep)) {
+      throw new Error('Orin manages this folder. Remove the skill from My Skills instead.');
+    }
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (!stat) throw new Error('This skill folder is already gone.');
+    await this.trash(target);
+    if (skill.kind === 'personal') delete this.data.external[this.externalKey(skill, workspace)];
+    this.write();
+  }
   personalPaths(name) {
     if (!this.placementHome || !NAME.test(name)) throw new Error('Personal copies require the installed app and a valid skill name.');
     return PERSONAL.map(p => path.join(this.placementHome, p.folder, name));
