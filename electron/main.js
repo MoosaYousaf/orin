@@ -1010,6 +1010,10 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:write', (event, id, data) => { ownClient(event, id); return terminal.write(id, data); });
   ipcMain.handle('terminal:resize', (event, id, cols, rows) => { ownClient(event, id); return terminal.resize(id, cols, rows); });
   ipcMain.handle('terminal:close', (event, id) => { ownClient(event, id); return terminal.close(id); });
+  ipcMain.handle('terminal:split', (event, direction) => { assertSender(event); return terminal.split(direction); });
+  ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id); });
+  ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });
+  ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(); });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Orin', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { label: 'Import Conversation…', click: () => focused('import') }, { type: 'separator' }, { role: 'close' }] },
