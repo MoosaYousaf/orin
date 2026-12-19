@@ -102,3 +102,13 @@ From [the skills design](superpowers/specs/2026-12-17-skills-design.md). The use
 | SK3 | Phase 3: review sheet and findings, `.zip` and `.skill`, GitHub URL at a pinned commit, marketplace files, updates with a diff, rollback. | implemented 2026-12-19 (review, pinned GitHub source, one previous version) |
 | SK4 | Phase 4: usage records, prune suggestion, reply line, Save as skill, portable copy. | implemented 2026-12-19 |
 | SK5 | Community skills on GitHub issues labeled `skill`. Pinned review, public submission preview, reactions, reports, and moderation workflow. | Implemented. The default-branch workflow validates submissions and reconciles reports. |
+| SK6 | Live skill market: index 9 official GitHub repositories, search `skills.sh`, folder-only installs at pinned commits, revision-based updates, rebuilt Discover UI. | implemented 2026-12-19 (fake servers, real tmux, smoke) |
+| SK7 | Clean removal: one Remove dialog for library, external copies (including symlinks only), and bulk, Trash note, turn-off option, visible Remove buttons. | implemented 2026-12-19 (fake servers, real tmux, smoke) |
+
+## Layout and focus (2026-12-19)
+
+| ID | Item | Status |
+|---|---|---|
+| L1 | Chat layouts: 8 shared presets in `renderer/layouts.mjs`, CSS grid with row/column dividers, empty panes, `LayoutPicker`, Split Below (`⇧⌘D`), voice moved to `Fn`. | implemented 2026-12-19 (fake servers, real tmux, smoke) |
+| L2 | tmux panes: split right/down, same 8 presets (new window instead of killing panes when shrinking), close pane confirmation, session-only mouse mode. | implemented 2026-12-19 (fake servers, real tmux, smoke) |
+| F1 | Focus transcript: removed `●` bullets before replies and tools; input, thinking, tools, and output differ by marker, tone, and spacing. | implemented 2026-12-19 (fake servers, real tmux, smoke) |
