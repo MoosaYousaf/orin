@@ -1080,6 +1080,23 @@ app.whenReady().then(async () => {
       if (style !== 'bg=default,fg=colour244') throw new Error(`the tmux status bar is not monochrome: ${style}`); }
     await win.webContents.executeJavaScript(`(() => { const data = new DataTransfer(); data.setData('text/plain', 'echo orin-smoke-input'); document.querySelector('.xterm-helper-textarea').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); })()`);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'typed text reaches tmux', 10000);
+    {
+      const tmuxBin = require('../electron/terminal').tmuxPath();
+      const readTmux = fmt => execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'display', '-p', '-t', 'orin:', fmt], { encoding: 'utf8' }).trim();
+      const waitPanes = async target => {
+        const end = Date.now() + 10000 * slow();
+        while (Date.now() < end) { if (readTmux('#{window_panes}') === String(target)) return; await sleep(100); }
+        throw new Error(`Timed out waiting for ${target} tmux panes (got ${readTmux('#{window_panes}')})`);
+      };
+      await click(win, '[aria-label="Split right (⌘D)"]');
+      await waitPanes(2);
+      await click(win, '[aria-label="tmux layout"]');
+      await until(win, `!!document.querySelector('.layout-grid [aria-label="1 left, 2 right"]')`, 'tmux layout picker opens');
+      await click(win, '.layout-grid [aria-label="1 left, 2 right"]');
+      await waitPanes(3);
+      const mouse = execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'show', '-t', 'orin', '-v', 'mouse'], { encoding: 'utf8' }).trim();
+      if (mouse !== 'on') throw new Error(`tmux mouse mode is not on: ${mouse}`);
+    }
     await shot(win, '11-terminal');
     await clickText(win, '.thread-row', 'Quarterly table');
     await until(win, `!document.querySelector('.xterm') && !document.querySelector('.foot-btn.on') && document.querySelector('.crumb-title')?.textContent === 'Quarterly table'`, 'a conversation replaces the Terminal page');

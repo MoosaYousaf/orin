@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { PanelLeftOpen, RotateCcw } from 'lucide-react';
-import { useStore, getState, setUi, call } from '../store.js';
+import { Columns2, PanelLeftOpen, RotateCcw, Rows2, X } from 'lucide-react';
+import { useStore, getState, setUi, call, guard, toast, askConfirm } from '../store.js';
+import { LayoutPicker } from './LayoutPicker.jsx';
 
 // The Terminal page: a tmux client that main runs in a pseudo terminal (electron/terminal.js). Leaving the page
 // detaches; the tmux session and its programs keep running, and the page attaches to them again.
 const darkScheme = window.matchMedia('(prefers-color-scheme: dark)');
+const SHELLS = new Set(['zsh', 'bash', 'fish', 'sh']);
 const theme = () => {
   const css = getComputedStyle(document.documentElement);
   const v = name => css.getPropertyValue(name).trim();
@@ -19,13 +21,53 @@ const message = error => String(error?.message || error).replace(/^Error invokin
 export default function TerminalView() {
   const sidebar = useStore(s => s.ui.sidebar);
   const box = useRef(null);
+  const termRef = useRef(null);
   const [error, setError] = useState('');
   const [ended, setEnded] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [chosen, setChosen] = useState('single');
+
+  const split = guard(async direction => {
+    try { await call('terminal:split', direction); }
+    finally { termRef.current?.focus(); }
+  });
+  const applyLayout = guard(async id => {
+    try {
+      const result = await call('terminal:layout', id);
+      setChosen(id);
+      if (result?.window === 'new') toast('This window has more panes than the layout. tmux opened it in a new window.');
+    } finally { termRef.current?.focus(); }
+  });
+  const closeActive = guard(async () => {
+    try {
+      const command = await call('terminal:pane-command');
+      if (command && !SHELLS.has(command)) {
+        const ok = await askConfirm({
+          title: 'Close the active pane?',
+          message: `${command} runs in it. tmux stops it.`,
+          confirmLabel: 'Close pane',
+          danger: true
+        });
+        if (!ok) return;
+      }
+      await call('terminal:close-pane');
+    } finally { termRef.current?.focus(); }
+  });
+
+  useEffect(() => {
+    const on = e => {
+      if (e.detail === 'split-right') split('right');
+      if (e.detail === 'split-down') split('down');
+    };
+    window.addEventListener('orin-terminal', on);
+    return () => window.removeEventListener('orin-terminal', on);
+  }, []);
+
   useEffect(() => {
     setError(''); setEnded(false);
     const css = getComputedStyle(document.documentElement);
-    const term = new Terminal({ fontFamily: css.getPropertyValue('--mono').trim(), fontSize: 13, lineHeight: 1.2, theme: theme(), cursorBlink: true, macOptionIsMeta: true, scrollback: 5000 });
+    const term = new Terminal({ fontFamily: css.getPropertyValue('--mono').trim(), fontSize: 13, lineHeight: 1.2, theme: theme(), cursorBlink: true, macOptionIsMeta: true, macOptionClickForcesSelection: true, scrollback: 5000 });
+    termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(box.current);
@@ -51,6 +93,7 @@ export default function TerminalView() {
     darkScheme.addEventListener('change', recolor);
     return () => {
       live = false;
+      termRef.current = null;
       darkScheme.removeEventListener('change', recolor);
       observer.disconnect(); input.dispose(); resized.dispose(); off();
       if (id) call('terminal:close', id).catch(() => {});
@@ -62,8 +105,14 @@ export default function TerminalView() {
       <header className="topbar drag">
         {!sidebar ? <button className="icon-btn no-drag" title="Show sidebar (⌘\)" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
         <div className="crumbs no-drag"><span className="crumb-ws">Terminal</span><span className="crumb-sep">/</span><span className="crumb-title">tmux</span></div>
+        <div className="top-actions no-drag">
+          <button className="icon-btn no-drag" aria-label="Split right (⌘D)" title="Split right (⌘D)" onClick={() => split('right')}><Columns2 size={15} /></button>
+          <button className="icon-btn no-drag" aria-label="Split down (⇧⌘D)" title="Split down (⇧⌘D)" onClick={() => split('down')}><Rows2 size={15} /></button>
+          <LayoutPicker value={chosen} onChange={applyLayout} label="tmux layout" />
+          <button className="icon-btn no-drag" aria-label="Close pane" title="Close pane" onClick={closeActive}><X size={15} /></button>
+        </div>
       </header>
-      <div className="terminal-wrap"><div className="terminal-box" ref={box} /></div>
+      <div className="terminal-wrap"><div className="terminal-box" ref={box} title="Option-drag selects text" /></div>
       {error || ended ? (
         <div className="terminal-note" role="status">
           <span>{error || 'tmux closed. The session ended or you detached from it.'}</span>

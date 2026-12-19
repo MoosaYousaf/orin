@@ -81,7 +81,7 @@ class Terminal {
     // tmux's default status bar is green. Orin's own session gets a monochrome one, only while the user has not set a
     // status style of their own, and never for their other sessions.
     const theme = ['if', '-F', '-t', SESSION, '#{==:#{status-style},bg=green,fg=black}', `set -t ${SESSION} status-style bg=default,fg=colour244 ; set -t ${SESSION} window-status-current-style fg=default,bold`];
-    const term = pty.spawn(tmux, [...socket, '-u', 'new-session', '-A', '-s', SESSION, '-c', folder, ';', ...theme], { name: 'xterm-256color', cols: size(cols, 80), rows: size(rows, 24), cwd: folder, env });
+    const term = pty.spawn(tmux, [...socket, '-u', 'new-session', '-A', '-s', SESSION, '-c', folder, ';', ...theme, ';', 'set', '-t', SESSION, 'mouse', 'on'], { name: 'xterm-256color', cols: size(cols, 80), rows: size(rows, 24), cwd: folder, env });
     this.ptys.set(id, term);
     term.onData(data => emit({ id, data }));
     term.onExit(({ exitCode }) => { this.ptys.delete(id); emit({ id, exit: exitCode }); });
