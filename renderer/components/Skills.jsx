@@ -8,6 +8,7 @@ import { SkillCommunityPage } from './SkillCommunity.jsx';
 import { SkillDiagnostics } from './SkillDiagnostics.jsx';
 import { SkillCollections } from './SkillCollections.jsx';
 import { DiscoverSkills, SkillCatalogSources } from './SkillDiscover.jsx';
+import { RemoveSkillDialog } from './RemoveSkill.jsx';
 
 export default function SkillsPage() {
   const selected = useStore(s => s.ui.skillsPage);
@@ -162,6 +163,7 @@ function Library({ workspaceId }) {
     toast(`Added ${name.trim()} to this workspace. Use Show in Finder to write its steps.`);
   });
   const [review, setReview] = useState(null);
+  const [removing, setRemoving] = useState(null);
   const [loading, setLoading] = useState(false);
   const startReview = guard(async (kind, skill) => {
     close();
@@ -183,20 +185,6 @@ function Library({ workspaceId }) {
   const scope = guard(async (skill, next) => {
     close();
     await call('skills:policy', skill.name, skill.id, { scope: { workspaces: [], off: [], ...next } });
-  });
-  const remove = guard(async (skill, originals = false) => {
-    close();
-    const users = view.workspaces.filter(w => skill.scope.all ? !skill.scope.off.includes(w.id) : skill.scope.workspaces.includes(w.id)).length;
-    const paths = skill.placed.filter(p => !skill.changed.includes(p) && (originals || !skill.adopted.includes(p)));
-    const message = [
-      `This removes ${skill.name} from ${users} workspace${users === 1 ? '' : 's'} and moves its library files, saved versions and generated copies to the Trash.`,
-      paths.length ? 'Also moving these unchanged copies to the Trash' : '', ...paths,
-      !originals && skill.adopted.length ? 'Original personal copies will remain.' : '',
-      view.found.some(f => f.name === skill.name) ? 'Other copies with this name may still load.' : '',
-      skill.changed.length ? 'Edited copies stay untouched.' : ''
-    ].filter(Boolean).join('\n');
-    const ok = await askConfirm({ title: `Delete ${skill.name}?`, message, confirmLabel: 'Move to Trash', danger: true });
-    if (ok) await call('skills:remove', skill.name, skill.id, originals);
   });
   const portable = guard(async skill => {
     close();
@@ -246,26 +234,16 @@ function Library({ workspaceId }) {
   const apply = guard(async (action, value) => {
     close();
     if (!chosen.length || loading) return;
+    if (action === 'delete') { setRemoving({ kind: 'bulk', skills: chosen }); return; }
     const names = chosen.map(s => s.name).join(', ');
     const count = chosen.length + (chosen.length === 1 ? ' skill' : ' skills');
-    if (action === 'delete' && !await askConfirm({ title: `Delete ${count}?`, danger: true, confirmLabel: 'Move to Trash',
-      message: `Remove ${names} from every workspace and move their library folders, saved versions and unchanged Orin-created copies to the Trash. Original and edited external copies stay in place.` })) return;
     if (['none', 'global'].includes(action) && !await askConfirm({ title: 'Replace workspace assignments?', confirmLabel: 'Apply',
       message: `${names} will be assigned to ${action === 'none' ? 'no workspaces' : 'all current and future workspaces'}. This replaces existing assignments and exclusions.` })) return;
     setLoading(true);
     try {
-      if (action === 'delete') {
-        const failed = [];
-        for (const s of chosen) {
-          try { await call('skills:remove', s.name, s.id); }
-          catch (error) { failed.push(s.name + ' (' + error.message + ')'); }
-        }
-        if (failed.length) throw new Error(`Deleted ${chosen.length - failed.length} of ${count}. Could not finish deleting ${failed.join(', ')}`);
-      } else {
-        await call('skills:bulk', workspaceId, chosen.map(({ id, name }) => ({ id, name })), action, value);
-      }
+      await call('skills:bulk', workspaceId, chosen.map(({ id, name }) => ({ id, name })), action, value);
       reset();
-      toast(`${count} ${action === 'delete' ? 'deleted' : 'updated'}.`);
+      toast(`${count} updated.`);
     } finally { setLoading(false); }
   });
   const external = s => <div className="external-skill" key={s.path}>
@@ -273,6 +251,7 @@ function Library({ workspaceId }) {
       <input type="checkbox" aria-label={`${s.source} ${s.name} on in this workspace`} checked={s.active} onChange={guard(e => call('skills:external', workspaceId, s.path, e.target.checked))} />
       <span>{s.source}</span>
       <button className="btn sm" disabled={loading} onClick={() => startReview('external', s)}>Add to Orin…</button>
+      <button className="btn sm" aria-label={`Remove ${s.source} ${s.name}`} disabled={loading} onClick={() => setRemoving({ kind: 'external', copy: s })}>Remove…</button>
     </div>
     <div className="skill-cover">{s.path}</div>
     {!s.active && s.readers.includes('agy') && <p className="hint warn">Antigravity still loads this folder.</p>}
@@ -290,6 +269,7 @@ function Library({ workspaceId }) {
         </button>}
       {view.warning && <p className="hint warn">{view.warning}</p>}
       {review && <SkillReview initial={review} workspaceId={workspaceId} share={view.share} reload={load} onClose={() => setReview(null)} />}
+      {removing && <RemoveSkillDialog target={removing} workspaceId={workspaceId} onClose={done => { setRemoving(null); if (done && removing.kind === 'bulk') reset(); }} />}
       <div className="library-tools">
         <label className="skill-search"><Search size={15} /><input aria-label="Search skills" placeholder="Search by name, description or source" value={query} onChange={e => { reset(); setQuery(e.target.value); }} />
           {query && <button aria-label="Clear skill search" onClick={() => { reset(); setQuery(''); }}><X size={14} /></button>}
@@ -323,7 +303,7 @@ function Library({ workspaceId }) {
       {menu?.bulk && <Menu anchor={menu.anchor} trigger={menu.trigger} onClose={close} label="Selected skill actions">
         {Object.entries({ pause: 'Pause here', resume: 'Resume here', enable: 'Enable again', disable: 'Disable everywhere',
           assign: 'Assign here', unassign: 'Unassign here', global: 'All workspaces…', none: 'Unassign everywhere…',
-          automatic: 'Automatic', manual: 'On demand', delete: 'Delete skills…' }).map(([key, label]) =>
+          automatic: 'Automatic', manual: 'On demand', delete: 'Remove skills…' }).map(([key, label]) =>
           <MenuItem key={key} danger={key === 'delete'} onClick={() => apply(key)}>{label}</MenuItem>)}
       </Menu>}
       {visible.length > 0 && <div className="library-grid library-labels">
@@ -343,6 +323,7 @@ function Library({ workspaceId }) {
             <span className="badge">{scopeLabel(s, workspaceId)}</span>
             <span className="skill-cover">{Array.isArray(s.compatibility) ? 'Specific integrations' : s.policy.models === 'all' ? 'All models' : 'Selected models'}{s.policy.activation === 'manual' && ' · On demand'}</span>
             <input type="checkbox" role="switch" aria-label={`${s.name} on in this workspace`} disabled={!s.policy.enabled} checked={s.active} onChange={guard(e => call('skills:toggle', workspaceId, s.name, e.target.checked))} />
+            <button className="icon-btn skill-remove" aria-label={`Remove ${s.name}`} onClick={() => setRemoving({ kind: 'library', name: s.name })}><Trash2 size={15} /></button>
             <button className="icon-btn skill-more" aria-label={`More for ${s.name}`} onClick={e => open(e, { skill: s })}><MoreHorizontal size={16} /></button>
           </div>
           {!s.policy.enabled && <button className="skill-cover" onClick={guard(() => call('skills:policy', s.name, s.id, { enabled: true }))}>Disabled everywhere · Enable again</button>}
@@ -395,8 +376,7 @@ function Library({ workspaceId }) {
           {menu.skill.rollback && <MenuItem onClick={() => rollback(menu.skill)}>Roll back…</MenuItem>}
           <MenuItem icon={FolderOpen} onClick={guard(() => { close(); return call('skills:reveal', menu.skill.name); })}>Show in Finder</MenuItem>
           <MenuSeparator />
-          <MenuItem icon={Trash2} danger onClick={() => remove(menu.skill)}>Delete skill…</MenuItem>
-          {menu.skill.adopted.length > 0 && <MenuItem danger onClick={() => remove(menu.skill, true)}>Delete with original copies…</MenuItem>}
+          <MenuItem icon={Trash2} danger onClick={() => { close(); setRemoving({ kind: 'library', name: menu.skill.name }); }}>Remove skill…</MenuItem>
         </Menu>
       ) : null}
     </div></div>

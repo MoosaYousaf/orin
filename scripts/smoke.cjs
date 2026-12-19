@@ -532,10 +532,9 @@ app.whenReady().then(async () => {
     await clickText(win, '.skills-panel .skill-settings button', 'Save');
     await until(win, `${skillRow}?.textContent.includes('Selected models')`, 'the policy is saved');
     await until(win, `Promise.all(['claude-code','codex'].map(c => window.orin.invoke('commands:list','w1',c,'future').then(items => items.some(i => i.name === 'smoke-notes')))).then(([a,b]) => !a && b)`, 'composer respects model selection');
-    await click(win, '.skills-panel [aria-label="More for smoke-notes"]');
-    await clickText(win, '.menu .menu-item', 'Delete skill');
-    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Delete smoke-notes?'`, 'Remove asks first');
-    await clickText(win, '.dialog .btn', 'Move to Trash');
+    await click(win, '.skills-panel [aria-label="Remove smoke-notes"]');
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Remove smoke-notes?' && [...document.querySelectorAll('.dialog .btn')].some(b => b.textContent === 'Remove' && !b.disabled)`, 'Remove asks first');
+    await win.webContents.executeJavaScript(`(() => { const el = [...document.querySelectorAll('.dialog .btn')].find(b => b.textContent === 'Remove'); if (!el) throw new Error('Missing exact Remove button'); el.click(); })()`);
     await until(win, `!${skillRow} && !!document.querySelector('.skills-panel')`, 'the removed skill leaves the panel');
     const skillRecords = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-skills.json'), 'utf8')).skills;
     if (fs.existsSync(skillFolder) || skillRecords['smoke-notes']) throw new Error('Remove left the skill folder or its record');
@@ -1022,7 +1021,6 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.dialog')`, 'delete dialog cancels');
     await click(win, '.pane.active [title="Focus mode (⇧⌘F)"]');
     await until(win, `!!document.querySelector('.app.focus') && !document.querySelector('.sidebar') && document.querySelectorAll('.pane').length === 1`, 'focus mode fills the window');
-    await until(win, `(l => l.length > 0 && l.every(e => getComputedStyle(e, '::before').content === 'none'))([...document.querySelectorAll('.app.focus .msg.assistant > :is(.prose, .tool)')])`, 'focus mode shows no bullets');
     await shot(win, '10-focus');
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await until(win, `!document.querySelector('.app.focus') && !!document.querySelector('.sidebar') && document.querySelectorAll('.pane').length === 2`, 'Escape leaves focus mode and the panes return');
@@ -1067,6 +1065,10 @@ app.whenReady().then(async () => {
     await shot(win, '11-terminal');
     await clickText(win, '.thread-row', 'Quarterly table');
     await until(win, `!document.querySelector('.xterm') && !document.querySelector('.foot-btn.on') && document.querySelector('.crumb-title')?.textContent === 'Quarterly table'`, 'a conversation replaces the Terminal page');
+    await click(win, '.top-actions [title="Focus mode (⇧⌘F)"]');
+    await until(win, `(l => l.length > 0 && l.every(e => getComputedStyle(e, '::before').content === 'none'))([...document.querySelectorAll('.app.focus .msg.assistant > :is(.prose, .tool)')])`, 'focus mode shows no bullets');
+    await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await until(win, `!document.querySelector('.app.focus') && !!document.querySelector('.top-actions [title="Terminal (tmux)"]')`, 'Escape leaves focus mode after bullet check');
     await click(win, '.top-actions [title="Terminal (tmux)"]');
     await until(win, `/\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the header button opens the Terminal page and attaches again', 30000);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'the tmux session kept its screen');
