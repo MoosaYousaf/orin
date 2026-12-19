@@ -53,6 +53,10 @@
 .skills-discover-host { display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .skills-discover-host[hidden] { display: none; }
 .discover-summary { color: var(--text-2); }
+.discover-status { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; margin-top: 6px; }
+.discover-section-title { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 18px 0 10px; }
+.discover-badge { font-size: 11px; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+.discover-community { margin-top: 24px; }
 .skill-discover .discover-filters { margin: 10px 0 20px; font-size: 12px; }
 .discover-filters select { height: 30px; }
 .discover-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
@@ -62,7 +66,7 @@
 .discover-title { align-self: start; text-align: left; font-weight: 650; font-size: 15px; margin: 12px 0 3px; overflow-wrap: anywhere; }
 .discover-title:hover { text-decoration: underline; }
 .discover-author, .discover-card-foot { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
-.discover-card p { flex: 1; font-size: 13px; margin: 11px 0 14px; overflow-wrap: anywhere; }
+.discover-card p { flex: 1; font-size: 13px; margin: 11px 0 14px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .discover-card-foot { border-top: 1px solid var(--border); padding-top: 10px; }
 .discover-card-foot .btn { flex: none; }
 .discover-more { display: flex; margin: 18px auto 0; }

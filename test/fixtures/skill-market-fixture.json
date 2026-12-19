@@ -1,0 +1,130 @@
+{
+  "https://api.github.com/repos/anthropics/skills/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "1111111111111111111111111111111111111111" }
+  },
+  "https://api.github.com/repos/anthropics/skills/git/trees/1111111111111111111111111111111111111111?recursive=1": {
+    "status": 200,
+    "body": {
+      "tree": [
+        { "path": "skills/pdf", "type": "tree", "sha": "2222222222222222222222222222222222222222" },
+        { "path": "skills/pdf/SKILL.md", "type": "blob", "mode": "100644", "sha": "3333333333333333333333333333333333333333", "size": 86 }
+      ]
+    }
+  },
+  "https://raw.githubusercontent.com/anthropics/skills/1111111111111111111111111111111111111111/skills/pdf/SKILL.md": {
+    "status": 200,
+    "body": "---\nname: pdf\ndescription: Read, extract, and edit PDF files.\nlicense: MIT\n---\nWork with PDF files.\n"
+  },
+  "https://api.github.com/repos/anthropics/skills": {
+    "status": 200,
+    "body": { "stargazers_count": 209808, "created_at": "2025-09-01T00:00:00Z", "archived": false }
+  },
+  "https://api.github.com/repos/anthropics/claude-plugins-official/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  },
+  "https://api.github.com/repos/anthropics/claude-plugins-official/git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?recursive=1": {
+    "status": 200,
+    "body": { "tree": [] }
+  },
+  "https://api.github.com/repos/openai/plugins/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "4444444444444444444444444444444444444444" }
+  },
+  "https://api.github.com/repos/openai/plugins/git/trees/4444444444444444444444444444444444444444?recursive=1": {
+    "status": 200,
+    "body": {
+      "tree": [
+        { "path": "plugins/figma/skills/figma-use", "type": "tree", "sha": "5555555555555555555555555555555555555555" },
+        { "path": "plugins/figma/skills/figma-use/SKILL.md", "type": "blob", "mode": "100644", "sha": "6666666666666666666666666666666666666666", "size": 95 }
+      ]
+    }
+  },
+  "https://raw.githubusercontent.com/openai/plugins/4444444444444444444444444444444444444444/plugins/figma/skills/figma-use/SKILL.md": {
+    "status": 200,
+    "body": "---\nname: figma-use\ndescription: Build and inspect designs in Figma.\nlicense: Apache-2.0\n---\nUse Figma tools.\n"
+  },
+  "https://api.github.com/repos/openai/plugins": {
+    "status": 200,
+    "body": { "stargazers_count": 12243, "created_at": "2026-01-10T00:00:00Z", "archived": false }
+  },
+  "https://api.github.com/repos/google-gemini/gemini-skills/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+  },
+  "https://api.github.com/repos/google-gemini/gemini-skills/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?recursive=1": {
+    "status": 200,
+    "body": { "tree": [] }
+  },
+  "https://api.github.com/repos/google/skills/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "cccccccccccccccccccccccccccccccccccccccc" }
+  },
+  "https://api.github.com/repos/google/skills/git/trees/cccccccccccccccccccccccccccccccccccccccc?recursive=1": {
+    "status": 200,
+    "body": { "tree": [] }
+  },
+  "https://api.github.com/repos/github/awesome-copilot/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "dddddddddddddddddddddddddddddddddddddddd" }
+  },
+  "https://api.github.com/repos/github/awesome-copilot/git/trees/dddddddddddddddddddddddddddddddddddddddd?recursive=1": {
+    "status": 200,
+    "body": { "tree": [] }
+  },
+  "https://api.github.com/repos/microsoft/skills/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+  },
+  "https://api.github.com/repos/microsoft/skills/git/trees/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee?recursive=1": {
+    "status": 200,
+    "body": { "tree": [] }
+  },
+  "https://api.github.com/repos/huggingface/skills/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "ffffffffffffffffffffffffffffffffffffffff" }
+  },
+  "https://api.github.com/repos/huggingface/skills/git/trees/ffffffffffffffffffffffffffffffffffffffff?recursive=1": {
+    "status": 200,
+    "body": { "tree": [] }
+  },
+  "https://api.github.com/repos/vercel-labs/agent-skills/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "1212121212121212121212121212121212121212" }
+  },
+  "https://api.github.com/repos/vercel-labs/agent-skills/git/trees/1212121212121212121212121212121212121212?recursive=1": {
+    "status": 200,
+    "body": { "tree": [] }
+  },
+  "https://skills.sh/api/search?q=review": {
+    "status": 200,
+    "body": {
+      "skills": [
+        { "id": "acme/review-kit/code-review", "source": "acme/review-kit", "skillId": "code-review", "name": "code-review", "installs": 1200 },
+        { "id": "qu-skills/superpowers/review", "source": "qu-skills/superpowers", "skillId": "review", "name": "review", "installs": 900000 }
+      ]
+    }
+  },
+  "https://api.github.com/repos/acme/review-kit/commits/HEAD": {
+    "status": 200,
+    "body": { "sha": "7777777777777777777777777777777777777777" }
+  },
+  "https://api.github.com/repos/acme/review-kit/git/trees/7777777777777777777777777777777777777777?recursive=1": {
+    "status": 200,
+    "body": {
+      "tree": [
+        { "path": "skills/code-review", "type": "tree", "sha": "8888888888888888888888888888888888888888" },
+        { "path": "skills/code-review/SKILL.md", "type": "blob", "mode": "100644", "sha": "9999999999999999999999999999999999999999", "size": 95 }
+      ]
+    }
+  },
+  "https://raw.githubusercontent.com/acme/review-kit/7777777777777777777777777777777777777777/skills/code-review/SKILL.md": {
+    "status": 200,
+    "body": "---\nname: code-review\ndescription: Thorough code review checklist.\nlicense: MIT\n---\nReview the diff carefully.\n"
+  },
+  "https://api.github.com/repos/acme/review-kit": {
+    "status": 200,
+    "body": { "stargazers_count": 40, "created_at": "2024-12-01T00:00:00Z", "archived": false }
+  }
+}
