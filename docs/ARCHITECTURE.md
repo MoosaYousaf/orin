@@ -51,6 +51,9 @@ electron/main.js
   ├─ suggest.js        suggested-replies prompt and parsing
   ├─ commands.js       / commands (custom command files and skills, expanded for non-Claude models), @ file search and mentions
   ├─ skills.js         SKILL.md parsing and spec checks; read-only discovery of repository and personal skill folders
+  ├─ skill-sources.js  bounded archive extraction, local folders, marketplace catalogs and pinned GitHub trees
+  ├─ skill-review.js   findings, permission filtering and source diffs
+  ├─ skill-installer.js  staged reviews, commit checks, update and rollback
   ├─ skill-library.js  the skills library: Skills/library/<name> copies, records and scopes in orin-skills.json, Create, Add from folder, Remove to the Trash
   └─ skill-delivery.js skills per run: resolution, CLI delivery and overrides, the API catalog and its two tools, the Claude Code budget meter
 ```
@@ -180,10 +183,13 @@ Suggested replies show as chips above the composer and the first one as ghost te
 
 ## Skills library
 
-Phases 1 and 2 of the skills design (`docs/superpowers/specs/2026-12-17-skills-design.md`). Orin owns the library: `<userData>/Skills/library/<name>/` holds each skill, and `orin-skills.json` holds one record per skill (source, tree hash, scope, usage, and the skills that Claude Code loaded per workspace). The folder name equals the spec `name`.
+Phases 1 through 3 of the skills design (`docs/superpowers/specs/2026-12-17-skills-design.md`). Orin owns the library: `<userData>/Skills/library/<name>/` holds each skill, and `orin-skills.json` holds one record per skill (source, tree hash, scope, usage, and the skills that Claude Code loaded per workspace). The folder name equals the spec `name`.
 
 - **Scope:** `scope.all` (every workspace except `scope.off`) or `scope.workspaces`. Create and Add from folder put a skill in the current workspace only (D2). The checkbox in the Skills panel turns a skill on or off in this workspace.
-- **Add:** Create writes a template `SKILL.md`. Add from folder copies the folder through `Skills/staging` and refuses links, special files, more than 1,000 files, more than 20 MB, a bad name, a missing description, and a name that is already in the library.
+- **Add skill** creates a template or opens a review for an imported skill. `skill-sources.js` stages selected folders, ZIP and `.skill` archives, marketplace JSON and public GitHub sources. The main process owns the file picker and stage IDs. A marketplace can list local plugins below its root or GitHub sources. Only one skill folder is installed.
+- **Limits** are 20 MB downloaded, 1,000 files, 5 MB per file and 20 MB total in staging. GitHub downloads use codeload at a resolved commit. The tar reader skips unrelated files, with a 64 MB expanded stream limit including repository metadata. Archive entries must use relative paths. Links and special files are refused.
+- **Review** uses `skill-review.js` to read YAML, list commands, code, tool grants, hooks and model settings and flag suspicious patterns. The renderer shows Markdown without active links, images or HTML. Each text file has a 256 KB preview. The main process rechecks the staged content, requires explicit confirmation for code and on-load commands, and writes frontmatter with only approved hooks and tools. These checks cannot establish that a skill is safe.
+- **Updates** use `skill-installer.js`. A daily or manual GitHub check compares the source ref to the installed SHA. Only an explicit review downloads an update. The original files in `Skills/upstream/<name>` let Orin compare sources before permission filtering. A separate diff warns about local edits. Large and binary files are listed with limited previews. Approved updates replace the library and unchanged managed copies, preserving scope and usage. The prior installation and upstream snapshot in `Skills/previous/<name>` support one rollback. Failed swaps or record writes restore the old files.
 - **Remove:** moves the library folder to the Trash, then deletes the record. Unchanged personal copies managed by Orin also go to the Trash. Edited copies stay in place. `ORIN_SKILLS_NO_TRASH=1` deletes instead (tests and smoke only).
 - **Resolution:** per run, repository skills win over library skills, and library skills win over personal skills. One skill per name.
 - **Claude Code:** `SkillDelivery.cli()` copies the active library skills to `Skills/delivery/<workspace>/<generation>/claude/orin/.claude/skills/` and the run passes `--add-dir` with that folder. A generation is a hash of the active names and tree hashes; Orin rebuilds it when a copy does not match the library, and deletes other generations after 24 hours. Claude's `skillOverrides` applies by name. When a library skill overrides a personal one, a generated plugin supplies `orin:<name>` so disabling the original leaves the library skill available. The slash menu maps the name. The skills of the `system/init` event go to `orin-skills.json`.

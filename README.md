@@ -49,7 +49,9 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
   - A free daily check of GitHub Releases for a newer version. Orin links to the release; it does not install it.
 - Git panel: status, diffs, stage, unstage, and commit. Switch or create branches, see commits to push and pull, push, publish a new branch, and pull (fast-forward only).
 - GitHub pull requests through the GitHub CLI (`gh`): the pull request of the current branch with its state, review decision, and checks; create one (title, Markdown description, base branch, draft); list open pull requests, open them on GitHub, or check them out. Run `gh auth login` once. Orin stores no GitHub token.
-- A list of the skills that your CLI agents load.
+- **Skills → Add skill** accepts a folder, a ZIP or `.skill` archive, a public GitHub repository or folder URL, or a marketplace JSON file. Choose one skill and review the instructions, files, and permissions. The default scope is this workspace. Hooks and tool approvals are removed unless you select them.
+  - GitHub installs are pinned to a commit. Orin checks daily and shows available updates in the Skills panel. Open the skill’s **…** menu to check manually, review changes, or roll back one version. Folder and archive updates reread the original path.
+  - Scripts and commands may run when a CLI uses the skill. Review the actual files before approving them. The checks are advisory. Antigravity still reads personal and repository skills that you switch off in Orin.
 - Local models: find them in Market → Open models, see which files fit this Mac's memory, download with resume and a checksum, and chat with them offline. Orin builds the `llama.cpp` engine once on your Mac (needs the Xcode Command Line Tools and CMake), because Ollama and LM Studio do not run on macOS 12.
 - A monochrome theme: Dark (true black, the default), Light, or System.
 - A **…** menu on each conversation in the sidebar: Rename, Open in split pane, Pin to top, Move to project or workspace, and Delete.

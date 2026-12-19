@@ -110,7 +110,7 @@ class SkillLibrary {
     return this.install(name, staging => fs.cpSync(real, staging, { recursive: true, verbatimSymlinks: true }), { kind: 'folder', path: real }, workspaceId);
   }
   // Fills a staging folder, checks it, and moves it into the library in one rename.
-  install(name, fill, source, workspaceId, adopted = []) {
+  install(name, fill, source, workspaceId, adopted = [], options = {}) {
     if (this.data.skills[name] || fs.existsSync(this.folder(name))) throw new Error(`The library already has a skill named ${name}. Remove it first, or rename the new one.`);
     const staging = path.join(this.dir, 'staging', crypto.randomUUID());
     fs.mkdirSync(staging, { recursive: true });
@@ -121,13 +121,22 @@ class SkillLibrary {
       fs.renameSync(staging, this.folder(name));
       const at = this.now();
       this.data.skills[name] = { name, source, hash, installedAt: at, updatedAt: at, scope: cleanScope({ workspaces: workspaceId ? [workspaceId] : [] }), routes: { off: [] }, placed: [], usage: { count: 0, last: null } };
+      if (options.upstreamHash) this.data.skills[name].upstreamHash = options.upstreamHash;
+      if (options.all) this.data.skills[name].scope = cleanScope({ all: true });
+      const external = { ...this.data.external };
       if (adopted.length) {
         const record = this.record(name);
         record.scope = cleanScope({ all: true, off: adopted.flatMap(folder => this.data.external['personal:' + folder]?.off || []) });
         record.placed = adopted.map(folder => ({ path: folder, hash, adopted: true }));
         for (const folder of adopted) delete this.data.external['personal:' + folder];
       }
-      this.write();
+      try { this.write(); }
+      catch (error) {
+        delete this.data.skills[name];
+        this.data.external = external;
+        fs.renameSync(this.folder(name), staging);
+        throw error;
+      }
       return structuredClone(this.data.skills[name]);
     } finally { fs.rmSync(staging, { recursive: true, force: true }); }
   }
@@ -228,7 +237,7 @@ class SkillLibrary {
     }
   }
   async syncCopies() {
-    if (!this.placementHome) return;
+    if (!this.placementHome) return [];
     const conflicts = [];
     for (const record of Object.values(this.data.skills)) {
       if (!this.data.share || !record.scope.all) { await this.unplace(record, false); continue; }
@@ -255,6 +264,11 @@ class SkillLibrary {
   async remove(name) {
     const record = this.record(name);
     await this.unplace(record, true);
+    for (const kind of ['previous', 'upstream']) {
+      if (!(kind === 'previous' ? record.previous : record.upstreamHash)) continue;
+      const snapshot = path.join(this.dir, kind, name);
+      if (fs.existsSync(snapshot)) await this.trash(snapshot);
+    }
     const folder = this.folder(name);
     if (fs.existsSync(folder)) await this.trash(folder);
     delete this.data.skills[name];

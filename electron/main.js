@@ -24,6 +24,8 @@ const { PromptMarket } = require('./prompt-market');
 const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
+const { githubSource } = require('./skill-sources');
+const { SkillInstaller } = require('./skill-installer');
 const { SkillLibrary } = require('./skill-library');
 const { SkillDelivery } = require('./skill-delivery');
 const { contextWindow } = require('./providers/usage');
@@ -56,7 +58,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -273,6 +275,7 @@ async function skillView(id) {
   const window = model => runner.catalog?.find(model)?.context || contextWindow(model);
   return {
     library: skillLibrary.list().map(s => ({ name: s.name, description: s.description, path: s.path, source: s.source?.kind || 'folder', scope: s.scope,
+      commit: s.source?.commit, available: s.available, rollback: !!s.previous,
       placed: s.placed.map(c => c.path), changed: s.placed.filter(c => !skillLibrary.unchanged(s, c)).map(c => c.path),
       agy: inventory.some(f => f.managed && f.name === s.name && f.readers.includes('agy')),
       active: workspace ? skillLibrary.isActive(s, workspace.id) : false, claudeName: names.get(s.name) || null, clash: found.some(f => f.name === s.name) })),
@@ -280,7 +283,7 @@ async function skillView(id) {
     found: found.map(f => ({ active: f.active, kind: f.kind, source: f.source, readers: f.readers, name: f.name, description: f.description, path: f.path })),
     meter: workspace ? await skillDelivery.meter(workspace, window).catch(() => null) : null,
     workspaces: store.data.workspaces.map(w => ({ id: w.id, name: w.name, kind: w.kind })),
-    warning: skillLibrary.warning
+    warning: [skillLibrary.warning, skillLibrary.sharingWarning].filter(Boolean).join(' ')
   };
 }
 
@@ -289,9 +292,12 @@ let pendingCopies = Promise.resolve();
 function changeCopies(change) {
   const job = pendingCopies.then(async () => {
     try {
-      await change();
-      const conflicts = await skillLibrary.syncCopies();
-      if (conflicts.length) throw new Error(`Kept existing personal folders unchanged: ${conflicts.join(', ')}`);
+      const result = await change();
+      try {
+        const conflicts = await skillLibrary.syncCopies();
+        skillLibrary.sharingWarning = conflicts.length ? `Kept existing personal folders unchanged: ${conflicts.join(', ')}` : null;
+      } catch (error) { skillLibrary.sharingWarning = `Library saved. Terminal sharing failed. ${error.message}`; }
+      return result;
     } finally { skillsChanged(); }
   });
   pendingCopies = job.catch(() => {});
@@ -568,14 +574,30 @@ const handlers = {
   skills: id => skillView(id),
   'skills:list': id => skillView(id),
   'skills:create': (id, name, description) => { skillLibrary.create(name, description, store.workspace(id).id); skillsChanged(); },
-  'skills:add-folder': async id => {
-    const workspace = store.workspace(id);
-    const folder = devEnv('ORIN_SKILL_FOLDER') || (await dialog.showOpenDialog(activeWindow(), { title: 'Choose a skill folder (it holds SKILL.md)', buttonLabel: 'Add', properties: ['openDirectory'] })).filePaths?.[0];
-    if (!folder) return null;
-    const record = skillLibrary.addFolder(folder, workspace.id);
-    skillsChanged();
-    return record.name;
+  'skills:stage': async (kind, url) => {
+    if (kind === 'github') return skillInstaller.stage(githubSource(url));
+    if (!['folder', 'zip', 'marketplace'].includes(kind)) throw new Error('Unknown skill source.');
+    const folder = kind === 'folder';
+    const picked = (folder && devEnv('ORIN_SKILL_FOLDER')) || (await dialog.showOpenDialog(activeWindow(), {
+      title: folder ? 'Choose a skill folder' : kind === 'zip' ? 'Choose a ZIP or .skill file' : 'Choose a marketplace JSON file',
+      buttonLabel: 'Review', properties: [folder ? 'openDirectory' : 'openFile'],
+      ...(!folder ? { filters: [{ name: 'Skill source', extensions: kind === 'zip' ? ['zip', 'skill'] : ['json'] }] } : {})
+    })).filePaths?.[0];
+    if (!picked) return null;
+    const real = fs.realpathSync(picked);
+    return skillInstaller.stage({ kind, path: real });
   },
+  'skills:choose': (id, index) => skillInstaller.choose(id, index),
+  'skills:stage-file': (id, index) => skillInstaller.previewFile(id, index),
+  'skills:discard': id => skillInstaller.discard(id),
+  'skills:install': (id, ws, options) => changeCopies(() => skillInstaller.install(id, store.workspace(ws).id, options)),
+  'skills:check-updates': async name => {
+    const sha = await skillInstaller.check(String(name), true);
+    skillsChanged();
+    return sha;
+  },
+  'skills:update': name => skillInstaller.update(String(name)),
+  'skills:rollback': name => changeCopies(() => skillInstaller.rollback(String(name))),
   'skills:external': async (id, folder, on) => {
     const workspace = store.workspace(id);
     const skill = (await skillDelivery.inventory(workspace)).find(f => !f.managed && f.path === folder);
@@ -745,6 +767,10 @@ app.whenReady().then(() => {
   skillLibrary = new SkillLibrary({ dir: skillsDir, placementHome: app.isPackaged && !process.env.ORIN_USER_DATA ? os.homedir() : null, file: path.join(app.getPath('userData'), 'orin-skills.json'),
     // Tests and smoke runs delete instead, so a throwaway library does not fill the user's Trash.
     trash: devEnv('ORIN_SKILLS_NO_TRASH') ? folder => fs.promises.rm(folder, { recursive: true, force: true }) : folder => shell.trashItem(folder) });
+  skillInstaller = new SkillInstaller(skillLibrary, { gh: args => github.gh(os.homedir(), args, { timeout: 15000 }) });
+  const checkSkills = () => skillInstaller.checkDaily().then(skillsChanged).catch(() => {});
+  checkSkills();
+  setInterval(checkSkills, 24 * 60 * 60 * 1000).unref();
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
   runner = new Runner({ store, secrets, mcp, send, audit, files, limits, skills: skillDelivery, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });

@@ -909,3 +909,19 @@ dialog.prompt-library:not([open]) { display: none; }
 .prompt-library .pack-import { padding-bottom: 6px; }
 .prompt-library .pack-import input { flex: 1; min-width: 0; }
 .prompt-section { display: block; padding: 10px 0 4px; }
+
+dialog.skill-review { width: min(650px, 94vw); max-height: 88vh; color: var(--text); display: flex; flex-direction: column; overflow-wrap: anywhere; }
+dialog.skill-review:not([open]) { display: none; }
+.skill-review::backdrop { background: rgb(0 0 0 / 35%); }
+.skill-scroll { display: grid; gap: 14px; overflow: auto; min-height: 0; grid-template-columns: minmax(0, 1fr); font-size: 13px; line-height: 1.5; user-select: text; }
+.skill-review section { display: grid; gap: 8px; border-block: 1px solid var(--border); padding: 12px 0; }
+.skill-review label { display: flex; align-items: center; gap: 8px; }
+.skill-review input[type=checkbox] { width: 15px; height: 15px; flex: none; padding: 0; }
+.skill-rename input { flex: 1; min-width: 0; }
+.skill-review select { border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px; background: var(--bg); color: var(--text); }
+.skill-review summary { cursor: pointer; font-weight: 600; margin-bottom: 5px; }
+.skill-origin, .skill-file { color: var(--text-2); font-size: 12px; }
+.skill-file:hover { color: var(--text); text-decoration: underline; }
+.skill-file { width: 100%; text-align: left; padding: 3px 0; display: flex; justify-content: space-between; gap: 10px; }
+.skill-file span { white-space: nowrap; }
+.skill-review pre { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 10px; margin: 0; }

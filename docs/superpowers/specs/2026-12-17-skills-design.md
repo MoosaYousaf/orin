@@ -1,6 +1,6 @@
 # Skills: one library for every model
 
-Status: Phases 1 and 2 implemented. The user accepted D1 to D5 on 2026-12-17. Phase 0 (measurements) done on 2026-12-17. D6 accepted 2026-12-19. Replaces the attached "Universal Skills Marketplace" plan.
+Status: Phases 1 through 3 implemented. The user accepted D1 to D5 on 2026-12-17. Phase 0 (measurements) done on 2026-12-17. D6 accepted 2026-12-19. Replaces the attached "Universal Skills Marketplace" plan.
 
 ## Intent
 
@@ -284,7 +284,7 @@ A removed field changes the library copy. The record keeps `upstreamHash`, so an
 ### Updates
 
 - "Check for updates": manual, and once a day for GitHub sources. Orin compares the pinned commit with the head of the ref. The GitHub API allows 60 requests per hour without a token. Orin uses `gh` when present.
-- Update: download into staging, show a diff (`git diff --no-index` between the library and staging) and the new findings. The user approves. The old version moves to `previous/`. Orin rewrites the placed copies.
+- Update: download into staging, show a bounded unified diff between upstream snapshots and the new findings. If the library copy has local edits, show a separate diff against staging. The user approves. The old version moves to `previous/`. Orin rewrites the placed copies.
 - Rollback: swap `previous/` back. One level.
 - No automatic update. A repository can change owner. A pinned commit cannot change.
 

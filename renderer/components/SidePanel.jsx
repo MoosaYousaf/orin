@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { X, ExternalLink, Plus, Minus, GitBranch, GitPullRequest, Check, Circle, ChevronDown, ArrowUp, ArrowDown, MoreHorizontal, FolderOpen, Trash2 } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askText, askConfirm } from '../store.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
+import { SkillReview } from './SkillReview.jsx';
 import { RunPanel } from './RunPanel.jsx';
 
 const REVIEW = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' };
@@ -200,7 +201,25 @@ function SkillsPanel({ workspaceId }) {
     await call('skills:create', workspaceId, name.trim(), description.trim());
     toast(`Added ${name.trim()} to this workspace. Use Show in Finder to write its steps.`);
   });
-  const addFolder = guard(async () => { close(); const name = await call('skills:add-folder', workspaceId); if (name) toast(`Added ${name} to this workspace.`); });
+  const [review, setReview] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const startReview = guard(async (kind, skill) => {
+    close();
+    const url = kind === 'github' ? await askText('Public GitHub repository or skill folder URL') : null;
+    if (kind === 'github' && !url) return;
+    setLoading(true);
+    try {
+      if (kind === 'update' && skill.source === 'github' && !await call('skills:check-updates', skill.name)) {
+        toast(`${skill.name} is up to date.`);
+        return;
+      }
+      setReview(kind === 'update' ? await call('skills:update', skill.name) : await call('skills:stage', kind, url));
+    } finally { setLoading(false); }
+  });
+  const rollback = guard(async skill => {
+    close();
+    if (await askConfirm({ title: `Roll back ${skill.name}?`, message: 'Restore the previous installation and its permissions, including managed personal copies. This uses the one saved version.', confirmLabel: 'Roll back' })) await call('skills:rollback', skill.name);
+  });
   const scope = guard(async (skill, next) => { close(); await call('skills:scope', skill.name, next); });
   const adopt = guard(async skill => {
     const review = await call('skills:preview', skill.name, skill.path);
@@ -226,11 +245,13 @@ function SkillsPanel({ workspaceId }) {
   return (
     <div className="skills-panel">
       {view.warning ? <p className="hint warn">{view.warning}</p> : null}
+      {review && <SkillReview initial={review} workspaceId={workspaceId} share={view.share} reload={load} onClose={() => setReview(null)} />}
+      {loading && <p role="status" className="skills-note">Checking skill source…</p>}
       <SkillMeter meter={view.meter} />
       {view.canPlace && <label className="skills-note"><input type="checkbox" checked={view.share} onChange={share} /> Share all-workspace skills with terminal CLIs</label>}
       <div className="skills-head">
         <h3>Library</h3>
-        <button className="btn sm" aria-label="Add skill" onClick={e => open(e, { add: true })}><Plus size={13} />Add skill</button>
+        <button className="btn sm" aria-label="Add skill" disabled={loading} onClick={e => open(e, { add: true })}><Plus size={13} />Add skill</button>
       </div>
       {library.length ? (
         <ul className="skills">
@@ -244,6 +265,8 @@ function SkillsPanel({ workspaceId }) {
               </div>
               {s.description ? <div className="skill-desc">{s.description}</div> : null}
               <div className="skill-cover">{coverage(s)}</div>
+              {s.commit && <div className="skill-cover" title={s.commit}>GitHub · {s.commit.slice(0, 10)}</div>}
+              {s.available && <button className="btn sm" disabled={loading} onClick={() => startReview('update', s)}>Review update</button>}
               {s.changed.length > 0 && <div className="hint warn">Personal copies changed or missing at {s.changed.join(', ')}. Orin keeps edits intact.</div>}
             </li>
           ))}
@@ -254,7 +277,10 @@ function SkillsPanel({ workspaceId }) {
       {menu?.add ? (
         <Menu anchor={menu.anchor} trigger={menu.trigger} onClose={close} label="Add skill">
           <MenuItem icon={Plus} onClick={create}>Create new…</MenuItem>
-          <MenuItem icon={FolderOpen} onClick={addFolder}>From folder…</MenuItem>
+          <MenuItem icon={FolderOpen} onClick={() => startReview('folder')}>From folder…</MenuItem>
+          <MenuItem onClick={() => startReview('zip')}>From ZIP or .skill…</MenuItem>
+          <MenuItem onClick={() => startReview('github')}>From GitHub…</MenuItem>
+          <MenuItem onClick={() => startReview('marketplace')}>From marketplace file…</MenuItem>
         </Menu>
       ) : null}
       {menu?.skill ? (
@@ -262,6 +288,8 @@ function SkillsPanel({ workspaceId }) {
           <MenuItem icon={menu.skill.scope.all ? null : Check} onClick={() => scope(menu.skill, { all: false, workspaces: [workspaceId] })}>Only this workspace</MenuItem>
           <MenuItem icon={menu.skill.scope.all ? Check : null} onClick={() => scope(menu.skill, { all: true })}>All workspaces</MenuItem>
           <MenuSeparator />
+          {['github', 'folder', 'zip'].includes(menu.skill.source) && <MenuItem disabled={loading} onClick={() => startReview('update', menu.skill)}>{menu.skill.source === 'github' ? 'Check for updates…' : 'Review update from source…'}</MenuItem>}
+          {menu.skill.rollback && <MenuItem onClick={() => rollback(menu.skill)}>Roll back…</MenuItem>}
           <MenuItem icon={FolderOpen} onClick={guard(() => { close(); return call('skills:reveal', menu.skill.name); })}>Show in Finder</MenuItem>
           <MenuSeparator />
           <MenuItem icon={Trash2} danger onClick={() => remove(menu.skill)}>Remove…</MenuItem>
