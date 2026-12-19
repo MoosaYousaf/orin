@@ -52,6 +52,7 @@ async function expand(text, cwd, cli, options = {}) {
   if (!match) return null;
   const command = (await list(cwd, options)).find(c => c.name === match[1]);
   const args = (match[2] || '').trim();
+  if (command?.kind === 'skill') options.onSkill?.(command);
   // A library skill whose name clashes with a personal or project skill is orin:<name> in Claude Code.
   if (command && cli === 'claude' && command.claude && command.claudeName && command.claudeName !== command.name) return `/${command.claudeName}${args ? ` ${args}` : ''}`;
   if (!command || (cli === 'claude' && command.claude)) return null;

@@ -510,6 +510,12 @@ app.whenReady().then(async () => {
     await clickText(win, '.dialog .btn', 'Roll back');
     await until(win, `window.orin.invoke('skills:list', 'w1').then(v => v.library.some(s => s.name === 'review-notes' && !s.rollback))`, 'rollback restores previous version');
     if (!fs.readFileSync(reviewedFile, 'utf8').includes('Version 1')) throw new Error('Rollback failed');
+    await click(win, more);
+    await clickText(win, '.menu .menu-item', 'Make a copy for other models');
+    await until(win, `document.querySelector('.skill-editor')?.value.includes('review-notes-portable')`, 'portable draft opens for editing');
+    await click(win, '.skill-review .primary');
+    await until(win, `document.querySelector('.skill-rename input')?.value === 'review-notes-portable'`, 'portable copy goes through review');
+    await clickText(win, '.skill-review .btn', 'Cancel');
     await win.webContents.executeJavaScript(`window.orin.invoke('skills:remove', 'review-notes')`);
     await click(win, '.topbar [title="Skills"]');
     fs.writeFileSync(path.join(folder, 'report.md'), '# Report\n');
@@ -752,6 +758,8 @@ app.whenReady().then(async () => {
     await clickText(win, '.preset-grid .preset', 'OpenMarket');
     await until(win, `[...document.querySelectorAll('.settings .field input')].some(input => input.value === 'https://mcp.openmarket.xyz/') && document.querySelector('.settings .check input[type="checkbox"]')?.checked === true`, 'OpenMarket preset uses the MCP endpoint with OAuth');
     await shot(win, '4-connectors');
+    await clickText(win, '.settings-nav button', 'Skills');
+    await until(win, `!!document.querySelector('.settings [aria-label="Filter skills"]')`, 'settings show skill usage filters');
     await clickText(win, '.settings-nav button', 'General');
     await until(win, `[...document.querySelectorAll('.settings .segmented')][0] && [...document.querySelectorAll('.settings .segmented')][0].textContent === 'DarkLightSystem' && !document.querySelector('.palette')`, 'appearance has dark, light, and system and no palettes');
     await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Overseer') && [...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Engineers') && !document.querySelector('.settings').textContent.includes('Haiku 5.5 + rules') && document.querySelectorAll('.overseer-models .check').length > 0`, 'Overseer settings list the engineer models, with no router choice');
@@ -946,6 +954,7 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.composer textarea')].some(t => t.value === 'draft that must survive')`, 'a reload restores the unsent draft');
     // Compare: the same message goes to this conversation and to a copy on another model, side by side. Both run on a
     // fake OpenAI-compatible server, so no real CLI or plan is used.
+    let skillRequests = 0;
     const fakeApi = require('node:http').createServer((req, res) => {
       let body = '';
       req.on('data', c => { body += c; });
@@ -954,7 +963,10 @@ app.whenReady().then(async () => {
         const request = JSON.parse(body || '{}');
         if (!request.stream) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ id: 'y', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '[]' } }] })); return; }
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: `Answer from ${request.model}` }, finish_reason: 'stop' }] })}\n\n`);
+        const isDraft = request.messages?.[0]?.content?.startsWith('Return a complete reusable SKILL.md');
+        if (isDraft) skillRequests++;
+        const content = isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : `Answer from ${request.model}`;
+        res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] })}\n\n`);
         res.end('data: [DONE]\n\n');
       });
     });
@@ -982,6 +994,22 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.thread-row .thread-title')].some(t => t.textContent === 'Compare this · compare')`, 'the copy takes its title from the message');
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('.compare-strip .task-stop')].find(b => b.textContent === 'Apply to my folder')?.click()`);
     await until(win, `document.querySelector('.toast')?.textContent === 'The copy changed no files.'`, 'Apply with no changes moves nothing');
+    const saveSkill = `[...document.querySelectorAll('.msg.assistant')].find(m => m.textContent.includes('Answer from fake-a'))?.querySelector('[aria-label="Save as skill"]')`;
+    await until(win, `!!${saveSkill}`, 'the fake API reply offers Save as skill');
+    await win.webContents.executeJavaScript(`${saveSkill}.click()`);
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Save as skill?'`, 'ask before using quota');
+    if (skillRequests) throw new Error('Skill generation started without a click');
+    await clickText(win, '.dialog .btn', 'Generate draft');
+    await until(win, `document.querySelector('.skill-editor')?.value.includes('Draft steps')`, 'generated skill opens as a draft');
+    await click(win, '.skill-review .primary');
+    await until(win, `document.querySelector('.skill-rename input')?.value === 'saved-steps'`, 'generated draft ready for review');
+    await clickText(win, '.skill-review .btn', 'Edit draft');
+    await until(win, `!!document.querySelector('.skill-editor')`, 'editing returns to the draft');
+    await click(win, '.skill-review .primary');
+    await until(win, `document.querySelector('.skill-review .primary')?.textContent === 'Install'`, 'edited draft is reviewed again');
+    await click(win, '.skill-review .primary');
+    await until(win, `window.orin.invoke('skills:list', 'w1').then(v => v.library.some(s => s.name === 'saved-steps' && s.active))`, 'generated skill installed only on approval');
+    if (skillRequests !== 1) throw new Error('Editing or reviewing sent an extra model request');
     const copyId = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.compare?.with === ${JSON.stringify(compareIds.threadId)})?.id)`);
     if (!copyId) throw new Error('the comparison copy is not saved with its original');
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);

@@ -1,3 +1,4 @@
+import { SkillDraft } from './components/SkillReview.jsx';
 import { lazy, Suspense, useEffect, useRef, useState, Fragment } from 'react';
 import { FindBar, DetailsQuery } from './components/FindBar.jsx';
 import { useStore, getState, setUi, focusPane, toggleFocus, equal } from './store.js';
@@ -89,6 +90,7 @@ export function App() {
       <DetailsQuery.Provider value={details}><main className="main">{market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
       {panel && !focus ? <SidePanel /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
+      <SkillDraft />
       <Viewer />
       <Dialog />
       {finding ? <FindBar onDetails={setDetails} onClose={() => setFinding(false)} /> : null}

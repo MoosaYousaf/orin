@@ -1,6 +1,7 @@
+import { loadDrafts } from './Composer.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { X, ExternalLink, Plus, Minus, GitBranch, GitPullRequest, Check, Circle, ChevronDown, ArrowUp, ArrowDown, MoreHorizontal, FolderOpen, Trash2 } from 'lucide-react';
-import { useStore, setUi, call, guard, toast, askText, askConfirm } from '../store.js';
+import { useStore, setUi, openThread, refresh, call, guard, toast, askText, askConfirm } from '../store.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { SkillReview } from './SkillReview.jsx';
 import { RunPanel } from './RunPanel.jsx';
@@ -168,7 +169,7 @@ function GitPanel({ workspaceId }) {
 function coverage(skill) {
   if (!skill.active) return skill.agy ? 'Off here · Antigravity still loads the personal copy' : 'Off here';
   const claude = skill.claudeName !== skill.name ? `Claude Code as /${skill.claudeName}` : 'Claude Code';
-  return `${claude}, Codex and Antigravity load skills directly · API through Orin · Local /${skill.name}`;
+  return `${claude}, Codex and Antigravity load skills directly · API and local catalog if enabled · /${skill.name}`;
 }
 const scopeLabel = (skill, workspaceId) => skill.scope.all
   ? (skill.scope.off.includes(workspaceId) ? 'All workspaces, off here' : 'All workspaces')
@@ -185,7 +186,15 @@ function SkillMeter({ meter }) {
   );
 }
 
-function SkillsPanel({ workspaceId }) {
+function skillStats(usage, workspaceId) {
+  const here = usage?.byWorkspace?.[workspaceId];
+  const date = value => new Date(value).toLocaleDateString();
+  if (!usage?.count) return 'No recorded use';
+  return `${usage.count} total · Last used ${date(usage.last)} · ${here ? `${here.count} here, last on ${date(here.last)}` : 'No recorded use here'}`;
+}
+
+export function SkillsPanel({ workspaceId, settings = false }) {
+  const [filter, setFilter] = useState('all');
   const [view, setView] = useState(null);
   const [menu, setMenu] = useState(null); // { anchor, trigger, skill } or { anchor, trigger, add: true }
   const load = useCallback(() => call('skills:list', workspaceId).then(setView, toast), [workspaceId]);
@@ -239,8 +248,26 @@ function SkillsPanel({ workspaceId }) {
     const ok = await askConfirm({ title: `Remove ${skill.name}?`, message: `Orin moves ${[skill.path, ...skill.placed.filter(p => !skill.changed.includes(p))].join(', ')} to the Trash. ${skill.changed.length ? 'Edited or missing copies stay untouched. ' : ''} It applies to ${users} now. A Claude Code conversation that is open keeps it until its process restarts.`, confirmLabel: 'Move to Trash', danger: true });
     if (ok) await call('skills:remove', skill.name);
   });
+  const portable = guard(async skill => {
+    close();
+    setReview(await call('skills:portable', skill.name));
+  });
+  const adapt = guard(async skill => {
+    close();
+    const id = await call('skills:adapt', workspaceId, skill.name);
+    await Promise.all([loadDrafts(), refresh()]);
+    setUi({ settings: null });
+    await openThread(id);
+  });
   if (!view) return <p className="muted pad">Loading skills…</p>;
-  const library = [...view.library].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+  const library = view.library.filter(s => filter === 'all' || s[filter]).sort((a, b) =>
+    (settings ? (b.usage?.last || '').localeCompare(a.usage?.last || '') : Number(b.active) - Number(a.active)) || a.name.localeCompare(b.name));
+  const unused = view.library.filter(s => s.unused).map(s => s.name);
+  const prune = guard(async () => {
+    if (!await askConfirm({ title: 'Turn off unused skills here?', message: `Orin has no recorded use here in 30 days for ${unused.join(', ')}. CLI detection can miss uses. You can turn them back on individually.`, confirmLabel: 'Turn off here' })) return;
+    const changed = await call('skills:prune', workspaceId, unused);
+    toast(`Turned off ${changed.length} in this workspace.`);
+  });
   const repository = view.found.filter(s => s.kind === 'repository'), personal = view.found.filter(s => s.kind === 'personal');
   return (
     <div className="skills-panel">
@@ -249,6 +276,17 @@ function SkillsPanel({ workspaceId }) {
       {loading && <p role="status" className="skills-note">Checking skill source…</p>}
       <SkillMeter meter={view.meter} />
       {view.canPlace && <label className="skills-note"><input type="checkbox" checked={view.share} onChange={share} /> Share all-workspace skills with terminal CLIs</label>}
+      {settings && <div className="skill-settings">
+        <h3>Automatic skill catalog</h3>
+        <p className="skills-note muted">Let these models discover skills and read their files. Slash commands still work when the catalog is off.</p>
+        {view.catalogs.map(c => <label key={c.id}><input type="checkbox" checked={c.enabled} onChange={guard(e => call('skills:catalog', c.id, e.target.checked))} />{c.name}</label>)}
+        <h3>Usage in this workspace</h3>
+        <p className="skills-note muted">Sorted by most recent use across workspaces. Each reply counts once per skill. Codex and Antigravity file reads are estimates.</p>
+        <select aria-label="Filter skills" value={filter} onChange={e => setFilter(e.target.value)}>
+          <option value="all">All library skills</option><option value="unused">Unused here for 30 days</option><option value="scripts">Has scripts</option><option value="clash">Name clashes</option>
+        </select>
+        {unused.length > 0 && <button className="btn sm" onClick={prune}>Turn off {unused.length} unused here…</button>}
+      </div>}
       <div className="skills-head">
         <h3>Library</h3>
         <button className="btn sm" aria-label="Add skill" disabled={loading} onClick={e => open(e, { add: true })}><Plus size={13} />Add skill</button>
@@ -265,13 +303,14 @@ function SkillsPanel({ workspaceId }) {
               </div>
               {s.description ? <div className="skill-desc">{s.description}</div> : null}
               <div className="skill-cover">{coverage(s)}</div>
+              <div className="skill-cover">{skillStats(s.usage, workspaceId)}</div>
               {s.commit && <div className="skill-cover" title={s.commit}>GitHub · {s.commit.slice(0, 10)}</div>}
               {s.available && <button className="btn sm" disabled={loading} onClick={() => startReview('update', s)}>Review update</button>}
               {s.changed.length > 0 && <div className="hint warn">Personal copies changed or missing at {s.changed.join(', ')}. Orin keeps edits intact.</div>}
             </li>
           ))}
         </ul>
-      ) : <p className="muted pad">The library is empty. Add a skill: it applies to this workspace, and every model in it gets the skill.</p>}
+      ) : <p className="muted pad">{filter === 'all' ? 'The library is empty. Add a skill to use it in this workspace.' : 'No skills match this filter.'}</p>}
       {repository.length ? <><h3 className="skills-group">Repository</h3><FoundList list={repository} workspaceId={workspaceId} /></> : null}
       {personal.length ? <><h3 className="skills-group">Personal folders</h3><p className="muted skills-note">Each CLI loads these by itself. API models get them through Orin.</p><FoundList list={personal} workspaceId={workspaceId} adopt={view.canPlace ? adopt : null} /></> : null}
       {menu?.add ? (
@@ -287,6 +326,9 @@ function SkillsPanel({ workspaceId }) {
         <Menu anchor={menu.anchor} trigger={menu.trigger} onClose={close} label={`${menu.skill.name} actions`}>
           <MenuItem icon={menu.skill.scope.all ? null : Check} onClick={() => scope(menu.skill, { all: false, workspaces: [workspaceId] })}>Only this workspace</MenuItem>
           <MenuItem icon={menu.skill.scope.all ? Check : null} onClick={() => scope(menu.skill, { all: true })}>All workspaces</MenuItem>
+          <MenuSeparator />
+          <MenuItem onClick={() => portable(menu.skill)}>Make a copy for other models…</MenuItem>
+          <MenuItem onClick={() => adapt(menu.skill)}>Adapt in a conversation</MenuItem>
           <MenuSeparator />
           {['github', 'folder', 'zip'].includes(menu.skill.source) && <MenuItem disabled={loading} onClick={() => startReview('update', menu.skill)}>{menu.skill.source === 'github' ? 'Check for updates…' : 'Review update from source…'}</MenuItem>}
           {menu.skill.rollback && <MenuItem onClick={() => rollback(menu.skill)}>Roll back…</MenuItem>}
@@ -310,6 +352,7 @@ function FoundList({ list, workspaceId, adopt }) {
             {adopt && <button className="btn sm" onClick={() => adopt(s)}>Adopt…</button>}
           </div>
           {s.description && <div className="skill-desc">{s.description}</div>}
+          {s.usage && <div className="skill-cover">{skillStats(s.usage, workspaceId)}</div>}
           {!s.active && <div className="skill-cover">Off here{s.readers.includes('agy') ? ' · Antigravity still loads this folder' : ''}</div>}
         </li>
       ))}

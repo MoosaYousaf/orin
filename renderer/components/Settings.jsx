@@ -1,5 +1,6 @@
+import { SkillsPanel } from './SidePanel.jsx';
 import { useEffect, useState } from 'react';
-import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn } from 'lucide-react';
+import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, BookOpen } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askConfirm } from '../store.js';
 import { routeIcon } from './ModelPicker.jsx';
 import { LocalModels } from './LocalModels.jsx';
@@ -11,6 +12,7 @@ const sections = [
   { id: 'subscriptions', label: 'Subscriptions', icon: Terminal },
   { id: 'models', label: 'Models', icon: Cpu },
   { id: 'connectors', label: 'Connectors', icon: Plug },
+  { id: 'skills', label: 'Skills', icon: BookOpen },
   { id: 'general', label: 'General', icon: SlidersHorizontal }
 ];
 const ADDABLE = ['anthropic', 'openai', 'google', 'openrouter', 'deepseek', 'mistral', 'groq', 'xai', 'github-models', 'ollama', 'lmstudio', 'custom'];
@@ -391,6 +393,20 @@ function GeneralPane() {
   );
 }
 
+function SkillSettings() {
+  const workspaces = useStore(s => s.app.workspaces);
+  const current = useStore(s => s.ui.workspaceId);
+  const [selected, setSelected] = useState(current);
+  const workspaceId = workspaces.find(w => w.id === selected)?.id || workspaces[0]?.id;
+  return <>
+    <h2>Skills</h2>
+    <label className="skill-workspace">Workspace <select value={workspaceId} onChange={e => setSelected(e.target.value)}>
+      {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+    </select></label>
+    {workspaceId && <SkillsPanel key={workspaceId} workspaceId={workspaceId} settings />}
+  </>;
+}
+
 export default function Settings() {
   const section = useStore(s => s.ui.settings);
   const close = () => setUi({ settings: null });
@@ -402,7 +418,7 @@ export default function Settings() {
         </nav>
         <div className="settings-body">
           <button className="icon-btn settings-close" title="Close (Esc)" onClick={close}><X size={16} /></button>
-          {section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
+          {section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
         </div>
       </div>
     </div>

@@ -1,9 +1,10 @@
+import { saveAsSkill } from './SkillReview.jsx';
 import { DetailsQuery } from './FindBar.jsx';
 import { review, reviewText } from '../review.mjs';
 import { createContext, useContext, memo, useState, useRef, useLayoutEffect, useEffect } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChevronRight, Check, Copy, Bookmark, Wrench, CircleAlert, Ban, Clock, GitBranch, RotateCcw, Pencil, Download, Eye, Code, Play } from 'lucide-react';
+import { ChevronRight, Check, Copy, BookPlus, Bookmark, Wrench, CircleAlert, Ban, Clock, GitBranch, RotateCcw, Pencil, Download, Eye, Code, Play } from 'lucide-react';
 import { Working } from './Mark.jsx';
 import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
@@ -243,7 +244,7 @@ function EditBox({ message, onSave, onCancel }) {
 // How the Overseer chose the model of a reply.
 const ROUTE_BY = { same: 'Same kind of task, so the model stayed the same (no router call).', router: 'The router model chose this model.', rules: 'Orin\'s fixed rules chose this model.' };
 
-export const Message = memo(function Message({ message, modelLabel, onBranch, onRewind, onEdit, onSignIn, busy }) {
+export const Message = memo(function Message({ message, thread, modelLabel, onBranch, onRewind, onEdit, onSignIn, busy }) {
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
   if (message.role === 'user') {
@@ -277,9 +278,11 @@ export const Message = memo(function Message({ message, modelLabel, onBranch, on
         {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}
       {!message.parts.length && !message.error ? <div className="muted">No response.</div> : null}
       <RunReview parts={message.parts} />
+      {message.usedSkills?.length > 0 && <div className="msg-note">Used {message.usedSkills.length === 1 ? 'skill' : 'skills'} · {message.usedSkills.map(s => s.name + (s.inferred ? ' (inferred)' : '')).join(', ')}</div>}
       {message.compact ? <div className="msg-note">Earlier turns are summarized. From here the model sees this summary and the turns after it.</div> : null}
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}
-      {textOf(message) ? <div className="msg-actions start"><CopyAction message={message} /><DownloadAction message={message} /></div> : null}
+      {textOf(message) ? <div className="msg-actions start"><CopyAction message={message} /><DownloadAction message={message} />
+        {thread && !busy && !message.error && <Action label="Save as skill" onClick={() => saveAsSkill(thread, message.id)}><BookPlus size={14} /></Action>}</div> : null}
     </article>
   );
 });

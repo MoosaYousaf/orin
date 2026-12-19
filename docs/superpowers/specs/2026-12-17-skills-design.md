@@ -1,6 +1,6 @@
 # Skills: one library for every model
 
-Status: Phases 1 through 3 implemented. The user accepted D1 to D5 on 2026-12-17. Phase 0 (measurements) done on 2026-12-17. D6 accepted 2026-12-19. Replaces the attached "Universal Skills Marketplace" plan.
+Status: Phases 1 through 4 implemented. The user accepted D1 to D5 on 2026-12-17. Phase 0 (measurements) done on 2026-12-17. D6 accepted 2026-12-19. Replaces the attached "Universal Skills Marketplace" plan.
 
 ## Intent
 

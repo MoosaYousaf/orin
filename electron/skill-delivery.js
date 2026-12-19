@@ -40,7 +40,7 @@ class SkillDelivery {
     return { library: await this.commandList(workspace, found), found: found.filter(s => s.active && !s.managed) };
   }
 
-  async cli(workspace, route, planner = false) {
+  async cli(workspace, route, planner = false, usage) {
     if (!['claude', 'codex', 'agy'].includes(route)) return {};
     const native = (await this.inventory(workspace)).filter(s => s.readers.includes(route));
     const repo = new Set(native.filter(s => s.active && s.kind === 'repository').map(s => s.name));
@@ -54,13 +54,23 @@ class SkillDelivery {
         if (route === 'codex') disabledSkills.push(fs.realpathSync(path.join(skill.path, 'SKILL.md')));
         // Claude overrides are by name. A repository skill and a personal skill can share it.
         if (route === 'claude' && !native.some(s => s.active && s.name === skill.name && s.kind === 'repository')) disabledSkills.push(skill.name);
-      } else if (skill.managed) delivered.add(skill.name);
+      } else {
+        if (skill.managed) delivered.add(skill.name);
+        usage?.native(route, skill, skill.path);
+      }
     }
     // A Claude name override also hides a same-named --add-dir skill. A plugin gives it a distinct orin: name.
     const off = new Set(disabledSkills);
     const plugin = route === 'claude' ? list.filter(s => off.has(s.name)) : [];
     const dir = this.generation(workspace, route, list.filter(s => !delivered.has(s.name) && !plugin.includes(s)));
     const pluginDir = plugin.length ? this.generation(workspace, 'plugin', plugin) : null;
+    if (usage) for (const s of list) {
+      if (plugin.includes(s)) usage.native(route, { ...s, kind: 'library' }, s.path, 'orin:' + s.name);
+      else if (!delivered.has(s.name)) {
+        const folder = route === 'agy' ? path.join(dir, '.agents/skills', s.name) : path.join(dir, s.name);
+        usage.native(route, { ...s, kind: 'library' }, folder);
+      }
+    }
     return { addDirs: dir ? [dir] : [], disabledSkills: [...off], pluginDir };
   }
 
@@ -152,7 +162,7 @@ class SkillDelivery {
   // API and local models: the catalog for the system prompt and the two skill tools. window: the model's context in
   // tokens. The catalog takes at most 2% of it (about 4 characters a token), at least 2,000 characters, and 8,000 when the
   // window is unknown. Over the budget, descriptions get short, then the least-used skills drop.
-  async api(workspace, { route = 'api', window = 0 } = {}) {
+  async api(workspace, { route = 'api', window = 0, usage } = {}) {
     const list = await this.resolve(workspace, route);
     if (!list.length) return null;
     const budget = window ? Math.max(2000, Math.round(window * 0.02 * 4)) : 8000;
@@ -171,10 +181,10 @@ class SkillDelivery {
     }
     const catalog = `Skills are folders of instructions for special tasks. When a task matches a skill, call orin__use_skill with its name first. Then follow its instructions.\n<skills>\n${kept.map(s => entry(s, short)).join('\n')}\n</skills>`;
     const byName = new Map(list.map(s => [s.name, s]));
-    return { catalog, dropped, skills: list, tools: [this.useTool(byName), this.readTool(byName)] };
+    return { catalog, dropped, skills: list, tools: [this.useTool(byName, usage, workspace), this.readTool(byName)] };
   }
 
-  useTool(byName) {
+  useTool(byName, usage, workspace) {
     return {
       qualified: 'orin__use_skill', server: 'Orin', name: 'use_skill', description: USE_DESCRIPTION,
       inputSchema: { type: 'object', required: ['name'], properties: { name: { type: 'string', description: 'The skill name from the skills list.' } } },
@@ -185,7 +195,8 @@ class SkillDelivery {
         if (!read) return { output: `The skill ${skill.name} has no SKILL.md any more.`, isError: true };
         let files = [];
         try { files = walk(skill.path).filter(f => f.rel !== 'SKILL.md'); } catch {}
-        if (skill.kind === 'library') this.library.used(skill.name);
+        if (usage) usage.note(skill);
+        else if (skill.kind === 'library') this.library.recordUses(workspace.id, [{ name: skill.name }]);
         const list = files.slice(0, 200).map(f => `${f.rel} (${size(f.size)})`).join('\n');
         const scripts = files.some(f => f.rel.startsWith('scripts/'));
         return { output: `<skill name="${skill.name}">\n${read.body.trim()}\n</skill>${files.length ? `\n\nFiles in this skill (read one with orin__read_skill_file):\n${list}${files.length > 200 ? `\n… and ${files.length - 200} more` : ''}` : ''}${scripts ? '\n\nScripts cannot run here. Read a script and follow its steps, or tell the user the command to run.' : ''}` };

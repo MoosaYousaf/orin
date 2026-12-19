@@ -183,7 +183,7 @@ export function ThreadView({ threadId, panes = 1, index = 0 }) {
           ) : null}
           {messages.map(m => (
             <DetailsQuery.Provider key={m.id} value={details || (searchTarget?.threadId === threadId && searchTarget.messageId === m.id ? searchTarget.query.toLowerCase() : '')}>
-              <Message message={m} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
+              <Message thread={thread} message={m} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
             </DetailsQuery.Provider>
           ))}
           {running ? <LiveMessage threadId={threadId} modelLabel={currentLabel} /> : null}

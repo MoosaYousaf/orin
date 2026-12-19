@@ -26,6 +26,7 @@ const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
 const { githubSource } = require('./skill-sources');
 const { SkillInstaller } = require('./skill-installer');
+const { portable, adaptation } = require('./skill-drafts');
 const { SkillLibrary } = require('./skill-library');
 const { SkillDelivery } = require('./skill-delivery');
 const { contextWindow } = require('./providers/usage');
@@ -275,12 +276,14 @@ async function skillView(id) {
   const window = model => runner.catalog?.find(model)?.context || contextWindow(model);
   return {
     library: skillLibrary.list().map(s => ({ name: s.name, description: s.description, path: s.path, source: s.source?.kind || 'folder', scope: s.scope,
+      usage: s.usage, unused: !!workspace && skillLibrary.unused(s, workspace.id), scripts: fs.existsSync(path.join(s.path, 'scripts')),
       commit: s.source?.commit, available: s.available, rollback: !!s.previous,
       placed: s.placed.map(c => c.path), changed: s.placed.filter(c => !skillLibrary.unchanged(s, c)).map(c => c.path),
       agy: inventory.some(f => f.managed && f.name === s.name && f.readers.includes('agy')),
       active: workspace ? skillLibrary.isActive(s, workspace.id) : false, claudeName: names.get(s.name) || null, clash: found.some(f => f.name === s.name) })),
+    catalogs: runner.connections().filter(c => c.kind !== 'cli').map(c => ({ id: c.id, name: c.name, enabled: skillLibrary.catalogEnabled(c) })),
     canPlace: !!skillLibrary.placementHome, share: skillLibrary.data.share,
-    found: found.map(f => ({ active: f.active, kind: f.kind, source: f.source, readers: f.readers, name: f.name, description: f.description, path: f.path })),
+    found: found.map(f => ({ usage: workspace && skillLibrary.data.external[skillLibrary.externalKey(f, workspace)]?.usage, active: f.active, kind: f.kind, source: f.source, readers: f.readers, name: f.name, description: f.description, path: f.path })),
     meter: workspace ? await skillDelivery.meter(workspace, window).catch(() => null) : null,
     workspaces: store.data.workspaces.map(w => ({ id: w.id, name: w.name, kind: w.kind })),
     warning: [skillLibrary.warning, skillLibrary.sharingWarning].filter(Boolean).join(' ')
@@ -574,6 +577,28 @@ const handlers = {
   skills: id => skillView(id),
   'skills:list': id => skillView(id),
   'skills:create': (id, name, description) => { skillLibrary.create(name, description, store.workspace(id).id); skillsChanged(); },
+  'skills:catalog': (id, enabled) => {
+    const connection = runner.connections().find(c => c.id === id && c.kind !== 'cli');
+    if (!connection) throw new Error('Unknown model connection.');
+    skillLibrary.setCatalog(connection, enabled);
+    skillsChanged();
+  },
+  'skills:prune': (id, names) => {
+    const changed = skillLibrary.prune(store.workspace(id).id, Array.isArray(names) ? names : []);
+    skillsChanged();
+    return changed;
+  },
+  'skills:draft': async (threadId, messageId) => ({ text: await runner.draftSkill(threadId, messageId), share: skillLibrary.data.share }),
+  'skills:portable': name => portable(skillLibrary, String(name)),
+  'skills:review-draft': (text, original) => skillInstaller.stage(original ? { kind: 'portable', original: String(original) } : { kind: 'conversation' }, null, text),
+  'skills:adapt': async (workspaceId, name) => {
+    skillLibrary.record(String(name));
+    const { id } = handlers['thread:new'](workspaceId);
+    try {
+      drafts.set(id, await adaptation(skillLibrary, files, id, String(name)));
+      return id;
+    } catch (error) { store.removeThread(id); await files.remove(id).catch(() => {}); changed(); throw error; }
+  },
   'skills:stage': async (kind, url) => {
     if (kind === 'github') return skillInstaller.stage(githubSource(url));
     if (!['folder', 'zip', 'marketplace'].includes(kind)) throw new Error('Unknown skill source.');

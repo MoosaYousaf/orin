@@ -925,3 +925,11 @@ dialog.skill-review:not([open]) { display: none; }
 .skill-file { width: 100%; text-align: left; padding: 3px 0; display: flex; justify-content: space-between; gap: 10px; }
 .skill-file span { white-space: nowrap; }
 .skill-review pre { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 10px; margin: 0; }
+
+.skill-editor { height: min(48vh, 440px); min-height: 120px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 8px; resize: vertical; background: var(--bg); color: var(--text); font: 13px/20px Menlo, monospace; }
+.skill-flags { font-size: 12px; color: var(--text-2); max-height: 80px; overflow: auto; }
+.skill-flags button { padding: 2px 6px; text-decoration: underline; color: var(--text); }
+.skill-settings, .skill-workspace { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin: 12px 0 18px; }
+.skill-settings h3, .skill-settings p { width: 100%; }
+.skill-settings label { display: inline-flex; align-items: center; gap: 5px; }
+.skill-settings select, .skill-workspace select { max-width: 100%; background: var(--raised); color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 7px; }

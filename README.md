@@ -52,6 +52,10 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
 - **Skills → Add skill** accepts a folder, a ZIP or `.skill` archive, a public GitHub repository or folder URL, or a marketplace JSON file. Choose one skill and review the instructions, files, and permissions. The default scope is this workspace. Hooks and tool approvals are removed unless you select them.
   - GitHub installs are pinned to a commit. Orin checks daily and shows available updates in the Skills panel. Open the skill’s **…** menu to check manually, review changes, or roll back one version. Folder and archive updates reread the original path.
   - Scripts and commands may run when a CLI uses the skill. Review the actual files before approving them. The checks are advisory. Antigravity still reads personal and repository skills that you switch off in Orin.
+  - **Settings → Skills** shows the most recently used library skills first. Filter for scripts, name clashes, or skills unused here for 30 days. Review the list before turning them off for this workspace. Codex and Antigravity usage is estimated from file reads.
+  - Enable automatic skill discovery per connection. Local models start with it off. Slash commands still work.
+  - **Save as skill** on a reply or in the conversation menu asks before sending recent conversation text to the current model for one turn. Edit the draft and review permissions before installing.
+  - **Make a copy for other models** removes Claude-specific settings and flags tool names for editing. **Adapt in a conversation** prepares an unsent message with the skill files attached.
 - Local models: find them in Market → Open models, see which files fit this Mac's memory, download with resume and a checksum, and chat with them offline. Orin builds the `llama.cpp` engine once on your Mac (needs the Xcode Command Line Tools and CMake), because Ollama and LM Studio do not run on macOS 12.
 - A monochrome theme: Dark (true black, the default), Light, or System.
 - A **…** menu on each conversation in the sidebar: Rename, Open in split pane, Pin to top, Move to project or workspace, and Delete.

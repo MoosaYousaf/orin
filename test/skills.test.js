@@ -248,6 +248,8 @@ test('skills: an API model in workspace A sees the library skill and loads it; w
     const first = fake.requests[0];
     assert.match(first.messages[0].content, /<skill name="alpha">Alpha skill for reports.<\/skill>/);
     const reply = store.thread(ta.id).messages.at(-1);
+    assert.deepEqual(reply.usedSkills, [{ name: 'alpha', inferred: false }]);
+    assert.equal(library.record('alpha').usage.byWorkspace[a.id].count, 1);
     const call = reply.parts.find(p => p.type === 'tool');
     assert.equal(call.name, 'orin__use_skill');
     assert.match(call.output, /<skill name="alpha">/);
@@ -280,6 +282,10 @@ test('skills: Claude Code in workspace A gets the library folder and the meter c
     assert.equal(endA.error, undefined);
     const gotA = JSON.parse(store.thread(ta.id).messages.at(-1).parts.find(p => p.type === 'text').text);
     assert.equal(gotA.dirs.length, 1);
+    assert.equal(library.record('alpha').usage.count, 1);
+    assert.deepEqual(store.thread(ta.id).messages.at(-1).usedSkills, [{ name: 'alpha', inferred: false }]);
+    await run(ta.id, '/alpha now');
+    assert.equal(library.record('alpha').usage.count, 2, 'explicit slash and native call count once');
     assert.match(gotA.dirs[0], new RegExp(`Skills/delivery/${a.id}/[0-9a-f]{16}/claude/orin$`));
     assert.deepEqual(library.loaded(a.id, 'claude').names, ['alpha', 'superpowers:brainstorming']);
     const meter = await delivery.meter(a, () => 200000);
@@ -410,4 +416,120 @@ test('app-server keeps the selected sandbox, roots and existing disables on resu
     delete process.env.FAKE_AGY_LOG;
     for (const name of ['codex', 'agy']) cli.cliPath(name, true);
   }
+});
+
+test('skill usage is local to the workspace, survives reload and pruning rechecks recent uses', () => {
+  const { root, library } = setup();
+  let now = '2026-01-01T00:00:00Z';
+  library.now = () => now;
+  for (const name of ['old', 'active']) {
+    library.create(name, 'Demo', 'a');
+    library.setScope(name, { all: true });
+  }
+  now = '2026-01-31T00:00:00Z';
+  library.create('recent', 'New', 'a');
+  library.recordUses('b', [{ name: 'old' }]);
+  const reloaded = new SkillLibrary({ dir: library.dir, file: path.join(root, 'orin-skills.json'), now: () => now });
+  const stale = reloaded.list().filter(r => reloaded.unused(r, 'a')).map(r => r.name);
+  assert.deepEqual(stale, ['active', 'old']);
+  reloaded.recordUses('a', [{ name: 'active' }]);
+  assert.deepEqual(reloaded.prune('a', stale), ['old']);
+  assert.deepEqual(reloaded.active('a').map(s => s.name), ['active', 'recent']);
+  assert.equal(reloaded.record('old').usage.byWorkspace.b.count, 1);
+  assert.ok(reloaded.isActive(reloaded.record('old'), 'b'));
+  reloaded.forgetWorkspace('b');
+  assert.deepEqual(reloaded.record('old').usage.byWorkspace, {});
+});
+
+test('only matching Codex and Antigravity reads are inferred, with exact slash use taking precedence', async () => {
+  const { SkillUsage } = require('../electron/skill-usage');
+  const { root, library, delivery } = setup();
+  const ws = { id: 'w', path: root };
+  library.create('alpha', 'Demo', 'w');
+  for (const cli of ['codex', 'agy']) {
+    const usage = new SkillUsage(library, ws);
+    const { addDirs: [dir] } = await delivery.cli(ws, cli, false, usage);
+    const file = path.join(dir, cli === 'agy' ? '.agents/skills' : '', 'alpha/SKILL.md');
+    const read = { type: 'tool', name: cli === 'agy' ? 'Read' : 'Command', input: cli === 'agy' ? { file_path: file } : 'cat ' + file };
+    assert.deepEqual(usage.collect([{ ...read, status: 'error' }, { ...read, name: 'Edit' }, { ...read, input: 'cat ' + file + '.bak' }, { ...read, input: 'cat /another/alpha/SKILL.md' }]), []);
+    if (cli === 'agy') usage.note({ name: 'alpha', kind: 'library' });
+    assert.deepEqual(usage.collect([read, read]), [{ name: 'alpha', inferred: cli === 'codex' }]);
+  }
+  assert.equal(library.record('alpha').usage.count, 2);
+});
+
+test('API slash use survives a disabled catalog, and local connections default to opt-in', async () => {
+  const { root, library, delivery } = setup();
+  const fake = await fakeOpenAI();
+  try {
+    const store = new Store(path.join(root, 'data.json'));
+    const { runner, run } = runnerWith(root, store, delivery);
+    store.data.connections.push({ id: 'api', preset: 'custom', name: 'Fake', baseURL: fake.url });
+    const connection = runner.resolve('api').connection;
+    const local = { id: 'local', route: 'local' };
+    assert.equal(library.catalogEnabled(local), false);
+    library.setCatalog(local, true);
+    assert.equal(library.catalogEnabled(local), true);
+    library.setCatalog(connection, false);
+    const ws = store.addWorkspace(root);
+    library.create('alpha', 'Alpha skill', ws.id);
+    const thread = store.addThread(ws.id, { connectionId: 'api', model: 'fake-model', effort: '', mode: 'ask' });
+    await run(thread.id, '/alpha test');
+    assert.equal(library.record('alpha').usage.count, 1);
+    assert.ok(!fake.requests[0].tools.some(t => t.function.name === 'orin__use_skill'));
+    assert.match(JSON.stringify(fake.requests[0].messages), /Alpha|alpha/);
+    const before = thread.messages.length;
+    const reply = thread.messages.at(-1);
+    store.append(thread.id, { role: 'user', parts: [{ type: 'text', text: 'later secret' }] });
+    fake.requests.length = 0;
+    assert.equal(await runner.draftSkill(thread.id, reply.id), 'Done.\n');
+    assert.equal(fake.requests.length, 1);
+    assert.equal(fake.requests[0].model, 'fake-model');
+    assert.equal(fake.requests[0].tools, undefined);
+    assert.match(fake.requests[0].messages[0].content, /alpha test/);
+    assert.doesNotMatch(fake.requests[0].messages[0].content, /later secret/);
+    assert.equal(thread.messages.length, before + 1);
+  } finally { fake.server.close(); }
+});
+
+test('portable draft removes Claude fields, preserves supporting files and requires review after edits', async () => {
+  const { root, library } = setup();
+  const { portable, flags, adaptation, unwrap, promptFor } = require('../electron/skill-drafts');
+  const { SkillInstaller } = require('../electron/skill-installer');
+  const { Files } = require('../electron/files');
+  const installer = new SkillInstaller(library);
+  library.create('notes', 'Take notes', 'a');
+  const folder = library.folder('notes');
+  const original = '---\nname: notes\ndescription: Take notes\ncontext: fork\nagent: test\nmodel: test\neffort: high\nhooks: {}\nshell: bash\npaths: [abc]\nallowed-tools: Read\n---\nRead the notes with Bash.\n';
+  write(path.join(folder, 'SKILL.md'), original);
+  write(path.join(folder, 'references/demo.md'), 'Keep this file.');
+  const draft = portable(library, 'notes');
+  assert.doesNotMatch(draft.text, /^(context|agent|model|effort|hooks|shell|paths|allowed-tools):/m);
+  assert.deepEqual(flags(draft.text), [5]);
+  const staged = await installer.stage({ kind: 'portable', original: 'notes' }, null, draft.text.replace('Read the notes with Bash.', 'Open the notes.'));
+  assert.equal(staged.name, 'notes-portable');
+  assert.equal(library.list().length, 1);
+  installer.install(staged.stageId, 'a', { name: staged.name });
+  assert.equal(fs.readFileSync(path.join(library.folder(staged.name), 'references/demo.md'), 'utf8'), 'Keep this file.');
+  assert.equal(fs.readFileSync(path.join(folder, 'SKILL.md'), 'utf8'), original);
+  const result = await adaptation(library, new Files(path.join(root, 'Files')), 'thread', 'notes');
+  assert.equal(result.files.length, 2);
+  assert.match(result.text, /SKILL.md lines 11, 13/);
+  assert.equal(unwrap('```markdown SKILL.md\n' + original + '```'), original);
+  const prompt = promptFor({ messages: [{ role: 'assistant', parts: [{ type: 'thinking', text: 'private reasoning' }, { type: 'tool', output: 'private output' }, { type: 'text', text: 'the answer' }] }] });
+  assert.doesNotMatch(prompt, /private reasoning|private output/);
+});
+
+test('Claude background replies keep aliases and count plugin skills separately', () => {
+  const { SkillUsage } = require('../electron/skill-usage');
+  const { root, library } = setup();
+  library.create('alpha', 'Demo', 'w');
+  const first = new SkillUsage(library, { id: 'w', path: root }, 'claude');
+  first.native('claude', { kind: 'library', name: 'alpha' }, root, 'orin:alpha');
+  const call = skill => ({ type: 'tool', name: 'Skill', input: { skill } });
+  first.collect([call('orin:alpha')]);
+  assert.deepEqual(first.background().collect([call('plugin:other')]), [{ name: 'plugin:other', inferred: false }]);
+  first.background().collect([call('orin:alpha')]);
+  assert.equal(library.record('alpha').usage.count, 2);
+  assert.equal(library.data.external['claude:plugin:other'].usage.count, 1);
 });

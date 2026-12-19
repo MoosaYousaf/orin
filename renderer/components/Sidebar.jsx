@@ -1,8 +1,9 @@
+import { saveAsSkill } from './SkillReview.jsx';
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, ChartNoAxesCombined, FileDown, FileText } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, ChartNoAxesCombined, FileDown, FileText, BookPlus } from 'lucide-react';
 import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket } from '../store.js';
 
 const LIMIT = 8;
@@ -35,6 +36,7 @@ function ThreadMenu({ thread, anchor, trigger, onClose }) {
         <MenuItem icon={Columns2} onClick={act(() => openInSplit(thread.id))}>Open in split pane</MenuItem>
         <MenuItem icon={thread.pinned ? PinOff : Pin} onClick={act(() => call('thread:pin', thread.id, !thread.pinned))}>{thread.pinned ? 'Unpin' : 'Pin to top'}</MenuItem>
         <MenuItem icon={FolderInput} disabled={targets.length < 2} onClick={() => setMoving(true)}>{code ? 'Move to workspace' : 'Move to project'}</MenuItem>
+        <MenuItem icon={BookPlus} onClick={act(() => saveAsSkill(thread))}>Save as skill…</MenuItem>
         <MenuItem icon={FileDown} onClick={act(() => exportThread(thread, 'json'))}>Export as JSON</MenuItem>
         <MenuItem icon={FileText} onClick={act(() => exportThread(thread, 'markdown'))}>Export as Markdown</MenuItem>
         <MenuSeparator />

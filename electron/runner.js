@@ -3,6 +3,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { presets, modesFor, validateSettings } = require('./providers/catalog');
 const spend = require('./spend');
+const { promptFor, unwrap } = require('./skill-drafts');
+const { SkillUsage } = require('./skill-usage');
 const { Draft } = require('./draft');
 const cli = require('./providers/cli');
 const anthropic = require('./providers/anthropic');
@@ -264,6 +266,13 @@ class Runner {
     // A /name file command or skill becomes its prompt text. The message shows what the user typed.
     const options = this.skills && compact == null && text.startsWith('/')
       ? await this.skills.commandOptions(workspace).catch(() => ({ found: [] })) : {};
+    if (this.skills && compact == null) {
+      draft.skillUsage = new SkillUsage(this.skills.library, workspace, preset.cli);
+      options.onSkill = command => {
+        const skill = options.found?.find(s => s.path === command.path);
+        draft.skillUsage.note(skill || { kind: 'library', name: command.name });
+      };
+    }
     const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, options).catch(() => null);
     if (expanded) { this.store.patchMessage(threadId, userId, { prompt: expanded }); text = expanded; }
     const ticker = this.ticker(threadId, draft);
@@ -290,13 +299,13 @@ class Runner {
           common.thread = thread = claude ? { ...thread, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
         const instructions = thread.planner ? [PLANNER_PROMPT, codexPlanner ? CODEX_PLANNER_RULE : ''].filter(Boolean).join('\n\n') : FILE_OUTPUT;
-        const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner) : {};
+        const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage) : {};
         result = await cli.run({ ...common, preset, history, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
           question: request => this.question(threadId, { server: preset.name, ...request }),
-          background: claude ? this.backgroundHooks(threadId) : undefined });
+          background: claude ? this.backgroundHooks(threadId, draft.skillUsage) : undefined });
         // The resumed session got its missed turns.
         if (thread.catchUp != null) this.store.update(threadId, { catchUp: null });
         if (claude && draft.loadedSkills && this.skills) try { this.skills.library.noteLoaded(workspace.id, 'claude', draft.loadedSkills, thread.model || ''); } catch {}
@@ -310,8 +319,8 @@ class Runner {
         plannerTools = thread.planner && compact == null ? await this.planner.apiTools(await this.planner.ensure(threadId), controller.signal) : null;
         // API models get the workspace's skills: a catalog in the system prompt and two read-only tools. Local models get
         // none by default (decision D3): small models misuse tools; /name still works for them.
-        const skillSet = this.skills && !thread.planner && compact == null && !local
-          ? await this.skills.api(workspace, { window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
+        const skillSet = this.skills && !thread.planner && compact == null && this.skills.library.catalogEnabled(connection)
+          ? await this.skills.api(workspace, { usage: draft.skillUsage, route: connection.route === 'local' ? 'local' : 'api', window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
         const tools = compact != null ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
         const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
         const system = (thread.planner ? [PLANNER_PROMPT, this.store.data.preferences.systemPrompt] : [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, project?.instructions, skillSet?.catalog]).filter(Boolean).join('\n\n');
@@ -341,12 +350,21 @@ class Runner {
   }
   // Resolves with the saved reply (or null) when the conversation's current run ends.
   done(threadId) { return this.runs.has(threadId) ? new Promise(resolve => this.waiting.set(threadId, [...(this.waiting.get(threadId) || []), resolve])) : Promise.resolve(null); }
+  recordSkills(draft, message) {
+    if (message && draft.skillUsage) {
+      try {
+        const uses = draft.skillUsage.collect(message.parts);
+        if (uses.length) { message.usedSkills = uses; this.send('skills-changed', {}); }
+      } catch (error) { this.skills.library.warning = `Could not record skill use. ${error.message}`; }
+    }
+  }
   // Ends a run and saves its reply (or nothing, for a stop before any output).
   endRun(threadId, { thread, draft, ticker, message }) {
     clearInterval(ticker);
     const startedAt = this.runs.get(threadId)?.startedAt;
     this.runs.delete(threadId);
     for (const [id, entry] of this.approvals) if (entry.threadId === threadId) this.answer(id, null);
+    this.recordSkills(draft, message);
     const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage || draft.turn ? { usage: { ...(draft.usage ? { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } : {}), ...(draft.turn ? { turn: draft.turn } : {}) } } : {}), ...message });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: false, error: message?.error });
@@ -362,33 +380,36 @@ class Runner {
 
   // Claude Code keeps its process while background tasks run (claude-session.js). The renderer shows the tasks,
   // and a turn that the CLI starts when a task ends becomes a new reply with a note.
-  backgroundHooks(threadId) {
+  backgroundHooks(threadId, usage) {
     return {
       onTasks: tasks => {
         if (tasks.length) this.tasks.set(threadId, tasks.map(t => ({ ...t }))); else this.tasks.delete(threadId);
         this.send('tasks', { threadId, tasks: this.tasks.get(threadId) || [] });
       },
-      onWake: ({ notices, checkIn }) => this.wake(threadId, notices, checkIn),
+      onWake: ({ notices, checkIn }) => this.wake(threadId, notices, checkIn, usage),
       onCap: ({ count, checkIns, hours }) => this.note(threadId, `Orin stopped check-ins after ${checkIns} ${checkIns === 1 ? 'check-in' : 'check-ins'} (about ${hours} h) with no message from you. ${count === 1 ? 'The background task keeps running' : `${count} background tasks keep running`}; stop ${count === 1 ? 'it' : 'them'} above the message box, or send a message to start check-ins again.`)
     };
   }
-  wake(threadId, notices, checkIn = false) {
+  wake(threadId, notices, checkIn = false, usage) {
     if (!this.store.data.threads.some(t => t.id === threadId)) return null;
     const thread = this.store.thread(threadId);
     const { connection, preset } = this.resolve(thread.connectionId);
+    const draft = new Draft();
+    draft.skillUsage = usage?.background();
     const woke = { notices: notices.slice(0, 5), ...(checkIn ? { checkIn: true } : {}) };
     // The user's next message is being prepared (its run exists, the CLI has not received it): this reply is saved
     // first, without live display, and that message's turn waits for it.
     if (this.runs.has(threadId)) {
-      const draft = new Draft();
       return { draft, mode: thread.mode, onSession() {}, approve: () => ({ decision: Promise.resolve('deny'), cancel() {} }), question: () => ({ decision: Promise.resolve(null), cancel() {} }),
         settle: error => {
           if (!draft.parts.length && !error) return;
-          this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, parts: draft.final(), woke, ...(error ? { error: error.message || String(error) } : {}) });
+          const message = { role: 'assistant', connectionId: thread.connectionId, model: thread.model, parts: draft.final(), woke, ...(error ? { error: error.message || String(error) } : {}) };
+          this.recordSkills(draft, message);
+          this.store.append(threadId, message);
           this.send('thread-changed', { threadId });
         } };
     }
-    const draft = new Draft(), controller = new AbortController();
+    const controller = new AbortController();
     this.runs.set(threadId, { controller, draft, startedAt: Date.now() });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: true, startedAt: this.runs.get(threadId).startedAt });
@@ -430,6 +451,37 @@ class Runner {
     const usd = spend.cost(turn, this.catalog?.find(model));
     if (usd > 0) { spend.record(this.store.data, connection.id, usd); this.store.save(); }
   }
+  // A user-requested, isolated turn. No conversation, connector, or planner session is resumed.
+  async draftSkill(threadId, messageId) {
+    const thread = this.store.thread(threadId);
+    const { connection, preset } = this.resolve(thread.connectionId);
+    const prompt = promptFor(thread, messageId), model = thread.model;
+    const controller = new AbortController(), signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
+    this.helpers.add(controller);
+    const draft = new Draft();
+    try {
+      if (preset.kind === 'cli') {
+        if (preset.cli !== 'agy') return unwrap(await cli.complete({ preset, model, prompt, signal }));
+        const fs = require('node:fs');
+        const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'orin-draft-'));
+        try {
+          await cli.run({ preset, thread: { model, mode: 'read' }, cwd, prompt, signal, history: [], mcpServers: [], draft, onSession() {} });
+        } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+      } else {
+        const local = connection.id === LOCAL_ID;
+        if (!local) spend.check(this.store.data, connection);
+        const baseURL = local ? await this.local.engine.use(model, { signal, onStatus() {} }) : connection.baseURL || preset.baseURL;
+        try {
+          const api = { thread: { model }, signal, draft, baseURL, apiKey: local ? this.local.engine.apiKey() : this.secrets.get(`key:${connection.id}`),
+            history: [{ role: 'user', parts: [{ type: 'text', text: prompt }] }], tools: [], callTool: () => { throw new Error('Drafting does not use tools.'); } };
+          await (preset.kind === 'anthropic' ? anthropic : openai).run(api);
+        } finally { if (local) this.local.engine.done(); else this.recordSpend(connection, model, draft.turn); }
+      }
+      signal.throwIfAborted();
+      return unwrap(draft.parts.filter(p => p.type === 'text').map(p => p.text).join('\n'));
+    } finally { this.helpers.delete(controller); }
+  }
+
   // One extra request (Haiku on Claude, else the same model); CLIs run once without a session or tools. A failure only means no suggestions.
   async suggestReplies(threadId, connection, preset, reply) {
     const thread = this.store.thread(threadId);

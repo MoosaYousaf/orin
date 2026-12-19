@@ -22,7 +22,7 @@ class SkillInstaller {
     const item = this.stages.get(id);
     if (item) { clearTimeout(item.expiry); this.stages.delete(id); remove(item.dir); }
   }
-  async stage(source, update = null) {
+  async stage(source, update = null, draftText = null) {
     if (this.stages.size >= 8) throw new Error('Close an open skill review first.');
     if (source.kind === 'folder') {
       const src = fs.realpathSync(source.path);
@@ -43,7 +43,17 @@ class SkillInstaller {
       }
       const root = path.join(dir, 'download');
       fs.mkdirSync(root);
-      stage.folders = await materialize(stage.source, root, this.options);
+      if (draftText !== null) {
+        if (typeof draftText !== 'string' || Buffer.byteLength(draftText) > 5 * 1024 * 1024) throw new Error('SKILL.md must be text up to 5 MB.');
+        if (source.kind === 'portable') {
+          this.library.record(source.original);
+          const original = this.library.folder(source.original);
+          treeHash(original);
+          fs.cpSync(original, root, { recursive: true, verbatimSymlinks: true });
+        }
+        fs.writeFileSync(path.join(root, 'SKILL.md'), draftText);
+        stage.folders = ['.'];
+      } else stage.folders = await materialize(stage.source, root, this.options);
       if (update && source.kind === 'zip' && source.folder) {
         if (!stage.folders.includes(source.folder)) throw new Error('The original skill folder is missing from this archive.');
         return this.review(stage, stage.folders.indexOf(source.folder));

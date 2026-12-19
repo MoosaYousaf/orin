@@ -175,7 +175,7 @@ class SkillLibrary {
     const off = new Set(this.data.external[key]?.off);
     if (on) off.delete(workspace.id);
     else off.add(workspace.id);
-    if (off.size) this.data.external[key] = { off: [...off] };
+    if (off.size || this.data.external[key]?.usage) this.data.external[key] = { ...this.data.external[key], off: [...off] };
     else delete this.data.external[key];
     this.write();
   }
@@ -274,11 +274,43 @@ class SkillLibrary {
     delete this.data.skills[name];
     this.write();
   }
-  used(name) {
-    const record = this.data.skills[name];
-    if (!record) return;
-    record.usage = { count: (record.usage?.count || 0) + 1, last: this.now() };
+  recordUses(workspaceId, entries) {
+    const last = this.now();
+    for (const { name, key } of entries) {
+      const record = key ? (this.data.external[key] ||= { off: [] }) : Object.hasOwn(this.data.skills, name) && this.data.skills[name];
+      if (!record) continue;
+      const usage = record.usage ||= { count: 0 };
+      const byWorkspace = usage.byWorkspace ||= {};
+      byWorkspace[workspaceId] = { count: (byWorkspace[workspaceId]?.count || 0) + 1, last };
+      usage.count++;
+      usage.last = last;
+    }
     this.write();
+  }
+  catalogEnabled(connection) {
+    return this.data.catalog?.[connection.id] ?? (connection.route !== 'local');
+  }
+  setCatalog(connection, enabled) {
+    this.data.catalog = { ...this.data.catalog, [connection.id]: !!enabled };
+    this.write();
+  }
+  unused(record, workspaceId) {
+    const usage = record.usage;
+    const last = usage?.byWorkspace?.[workspaceId]?.last || (!usage?.byWorkspace && usage?.last) || record.installedAt;
+    return this.isActive(record, workspaceId) && Date.parse(last) <= Date.parse(this.now()) - 30 * 86400000;
+  }
+  prune(workspaceId, names) {
+    const changed = [];
+    for (const record of Object.values(this.data.skills)) {
+      if (!names.includes(record.name) || !this.unused(record, workspaceId)) continue;
+      const scope = record.scope;
+      if (scope.all) scope.off.push(workspaceId);
+      else scope.workspaces = scope.workspaces.filter(id => id !== workspaceId);
+      record.updatedAt = this.now();
+      changed.push(record.name);
+    }
+    if (changed.length) this.write();
+    return changed;
   }
   // The skill names that a CLI listed in its last run in a workspace (Claude Code's system/init), for the budget meter.
   noteLoaded(workspaceId, cli, names, model = '') {
@@ -292,12 +324,14 @@ class SkillLibrary {
   // A removed workspace leaves every scope and every measurement.
   forgetWorkspace(workspaceId) {
     for (const record of Object.values(this.data.skills)) {
+      if (record.usage?.byWorkspace) delete record.usage.byWorkspace[workspaceId];
       record.scope.workspaces = record.scope.workspaces.filter(x => x !== workspaceId);
       record.scope.off = record.scope.off.filter(x => x !== workspaceId);
     }
     for (const [key, value] of Object.entries(this.data.external)) {
       value.off = value.off.filter(id => id !== workspaceId);
-      if (!value.off.length) delete this.data.external[key];
+      if (value.usage?.byWorkspace) delete value.usage.byWorkspace[workspaceId];
+      if (!value.off.length && !Object.keys(value.usage?.byWorkspace || {}).length) delete this.data.external[key];
     }
     delete this.data.loaded[workspaceId];
     this.write();
