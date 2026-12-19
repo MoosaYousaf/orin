@@ -1022,6 +1022,7 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.dialog')`, 'delete dialog cancels');
     await click(win, '.pane.active [title="Focus mode (⇧⌘F)"]');
     await until(win, `!!document.querySelector('.app.focus') && !document.querySelector('.sidebar') && document.querySelectorAll('.pane').length === 1`, 'focus mode fills the window');
+    await until(win, `(l => l.length > 0 && l.every(e => getComputedStyle(e, '::before').content === 'none'))([...document.querySelectorAll('.app.focus .msg.assistant > :is(.prose, .tool)')])`, 'focus mode shows no bullets');
     await shot(win, '10-focus');
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await until(win, `!document.querySelector('.app.focus') && !!document.querySelector('.sidebar') && document.querySelectorAll('.pane').length === 2`, 'Escape leaves focus mode and the panes return');

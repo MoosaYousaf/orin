@@ -686,12 +686,14 @@ body.resizing { cursor: col-resize; user-select: none; }
 .app.focus .msg-actions { justify-content: flex-start; }
 .app.focus .msg-actions:not(.start) .msg-action:last-of-type::after { left: 50%; right: auto; transform: translateX(-50%); }
 .app.focus .msg-meta { display: none; }
-.app.focus .msg.assistant { padding-left: 18px; }
-.app.focus .msg.assistant > .prose, .app.focus .msg.assistant > .tool, .app.focus .msg.assistant > .thinking { position: relative; }
-.app.focus .msg.assistant > .prose::before, .app.focus .msg.assistant > .tool::before { content: '●'; position: absolute; left: -18px; top: 0; font-size: 9px; line-height: 20px; font-variant-emoji: text; color: var(--text); }
-.app.focus .msg.assistant > .tool::before { color: var(--success); }
-.app.focus .msg.assistant > .tool.tool-error::before, .app.focus .msg.assistant > .tool.tool-denied::before { color: var(--danger); }
-.app.focus .msg.assistant > .tool.tool-pending::before, .app.focus .msg.assistant > .tool.tool-running::before { color: var(--text-3); }
+/* Focus mode tells rows apart by marker, tone, and spacing: input has '>' and a band, thinking is dim italic,
+   tools are quiet one-line rows, output is full contrast. Markdown lists keep their own bullets. */
+.app.focus .thinking .disclosure { font: inherit; font-style: italic; color: var(--text-3); }
+.app.focus .thinking-body { font: inherit; color: var(--text-3); }
+.app.focus .tool-name { color: var(--text-2); }
+.app.focus .msg.assistant > .tool + .tool { margin-top: 0; }
+.app.focus .msg.assistant > :is(.tool, .thinking) + .prose,
+.app.focus .msg.assistant > .prose + :is(.tool, .thinking) { margin-top: 12px; }
 .app.focus .prose { font: inherit; }
 .app.focus .prose :is(h1, h2, h3, h4) { font-size: 1em; font-weight: 700; margin: 1em 0 .4em; }
 .app.focus .prose :is(p, ul, ol) { margin: 0 0 .6em; }

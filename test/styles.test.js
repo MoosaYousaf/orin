@@ -26,3 +26,13 @@ test('styles: a focus ring never changes the shape of the element it marks', () 
   const bad = rules.filter(r => r.selector.split(',').some(part => /:focus(-visible|-within)?\b/.test(part) && !/::?(before|after)/.test(part)) && /(^|;)\s*border-radius\s*:/.test(r.body));
   assert.deepEqual(bad.map(r => r.selector), []);
 });
+
+test('styles: focus mode draws no bullet before replies, tools, or thinking', () => {
+  const bad = rules.filter(r => r.selector.includes('.app.focus') && /::?before/.test(r.selector) && /content\s*:\s*'●'/.test(r.body));
+  assert.deepEqual(bad.map(r => r.selector), []);
+});
+
+test('styles: focus mode replies start at the left edge', () => {
+  const bad = rules.filter(r => r.selector.split(',').some(s => s.trim() === '.app.focus .msg.assistant') && /padding-left/.test(r.body));
+  assert.deepEqual(bad.map(r => r.selector), []);
+});
