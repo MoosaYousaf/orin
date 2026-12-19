@@ -11,9 +11,9 @@ const skills = [...dirs.flatMap(dir => { try { return fs.readdirSync(path.join(d
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const event = JSON.parse(line);
   if (event.type !== 'user') return;
-  out({ type: 'system', subtype: 'init', session_id: 'fake-skills', skills });
+  out({ type: 'system', subtype: 'init', session_id: args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'fake-skills-' + process.pid, skills });
   if (skills.includes('alpha')) out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'skill1', name: 'Skill', input: { skill: 'alpha' } }] } });
-  const report = JSON.stringify({ dirs, prompt: event.message.content });
+  const report = JSON.stringify({ dirs, args, pid: process.pid, prompt: event.message.content });
   out({ type: 'assistant', message: { content: [{ type: 'text', text: report }] } });
-  out({ type: 'result', result: report, session_id: 'fake-skills' });
+  out({ type: 'result', result: report, session_id: args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'fake-skills-' + process.pid });
 }).on('close', () => process.exit(0));

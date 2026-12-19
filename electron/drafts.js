@@ -4,6 +4,7 @@ const { writeJson } = require('./atomic');
 
 const MAX_TEXT = 200000;
 const MAX_FILES = 10;
+const MAX_SKILL_SELECTION = 5;
 
 // Unsent composer drafts (text and attachments), one per conversation, in their own file. Typing saves often,
 // so the drafts do not rewrite the large conversation file. A restart restores them; nothing is sent.
@@ -33,11 +34,14 @@ class Drafts {
     const files = (Array.isArray(draft?.files) ? draft.files : []).slice(0, MAX_FILES)
       .filter(f => f && typeof f.path === 'string' && typeof f.name === 'string' && root && path.resolve(f.path).startsWith(root))
       .map(f => ({ type: 'file', name: f.name.slice(0, 255), path: path.resolve(f.path), size: Number(f.size) || 0, mediaType: typeof f.mediaType === 'string' ? f.mediaType.slice(0, 120) : '' }));
-    return { text, files };
+    const skills = (Array.isArray(draft?.skills) ? draft.skills : []).slice(0, MAX_SKILL_SELECTION)
+      .filter(skill => typeof skill?.key === 'string' && skill.key.length <= 4096 && typeof skill.name === 'string')
+      .map(skill => ({ key: skill.key, name: skill.name.slice(0, 100) }));
+    return { text, files, ...(skills.length ? { skills } : {}) };
   }
   set(threadId, draft) {
     const value = this.clean(threadId, draft);
-    if (!value.text && !value.files.length) delete this.data[threadId];
+    if (!value.text && !value.files.length && !value.skills?.length) delete this.data[threadId];
     else this.data[threadId] = { ...value, at: Date.now() };
     this.save();
   }
@@ -49,7 +53,7 @@ class Drafts {
       if (!known.has(id)) continue;
       const value = this.clean(id, draft);
       value.files = value.files.filter(f => fs.existsSync(f.path));
-      if (value.text || value.files.length) result[id] = value;
+      if (value.text || value.files.length || value.skills?.length) result[id] = value;
     }
     return result;
   }
@@ -74,4 +78,4 @@ class Drafts {
   }
 }
 
-module.exports = { Drafts, MAX_TEXT };
+module.exports = { Drafts, MAX_TEXT, MAX_SKILL_SELECTION };

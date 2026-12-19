@@ -244,6 +244,35 @@ function EditBox({ message, onSave, onCancel }) {
 // How the Overseer chose the model of a reply.
 const ROUTE_BY = { same: 'Same kind of task, so the model stayed the same (no router call).', router: 'The router model chose this model.', rules: 'Orin\'s fixed rules chose this model.' };
 
+function SkillTrialResult({ trial, threadId, busy }) {
+  const [status, setStatus] = useState(null);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    let live = true;
+    call('skills:trial-status', trial.id, threadId).then(value => { if (live) setStatus(value); }, () => {});
+    return () => { live = false; };
+  }, [trial.id, threadId]);
+  const decide = guard(async action => {
+    setPending(true);
+    try {
+      if (action === 'dismiss') await call('skills:trial-dismiss', trial.id, threadId);
+      else {
+        const name = await call('skills:trial-keep', trial.id, threadId, action === 'global');
+        toast('Installed ' + name + (action === 'global' ? ' for all workspaces.' : ' in this workspace.'));
+      }
+      setStatus('done');
+    } finally { setPending(false); }
+  });
+  return <div className="skill-trial-result">
+    <strong>Tried {trial.name}</strong>
+    {status === 'complete' && <div>
+      <button className="btn sm" disabled={busy || pending} onClick={() => decide('here')}>Keep in this workspace</button>
+      <button className="btn sm" disabled={busy || pending} onClick={() => decide('global')}>Keep in all workspaces</button>
+      <button className="btn sm" disabled={pending} onClick={() => decide('dismiss')}>Dismiss</button>
+    </div>}
+  </div>;
+}
+
 export const Message = memo(function Message({ message, thread, modelLabel, onBranch, onRewind, onEdit, onSignIn, busy }) {
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -278,6 +307,7 @@ export const Message = memo(function Message({ message, thread, modelLabel, onBr
         {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}
       {!message.parts.length && !message.error ? <div className="muted">No response.</div> : null}
       <RunReview parts={message.parts} />
+      {message.skillTrial && thread && <SkillTrialResult trial={message.skillTrial} threadId={thread.id} busy={busy} />}
       {message.usedSkills?.length > 0 && <div className="msg-note">Used {message.usedSkills.length === 1 ? 'skill' : 'skills'} · {message.usedSkills.map(s => s.name + (s.inferred ? ' (inferred)' : '')).join(', ')}</div>}
       {message.compact ? <div className="msg-note">Earlier turns are summarized. From here the model sees this summary and the turns after it.</div> : null}
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}

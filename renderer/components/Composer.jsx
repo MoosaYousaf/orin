@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2 } from 'lucide-react';
+import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2, X } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, openInSplit, focusPane } from '../store.js';
-import { CommandMenu, useMenuItems, trigger, builtin, BUILTINS } from './CommandMenu.jsx';
+import { CommandMenu, useCommands, useMenuItems, trigger, builtin, BUILTINS } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
 import { PromptLibrary } from './PromptLibrary.jsx';
 import { ModelPicker, OptionPicker } from './ModelPicker.jsx';
@@ -11,6 +11,7 @@ import { useLimits, refreshLimits, level, leftText, resetText, WARN } from '../l
 
 const MAX_IMAGE = 5 * 1024 * 1024; // the API limit for one image
 const MAX_FILES = 10;
+const MAX_SELECTED_SKILLS = 5;
 const readData = file => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve({ name: file.name || 'Pasted file', data: String(reader.result).split(',')[1] || '' });
@@ -163,12 +164,15 @@ export function completion(text, suggestions, messages) {
 // (electron/drafts.js), written 300 ms after the last change. loadDrafts() fills them once before the first render.
 const drafts = new Map();
 const attachmentDrafts = new Map();
+const skillDrafts = new Map();
+// Trial approvals are scoped to this app session and never written to disk.
+const skillTrialDrafts = new Map();
 const saveTimers = new Map();
 function persist(threadId) {
   clearTimeout(saveTimers.get(threadId));
   saveTimers.set(threadId, setTimeout(() => {
     saveTimers.delete(threadId);
-    call('draft:set', threadId, { text: drafts.get(threadId) ?? '', files: attachmentDrafts.get(threadId) || [] }).catch(() => {});
+    call('draft:set', threadId, { text: drafts.get(threadId) ?? '', files: attachmentDrafts.get(threadId) || [], skills: skillDrafts.get(threadId) || [] }).catch(() => {});
   }, 300));
 }
 export async function loadDrafts() {
@@ -176,9 +180,29 @@ export async function loadDrafts() {
   for (const [id, draft] of Object.entries(saved || {})) {
     if (!drafts.has(id)) drafts.set(id, draft.text);
     if (!attachmentDrafts.has(id) && draft.files.length) attachmentDrafts.set(id, draft.files);
+    if (!skillDrafts.has(id) && draft.skills?.length) skillDrafts.set(id, draft.skills);
   }
 }
 // A mounted composer listens, so a draft set from outside (rewind, a suggestion) shows at once.
+function updateSkillDraft(id, skills) {
+  skillDrafts.set(id, skills);
+  persist(id);
+  window.dispatchEvent(new CustomEvent('orin-skill-draft', { detail: id }));
+}
+export function addSkillToDraft(id, skill) {
+  const selected = skillDrafts.get(id) || [];
+  if (selected.some(item => item.key === skill.skillKey)) return;
+  if (!skill.skillKey) return;
+  if (selected.length >= MAX_SELECTED_SKILLS) { toast('Choose up to five skills per request.'); return; }
+  updateSkillDraft(id, [...selected, { key: skill.skillKey, name: skill.skillLabel || skill.name }]);
+}
+
+export function setTrialDraft(id, trial) {
+  if (trial) skillTrialDrafts.set(id, trial);
+  else skillTrialDrafts.delete(id);
+  window.dispatchEvent(new CustomEvent('orin-skill-draft', { detail: id }));
+}
+
 export const getDraft = threadId => drafts.get(threadId) ?? '';
 export const setDraft = (threadId, text) => { drafts.set(threadId, text); persist(threadId); window.dispatchEvent(new CustomEvent('orin-draft', { detail: threadId })); };
 
@@ -239,6 +263,29 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
   const tasks = useStore(s => s.tasks[thread.id]) || NO_TASKS;
   const waiting = tasks.length > 0; // settings stay fixed while the process waits for its tasks
   const app = useStore(s => s.app);
+  const [selection, setSelection] = useState(() => skillDrafts.get(thread.id) || []);
+  const [trial, setTrial] = useState(() => skillTrialDrafts.get(thread.id));
+  const [trialStatus, setTrialStatus] = useState(null);
+  const choices = useCommands(selection.length > 0, workspace.id, thread);
+  useEffect(() => {
+    const sync = event => {
+      if (event.detail !== thread.id) return;
+      setSelection(skillDrafts.get(thread.id) || []);
+      setTrial(skillTrialDrafts.get(thread.id));
+    };
+    window.addEventListener('orin-skill-draft', sync);
+    return () => window.removeEventListener('orin-skill-draft', sync);
+  }, [thread.id]);
+  useEffect(() => {
+    setTrialStatus(null);
+    if (!trial?.id) return;
+    let live = true;
+    call('skills:trial-status', trial.id, thread.id).then(value => { if (live) setTrialStatus(value); }, () => { if (live) setTrialStatus('unavailable'); });
+    return () => { live = false; };
+  }, [trial?.id, thread.id, thread.model, thread.connectionId]);
+  const unavailable = thread.planner ? selection.length > 0 || !!trial
+    : selection.some(skill => choices && !choices.some(item => item.skillKey === skill.key)) ||
+      trial && trialStatus && trialStatus !== 'available';
   const [text, setText] = useState(() => drafts.get(thread.id) ?? '');
   const [files, updateFiles] = useState(() => attachmentDrafts.get(thread.id) || []);
   const setFiles = next => updateFiles(previous => { const value = typeof next === 'function' ? next(previous) : next; attachmentDrafts.set(thread.id, value); persist(thread.id); return value; }); // file parts already copied into the thread's folder
@@ -255,7 +302,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
   const [menu, setMenu] = useState(null);
   const [index, setIndex] = useState(0);
   const dismissed = useRef(null); // a ref, so an onSelect in the same event sees the Escape at once
-  const items = useMenuItems(menu, workspace.id);
+  const items = useMenuItems(menu, workspace.id, thread);
   const follow = (value, caret) => {
     const found = trigger(value, caret);
     const key = found && `${found.kind}:${found.start}`;
@@ -338,7 +385,15 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
   // A picked item: commands as above; files go into the text.
   const choose = item => {
     const el = input.current;
-    if (menu.kind === 'slash') { command(item, text.slice(el.selectionStart).replace(/^\S*/, '')); return; }
+    if (menu.kind === 'slash') {
+      const rest = text.slice(el.selectionStart).replace(/^\S*/, '');
+      if (item.kind === 'skill') {
+        addSkillToDraft(thread.id, item);
+        update(rest.trimStart());
+        setMenu(null);
+      } else command(item, rest);
+      return;
+    }
     const caret = el.selectionStart;
     const ref = item.name.replace(/ /g, '\\ ');
     const head = text.slice(0, menu.start) + '@' + ref + (item.kind === 'folder' ? '' : ' ');
@@ -358,12 +413,20 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
   };
   const send = guard(async () => {
     if (running || (!text.trim() && !files.length)) return;
+    if (unavailable) { toast('Remove the unavailable skill or choose a supported model.'); return; }
     const own = !files.length && builtin(text);
     if (own) { runBuiltin(own); return; }
     if (getState().voice.threadId === thread.id && getState().voice.state !== 'idle') await stopVoice({ finish: true });
     // Text typed while the send was on its way stays in the box; only what was sent is cleared.
     const sent = getDraft(thread.id), sentFiles = files;
-    await call('run:send', thread.id, { text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })) });
+    const sentSkills = skillDrafts.get(thread.id) || [];
+    const sentTrial = skillTrialDrafts.get(thread.id);
+    await call('run:send', thread.id, {
+      text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })),
+      skills: sentSkills.map(skill => skill.key), trialId: sentTrial?.id
+    });
+    if (sentSkills.length) updateSkillDraft(thread.id, (skillDrafts.get(thread.id) || []).filter(skill => !sentSkills.includes(skill)));
+    if (sentTrial && skillTrialDrafts.get(thread.id) === sentTrial) setTrialDraft(thread.id, null);
     if (getDraft(thread.id) === sent) update('');
     setFiles(list => list.filter(f => !sentFiles.includes(f)));
   });
@@ -371,7 +434,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
   const [comparing, setComparing] = useState(false);
   const compareWith = guard(async (connectionId, model) => {
     setComparing(false);
-    if (running || (!text.trim() && !files.length)) return;
+    if (running || (!text.trim() && !files.length) || skillDrafts.get(thread.id)?.length || skillTrialDrafts.has(thread.id)) return;
     const other = app.connections.find(c => c.id === connectionId);
     const code = workspace.kind === 'code';
     if (!await askConfirm({ title: `Compare with ${model || other?.name || 'that model'}?`, confirmLabel: 'Send to both',
@@ -398,6 +461,24 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
       ) : null}
       <div className="composer" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); attach(e.dataTransfer.files); }}>
         {files.length ? <Attachments files={files} size="sm" onRemove={i => setFiles(list => list.filter((_, j) => j !== i))} /> : null}
+        {(selection.length > 0 || trial) && <div className="composer-skills" aria-label="Skills for next message">
+          {selection.map(skill => {
+            const choice = choices?.find(item => item.skillKey === skill.key);
+            return <button className="skill-chip" key={skill.key} aria-label={'Remove skill ' + skill.name}
+              data-unavailable={!!(thread.planner || choices && !choice)}
+              onClick={() => updateSkillDraft(thread.id, selection.filter(item => item.key !== skill.key))}>
+              <Sparkles size={12} />{skill.name}
+              {choice?.name && choice.name !== skill.name && <span className="muted">{choice.name}</span>}
+              <X size={12} />
+            </button>;
+          })}
+          {trial && <button className="skill-chip" aria-label={'Remove trial ' + trial.name}
+            data-unavailable={!!(thread.planner || trialStatus && trialStatus !== 'available')} onClick={guard(async () => {
+              await call('skills:trial-dismiss', trial.id, thread.id);
+              if (skillTrialDrafts.get(thread.id) === trial) setTrialDraft(thread.id, null);
+            })}><Sparkles size={12} />Try once · {trial.name}<X size={12} /></button>}
+          {unavailable && <span role="status" className="skill-chip-warning">Unavailable for this conversation. Switch models or remove the skill.</span>}
+        </div>}
         <div className="input-box">
           {/* The mirror repeats the typed text behind the box: it shows the rest of a completion, and ⌘F finds typed words in it. */}
           <div className="ghost-mirror" ref={mirror} aria-hidden="true"><span>{text}</span>{rest ? <span className="ghost-rest">{rest}</span> : null}</div>
@@ -416,12 +497,15 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
         {ghost || rest ? <kbd className="ghost-key" title="Press Tab to use the suggestion">Tab</kbd> : null}
         {running
           ? <button className="send stop" title="Stop" onClick={guard(() => call('run:stop', thread.id))}><Square size={11} fill="currentColor" /></button>
-          : <button className="send" title="Send (Enter)" disabled={!text.trim() && !files.length} onClick={send}><ArrowUp size={15} strokeWidth={2.4} /></button>}
+          : <button className="send" title="Send (Enter)" disabled={!!unavailable || (!text.trim() && !files.length)} onClick={send}><ArrowUp size={15} strokeWidth={2.4} /></button>}
       </div>
       <VoiceStatus threadId={thread.id} />
       <div className="composer-row" ref={row}>
-        <AddButton workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onCommand={item => command(item)}
-          onCompare={running || waiting || thread.planner || thread.task != null || (!text.trim() && !files.length) ? null : () => setComparing(true)} />
+        <AddButton thread={thread} workspace={workspace} onUpload={pick} onMention={workspace.kind === 'chats' ? null : mention} onCommand={item => {
+          if (item.kind !== 'skill') command(item);
+          else { addSkillToDraft(thread.id, item); input.current?.focus(); }
+        }}
+          onCompare={selection.length || trial || running || waiting || thread.planner || thread.task != null || (!text.trim() && !files.length) ? null : () => setComparing(true)} />
         {comparing ? <ModelPicker thread={thread} label="Compare with…" onChoose={compareWith} onDismiss={() => setComparing(false)} /> : null}
         <MicButton threadId={thread.id} />
         <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
@@ -447,15 +531,11 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
 
 // The + menu: add files, then Orin's commands and the workspace's skills and commands as lists of their own.
 // The lists open in place with a Back row, so the menu never needs a second popover.
-function AddButton({ workspace, onUpload, onMention, onCommand, onCompare }) {
+function AddButton({ thread, workspace, onUpload, onMention, onCommand, onCompare }) {
   const [anchor, setAnchor] = useState(null);
   const [page, setPage] = useState('main');
-  const [commands, setCommands] = useState(null);
+  const commands = useCommands(page !== 'main', workspace.id, thread);
   const button = useRef(null);
-  useEffect(() => { setCommands(null); }, [workspace.id]);
-  useEffect(() => {
-    if (page !== 'main' && !commands) call('commands:list', workspace.id).then(setCommands, () => setCommands([]));
-  }, [page, commands, workspace.id]);
   const close = () => { setAnchor(null); setPage('main'); };
   const run = fn => () => { close(); fn(); };
   const list = page === 'skills' ? (commands || []).filter(c => c.kind === 'skill')

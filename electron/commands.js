@@ -36,7 +36,7 @@ async function customCommands(cwd) {
 // active in this workspace (SkillDelivery.commandList); Claude Code loads them too, under claudeName.
 async function list(cwd, { library = [], found: selected } = {}) {
   const [commands, found] = await Promise.all([customCommands(cwd), selected ?? skills(cwd)]);
-  const onDisk = found.filter(s => NAME.test(s.name)).map(s => ({ kind: 'skill', name: s.name, description: s.description, hint: '', source: s.source, claude: s.path.includes(`${path.sep}.claude${path.sep}`), path: s.path }));
+  const onDisk = found.filter(s => NAME.test(s.name)).map(s => ({ kind: 'skill', origin: s.kind, skillKey: 'external:' + s.path, name: s.name, description: s.description, hint: '', source: s.source, claude: !s.explicitSource && s.path.includes(`${path.sep}.claude${path.sep}`), path: s.path }));
   // The repository's own skills win over the library, and the library over the personal folders.
   const skillList = [...onDisk.filter(s => s.source === 'Workspace'), ...library, ...onDisk.filter(s => s.source !== 'Workspace')];
   // The first of two commands with one name wins: workspace files over home files, as in Claude Code.

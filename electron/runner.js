@@ -5,6 +5,7 @@ const { presets, modesFor, validateSettings } = require('./providers/catalog');
 const spend = require('./spend');
 const { promptFor, unwrap } = require('./skill-drafts');
 const { SkillUsage } = require('./skill-usage');
+const { MAX_SKILL_SELECTION } = require('./drafts');
 const { Draft } = require('./draft');
 const cli = require('./providers/cli');
 const anthropic = require('./providers/anthropic');
@@ -78,8 +79,8 @@ function validAnswers(questions, answers) {
 
 class Runner {
   // skills: SkillDelivery (electron/skill-delivery.js), the workspace's skills for each run; optional.
-  constructor({ store, secrets, mcp, send, files, limits, catalog, local, skills = null, audit = () => {} }) {
-    Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local, skills, audit });
+  constructor({ store, secrets, mcp, send, files, limits, catalog, local, skills = null, trials = null, audit = () => {} }) {
+    Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local, skills, trials, audit });
     this.waiting = new Map(); // threadId -> resolvers of done()
     this.planner = null; // set by main: the planner runs (electron/planner.js)
     this.runs = new Map(); // threadId -> { controller, draft }
@@ -109,6 +110,10 @@ class Runner {
     const connection = this.connections().find(c => c.id === connectionId);
     if (!connection) throw new Error('This model connection was removed. Choose another model.');
     return { connection, preset: presets[connection.preset] };
+  }
+  skillTarget(connectionId, model) {
+    const { connection, preset } = this.resolve(connectionId);
+    return { connectionId, model, route: preset.cli || (connection.route === 'local' ? 'local' : 'api') };
   }
   // A CLI's menu is its loaded list (Claude Code from the model catalog, Codex from the CLI) after "CLI default",
   // else the built-in list. Models released in the last 14 days are marked isNew.
@@ -209,8 +214,32 @@ class Runner {
     // A connection at its monthly spend limit is not a candidate.
     return overseer.candidates({ connections: this.connections().filter(c => !c.capped), modelsOf: id => this.models(id), presets, prefs, used, all, tierOf: this.catalog && (id => this.catalog.tier(id)), priceOf: this.catalog && (id => this.catalog.price(id)) });
   }
+  async startWithSkills(threadId, message) {
+    const thread = this.store.thread(threadId);
+    const base = this.store.workspace(thread.workspaceId);
+    const worktree = thread.worktree;
+    const workspace = { ...base, path: worktree || base.path };
+    const target = this.skillTarget(thread.connectionId, thread.model);
+    const refs = message.skills ?? [];
+    if (!Array.isArray(refs) || refs.length > MAX_SKILL_SELECTION || refs.some(key => typeof key !== 'string' || key.length > 4096)) {
+      throw new Error('Choose up to five skills per request.');
+    }
+    if (thread.planner || COMPACT.test(String(message.text || '').trim())) {
+      throw new Error('Skill selections are available for regular messages.');
+    }
+    const selected = await this.skills.selected(workspace, target, [...new Set(refs)]);
+    const current = this.store.thread(threadId);
+    if (current.connectionId !== target.connectionId || current.model !== target.model ||
+        current.workspaceId !== workspace.id || current.worktree !== worktree || current.planner) {
+      throw new Error('The conversation changed. Check your skill selections and send again.');
+    }
+    const trial = message.trialId ? this.trials.validate(message.trialId, current, target) : null;
+    if (target.route !== 'api' && target.route !== 'local') this.assertNoTasks(threadId);
+    this.start(threadId, message, { selected, trial });
+  }
+
   // Validation throws synchronously so the caller sees it; the run itself continues in the background.
-  start(threadId, { text, images = [], files = [], editMessageId }) {
+  start(threadId, { text, images = [], files = [], editMessageId }, { selected = [], trial = null } = {}) {
     text = String(text || '').trim();
     if (!text && !images.length && !files.length) throw new Error('Write a message first.');
     // Attachments must already be copied into this thread's folder (files:attach).
@@ -248,27 +277,34 @@ class Runner {
       this.store.update(threadId, { messages: thread.messages.slice(0, index), ...dropSessions(index) });
     }
     const history = thread.messages.slice();
+    const oneTurn = selected.length > 0 || !!trial;
+    if (oneTurn && preset.kind === 'cli' && thread.sessionId && !thread.replay) {
+      this.store.update(threadId, { catchUp: thread.catchUp ?? history.length });
+    }
     const user = this.store.append(threadId, { role: 'user', parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
     const draft = new Draft();
     const controller = new AbortController();
+    if (trial) trial.entry.state = 'running';
     this.runs.set(threadId, { controller, draft, startedAt: Date.now() });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: true, startedAt: this.runs.get(threadId).startedAt });
-    this.execute({ threadId, thread, workspace, connection, preset, history, text, attached, draft, controller, userId: user.id, compact });
+    this.execute({ threadId, thread, workspace, connection, preset, history, text, attached, draft, controller, userId: user.id, compact, selected, trial, oneTurn });
   }
 
-  async execute({ threadId, thread, workspace, connection, preset, history, text, attached = [], draft, controller, userId, compact = null }) {
+  async execute({ threadId, thread, workspace, connection, preset, history, text, attached = [], draft, controller, userId, compact = null, selected = [], trial, oneTurn }) {
     // A file checkpoint before the model acts makes "Rewind code" possible. Folders outside Git have none.
     // Chats and projects are not code folders, so they get no checkpoints.
     const chat = workspace.kind === 'chats' || workspace.kind === 'project';
     const checkpoint = chat ? null : await git.snapshot(workspace.path).catch(() => null);
     if (checkpoint) this.store.patchMessage(threadId, userId, { checkpoint });
     // A /name file command or skill becomes its prompt text. The message shows what the user typed.
+    const target = { connectionId: connection.id, model: thread.model, route: preset.cli || (connection.route === 'local' ? 'local' : 'api') };
     const options = this.skills && compact == null && text.startsWith('/')
-      ? await this.skills.commandOptions(workspace).catch(() => ({ found: [] })) : {};
+      ? await this.skills.commandOptions(workspace, target).catch(() => ({ found: [] })) : {};
     if (this.skills && compact == null) {
       draft.skillUsage = new SkillUsage(this.skills.library, workspace, preset.cli);
       options.onSkill = command => {
+        options.requested = command.path;
         const skill = options.found?.find(s => s.path === command.path);
         draft.skillUsage.note(skill || { kind: 'library', name: command.name });
       };
@@ -276,10 +312,28 @@ class Runner {
     const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, options).catch(() => null);
     if (expanded) { this.store.patchMessage(threadId, userId, { prompt: expanded }); text = expanded; }
     const ticker = this.ticker(threadId, draft);
-    const finish = message => this.endRun(threadId, { thread, draft, ticker, message });
+    const finish = message => {
+      const completed = !!message && !message.error && !message.stopped;
+      if (trial) {
+        this.trials.finish(trial.entry, completed);
+        if (completed && this.trials.get(trial.entry.id, threadId)) message.skillTrial = { id: trial.entry.id, name: trial.entry.name };
+      }
+      if (message && oneTurn) delete message.native;
+      return this.endRun(threadId, { thread, draft, ticker, message });
+    };
+    const isolatedId = oneTurn && preset.kind === 'cli' ? 'skill-turn-' + crypto.randomUUID() : null;
 
     try {
-      const messages = this.store.thread(threadId).messages;
+      const skillText = selected.map(skill => {
+        draft.skillUsage.note(skill);
+        const reference = preset.kind === 'cli' ? '\nSupporting files are in ' + skill.path + '.'
+          : '\nUse orin__read_skill_file for supporting text if needed.';
+        return `<skill name="${skill.name}">\n${skill.body}\n</skill>${reference}`;
+      });
+      if (trial) skillText.push(`<skill name="${trial.entry.name}">\n${trial.body}\n</skill>`);
+      if (skillText.length) text = ['Use these explicitly selected skill instructions for this request.', ...skillText, text].join('\n\n');
+      const transcript = this.store.thread(threadId).messages;
+      const messages = oneTurn ? transcript.map(message => message.id === userId ? { ...message, prompt: text } : message) : transcript;
       const common = { thread, history: messages, draft, signal: controller.signal };
       // CLI agents get this message's attachment text and paths in the prompt; API models get every attachment through the transcript.
       const attachments = this.files ? await this.files.promptTexts(preset.kind === 'cli' ? [{ parts: attached }] : messages) : new Map();
@@ -299,16 +353,17 @@ class Runner {
           common.thread = thread = claude ? { ...thread, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
         const instructions = thread.planner ? [PLANNER_PROMPT, codexPlanner ? CODEX_PLANNER_RULE : ''].filter(Boolean).join('\n\n') : FILE_OUTPUT;
-        const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage) : {};
+        const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};
+        if (isolatedId) common.thread = { ...thread, id: isolatedId, ephemeral: true, sessionId: null, catchUp: null, replay: history.length > 0 };
         result = await cli.run({ ...common, preset, history, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
-          onSession: id => { if (id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
+          onSession: id => { if (!isolatedId && id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
           question: request => this.question(threadId, { server: preset.name, ...request }),
-          background: claude ? this.backgroundHooks(threadId, draft.skillUsage) : undefined });
+          background: claude && !isolatedId ? this.backgroundHooks(threadId, draft.skillUsage) : undefined });
         // The resumed session got its missed turns.
-        if (thread.catchUp != null) this.store.update(threadId, { catchUp: null });
-        if (claude && draft.loadedSkills && this.skills) try { this.skills.library.noteLoaded(workspace.id, 'claude', draft.loadedSkills, thread.model || ''); } catch {}
+        if (!isolatedId && thread.catchUp != null) this.store.update(threadId, { catchUp: null });
+        if (claude && !isolatedId && draft.loadedSkills && this.skills) try { this.skills.library.noteLoaded(workspace.id, 'claude', draft.loadedSkills, thread.model || ''); } catch {}
       } else {
         // A small local model misuses Orin's own tools (a 0.5B model asked about 50 junk questions in a row), and their
         // text costs about 1,600 tokens of prompt on every first turn. Local models get only the connectors the user added.
@@ -319,8 +374,9 @@ class Runner {
         plannerTools = thread.planner && compact == null ? await this.planner.apiTools(await this.planner.ensure(threadId), controller.signal) : null;
         // API models get the workspace's skills: a catalog in the system prompt and two read-only tools. Local models get
         // none by default (decision D3): small models misuse tools; /name still works for them.
-        const skillSet = this.skills && !thread.planner && compact == null && this.skills.library.catalogEnabled(connection)
-          ? await this.skills.api(workspace, { usage: draft.skillUsage, route: connection.route === 'local' ? 'local' : 'api', window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
+        const automatic = this.skills?.library.catalogEnabled(connection);
+        const skillSet = this.skills && !thread.planner && compact == null && (automatic || selected.length)
+          ? await this.skills.api(workspace, { usage: draft.skillUsage, route: target.route, target, requested: options.requested, explicit: selected, automatic, window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
         const tools = compact != null ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
         const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
         const system = (thread.planner ? [PLANNER_PROMPT, this.store.data.preferences.systemPrompt] : [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, project?.instructions, skillSet?.catalog]).filter(Boolean).join('\n\n');
@@ -341,6 +397,8 @@ class Runner {
       if (controller.signal.aborted) finish(draft.parts.length ? { parts: draft.final(), stopped: true } : null);
       // A signed-out CLI gets a Sign in button on the error; after the sign-in the renderer sends the message again.
       else finish({ parts: draft.final(), error: error.message || String(error), ...(preset.kind === 'cli' ? cli.signInHint(preset.cli, error, connection.id) : {}) });
+    } finally {
+      if (isolatedId) cli.background(isolatedId)?.end();
     }
   }
   // Sends the live parts to the renderer at most every UPDATE_MS.

@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { policy, assigned, availability } = require('./skill-policy');
+const { portableVariant, removeMember, pickVariants } = require('./skill-groups');
 const { writeJson } = require('./atomic');
 const { frontmatter, problems, NAME, PERSONAL } = require('./skills');
 
@@ -39,7 +41,7 @@ function treeHash(root) {
   return hash.digest('hex');
 }
 
-const emptyData = () => ({ version: 1, skills: {}, loaded: {}, external: {}, share: false });
+const emptyData = () => ({ version: 2, skills: {}, loaded: {}, external: {}, share: false, collections: [], variants: [], sourceChoices: {} });
 const cleanScope = scope => ({
   all: !!scope?.all,
   workspaces: [...new Set((Array.isArray(scope?.workspaces) ? scope.workspaces : []).map(String))],
@@ -54,7 +56,7 @@ class SkillLibrary {
     this.warning = null;
     try {
       const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
-      this.data = { ...emptyData(), ...loaded, skills: loaded.skills && typeof loaded.skills === 'object' ? loaded.skills : {}, loaded: loaded.loaded && typeof loaded.loaded === 'object' ? loaded.loaded : {} };
+      this.data = { ...emptyData(), version: 1, ...loaded, skills: loaded.skills && typeof loaded.skills === 'object' ? loaded.skills : {}, loaded: loaded.loaded && typeof loaded.loaded === 'object' ? loaded.loaded : {} };
     } catch (error) {
       this.data = emptyData();
       if (error.code !== 'ENOENT') {
@@ -63,14 +65,42 @@ class SkillLibrary {
         this.warning = `The skills list could not be read (${error.message}). A copy is at ${backup}.`;
       }
     }
+    if (this.data.version === 1) {
+      // Keep the original untouched if the atomic upgrade fails.
+      fs.copyFileSync(file, file + '.v1-' + crypto.randomUUID() + '.bak', fs.constants.COPYFILE_EXCL);
+      for (const record of Object.values(this.data.skills)) {
+        record.id = crypto.randomUUID();
+        record.policy = policy();
+        record.scope = cleanScope(record.scope);
+        record.placed ||= [];
+      }
+      this.data.version = 2;
+      this.write();
+    }
+    if (this.data.version !== 2) throw new Error('Unsupported skills library version.');
+    if (!Array.isArray(this.data.collections)) this.data.collections = [];
+    if (!Array.isArray(this.data.variants)) this.data.variants = [];
     // A record whose folder is gone (deleted by hand) is dropped; a folder without a record stays on disk untouched.
     for (const name of Object.keys(this.data.skills)) if (!NAME.test(name) || !fs.existsSync(path.join(this.root, name, 'SKILL.md'))) delete this.data.skills[name];
+    const installed = this.byId();
+    for (const group of this.data.variants) for (const id of group.members) {
+      if (!installed.has(id)) this.data.variants = removeMember(this.data.variants, id);
+    }
   }
   write() { writeJson(this.file, this.data); }
   folder(name) {
     if (!NAME.test(String(name))) throw new Error('Unknown skill.');
     return path.join(this.root, name);
   }
+  byId() { return new Map(Object.values(this.data.skills).map(record => [record.id, record])); }
+
+  replaceGroups(key, groups) {
+    const previous = this.data[key];
+    this.data[key] = groups;
+    try { this.write(); }
+    catch (error) { this.data[key] = previous; throw error; }
+  }
+
   record(name) {
     const record = Object.hasOwn(this.data.skills, name) && this.data.skills[name];
     if (!record) throw new Error(`The library has no skill named ${name}.`);
@@ -112,6 +142,7 @@ class SkillLibrary {
   // Fills a staging folder, checks it, and moves it into the library in one rename.
   install(name, fill, source, workspaceId, adopted = [], options = {}) {
     if (this.data.skills[name] || fs.existsSync(this.folder(name))) throw new Error(`The library already has a skill named ${name}. Remove it first, or rename the new one.`);
+    const initial = policy({ models: options.models, activation: options.activation });
     const staging = path.join(this.dir, 'staging', crypto.randomUUID());
     fs.mkdirSync(staging, { recursive: true });
     try {
@@ -120,19 +151,27 @@ class SkillLibrary {
       fs.mkdirSync(this.root, { recursive: true });
       fs.renameSync(staging, this.folder(name));
       const at = this.now();
-      this.data.skills[name] = { name, source, hash, installedAt: at, updatedAt: at, scope: cleanScope({ workspaces: workspaceId ? [workspaceId] : [] }), routes: { off: [] }, placed: [], usage: { count: 0, last: null } };
+      this.data.skills[name] = { id: crypto.randomUUID(), policy: initial, name, source, hash, installedAt: at, updatedAt: at, scope: cleanScope({ workspaces: workspaceId ? [workspaceId] : [] }), routes: { off: [] }, placed: [], usage: { count: 0, last: null } };
       if (options.upstreamHash) this.data.skills[name].upstreamHash = options.upstreamHash;
       if (options.all) this.data.skills[name].scope = cleanScope({ all: true });
       const external = { ...this.data.external };
+      const variants = this.data.variants;
       if (adopted.length) {
         const record = this.record(name);
         record.scope = cleanScope({ all: true, off: adopted.flatMap(folder => this.data.external['personal:' + folder]?.off || []) });
         record.placed = adopted.map(folder => ({ path: folder, hash, adopted: true }));
         for (const folder of adopted) delete this.data.external['personal:' + folder];
       }
-      try { this.write(); }
-      catch (error) {
+      try {
+        if (options.portableFrom) {
+          const original = this.byId().get(options.portableFrom);
+          if (!original) throw new Error('The original skill was removed. Review a new copy.');
+          this.data.variants = portableVariant(variants, original, this.record(name), this.byId());
+        }
+        this.write();
+      } catch (error) {
         delete this.data.skills[name];
+        this.data.variants = variants;
         this.data.external = external;
         fs.renameSync(this.folder(name), staging);
         throw error;
@@ -140,28 +179,106 @@ class SkillLibrary {
       return structuredClone(this.data.skills[name]);
     } finally { fs.rmSync(staging, { recursive: true, force: true }); }
   }
-  // scope: { all, workspaces, off }. all applies the skill to every workspace except those in off.
-  setScope(name, scope) {
+  configured(name, patch) {
     const record = this.record(name);
-    record.scope = cleanScope(scope);
-    record.updatedAt = this.now();
-    this.write();
-    return structuredClone(record);
+    if (patch.id && patch.id !== record.id) throw new Error('Skill changed. Refresh the library.');
+    const next = structuredClone(record);
+    if (patch.scope) next.scope = cleanScope(patch.scope);
+    next.policy = policy({ ...record.policy, ...patch, paused: record.policy.paused.filter(id => assigned(next.scope, id)) });
+    if (patch.pause) {
+      const { id, on } = patch.pause;
+      if (!assigned(next.scope, id)) throw new Error('Assign this workspace first.');
+      const paused = new Set(next.policy.paused);
+      if (on) paused.add(id);
+      else paused.delete(id);
+      next.policy.paused = [...paused];
+    }
+    next.updatedAt = this.now();
+    return next;
   }
-  // Turns a skill on or off in one workspace and keeps its scope kind.
+  // Validate every installation before publishing one atomic settings change.
+  configureMany(changes) {
+    const previous = this.data.skills;
+    const next = { ...previous };
+    for (const { name, patch } of changes) {
+      if (next[name] !== previous[name]) throw new Error('Duplicate skill selection.');
+      next[name] = this.configured(name, patch);
+    }
+    this.data.skills = next;
+    try { this.write(); }
+    catch (error) { this.data.skills = previous; throw error; }
+  }
+  configure(name, patch) {
+    this.configureMany([{ name, patch }]);
+    return structuredClone(this.record(name));
+  }
+  bulk(items, action, workspaceId, value) {
+    if (!Array.isArray(items) || !items.length) throw new Error('Select skills first.');
+    this.configureMany(items.map(({ name, id }) => {
+      const record = this.record(name);
+      if (id !== record.id) throw new Error('Selection changed. Select the skills again.');
+      const scope = structuredClone(record.scope);
+      const patch = { id };
+      switch (action) {
+        case 'enable': case 'disable': patch.enabled = action === 'enable'; break;
+        case 'global': patch.scope = { all: true }; break;
+        case 'none': patch.scope = { all: false }; break;
+        case 'assign': case 'unassign': {
+          const field = scope.all ? 'off' : 'workspaces';
+          const ids = new Set(scope[field]);
+          if ((action === 'assign') !== scope.all) ids.add(workspaceId);
+          else ids.delete(workspaceId);
+          scope[field] = [...ids];
+          patch.scope = scope;
+          break;
+        }
+        case 'pause': case 'resume':
+          if (assigned(scope, workspaceId)) patch.pause = { id: workspaceId, on: action === 'pause' };
+          break;
+        case 'models':
+          if (value === undefined) throw new Error('Choose models first.');
+          patch.models = value;
+          break;
+        case 'automatic': case 'manual': patch.activation = action; break;
+        default: throw new Error('Unknown skill action.');
+      }
+      return { name, patch };
+    }));
+  }
+  setScope(name, scope) { return this.configure(name, { scope }); }
   toggle(name, workspaceId, on) {
-    const record = this.record(name), id = String(workspaceId), scope = record.scope;
-    if (scope.all) scope.off = on ? scope.off.filter(x => x !== id) : [...new Set([...scope.off, id])];
-    else scope.workspaces = on ? [...new Set([...scope.workspaces, id])] : scope.workspaces.filter(x => x !== id);
-    record.updatedAt = this.now();
-    this.write();
-    return structuredClone(record);
+    const id = String(workspaceId), scope = structuredClone(this.record(name).scope);
+    if (!assigned(scope, id)) {
+      if (!on) return structuredClone(this.record(name));
+      if (scope.all) scope.off = scope.off.filter(x => x !== id);
+      else scope.workspaces.push(id);
+    }
+    return this.configure(name, { scope, pause: { id, on: !on } });
   }
-  isActive(record, workspaceId, route) {
-    if (route && record.routes?.off?.includes(route)) return false;
-    return record.scope.all ? !record.scope.off.includes(workspaceId) : record.scope.workspaces.includes(workspaceId);
+  isActive(record, workspaceId, route, target = {}, manual = false) {
+    return availability(record, workspaceId, route ? { ...target, route } : null, manual) === 'available';
   }
-  active(workspaceId, route) { return this.list().filter(record => this.isActive(record, workspaceId, route)); }
+  active(workspaceId, route, target, manual) {
+    const records = this.list();
+    if (!route) return records.filter(record => this.isActive(record, workspaceId));
+    const allowed = records.filter(record => this.isActive(record, workspaceId, route, target, true));
+    const variants = pickVariants(allowed, this.data.variants, target || {});
+    return manual ? variants : variants.filter(record => record.policy.activation === 'automatic');
+  }
+  sourceChoice(workspaceId, name) {
+    const choices = this.data.sourceChoices?.[workspaceId];
+    return choices && Object.hasOwn(choices, name) ? choices[name] : undefined;
+  }
+  setSourceChoice(workspaceId, name, key) {
+    const previous = this.data.sourceChoices;
+    const choices = { ...previous?.[workspaceId] };
+    if (key) choices[name] = key;
+    else delete choices[name];
+    this.data.sourceChoices = { ...previous, [workspaceId]: choices };
+    if (!Object.keys(choices).length) delete this.data.sourceChoices[workspaceId];
+    try { this.write(); }
+    catch (error) { this.data.sourceChoices = previous; throw error; }
+  }
   externalKey(skill, workspace) {
     // Engineers use a different worktree for the same repository.
     const key = skill.kind === 'repository' ? path.relative(workspace.path, skill.path) : skill.path;
@@ -239,8 +356,12 @@ class SkillLibrary {
   async syncCopies() {
     if (!this.placementHome) return [];
     const conflicts = [];
+    const grouped = new Set(this.data.variants.flatMap(group => group.members));
     for (const record of Object.values(this.data.skills)) {
-      if (!this.data.share || !record.scope.all) { await this.unplace(record, false); continue; }
+      // The terminal has no Orin workspace or model picker to enforce exceptions.
+      const global = record.scope.all && !record.scope.off.length && !record.policy.paused.length;
+      const universal = record.policy.models === 'all' && !record.routes?.off?.length && !Array.isArray(record.source?.compatibility);
+      if (!this.data.share || grouped.has(record.id) || !global || !universal || !record.policy.enabled || record.policy.activation !== 'automatic') { await this.unplace(record, false); continue; }
       const destinations = this.personalPaths(record.name).filter((_, i) => ['Claude', 'Agents'].includes(PERSONAL[i].source));
       for (const folder of destinations) {
         this.checkPath(record.name, folder);
@@ -261,9 +382,28 @@ class SkillLibrary {
     }
     return conflicts;
   }
-  async remove(name) {
+  // Only descend through real directories in Orin's generated layouts.
+  async clearDelivery(name) {
+    const base = path.join(this.dir, 'delivery');
+    const dirs = parent => fs.lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()
+      ? fs.readdirSync(parent, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => path.join(parent, e.name)) : [];
+    for (const workspace of dirs(base)) for (const generation of dirs(workspace)) {
+      if (!/^[a-f0-9]{16}$/.test(path.basename(generation))) continue;
+      for (const layout of ['claude/orin/.claude/skills', 'plugin/orin/skills', 'codex', 'agy/orin/.agents/skills']) {
+        let folder = generation;
+        for (const part of [...layout.split('/'), name]) {
+          folder = path.join(folder, part);
+          if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) { folder = null; break; }
+        }
+        if (folder) await this.trash(folder);
+      }
+    }
+  }
+  async remove(name, { includeAdopted = false, id } = {}) {
     const record = this.record(name);
-    await this.unplace(record, true);
+    if (id && record.id !== id) throw new Error('Skill changed. Refresh the library.');
+    await this.unplace(record, includeAdopted);
+    await this.clearDelivery(name);
     for (const kind of ['previous', 'upstream']) {
       if (!(kind === 'previous' ? record.previous : record.upstreamHash)) continue;
       const snapshot = path.join(this.dir, kind, name);
@@ -272,6 +412,10 @@ class SkillLibrary {
     const folder = this.folder(name);
     if (fs.existsSync(folder)) await this.trash(folder);
     delete this.data.skills[name];
+    this.data.variants = removeMember(this.data.variants, record.id);
+    this.data.collections = this.data.collections.map(collection => ({
+      ...collection, members: collection.members.filter(member => member.skillId !== record.id)
+    }));
     this.write();
   }
   recordUses(workspaceId, entries) {
@@ -300,17 +444,11 @@ class SkillLibrary {
     return this.isActive(record, workspaceId) && Date.parse(last) <= Date.parse(this.now()) - 30 * 86400000;
   }
   prune(workspaceId, names) {
-    const changed = [];
-    for (const record of Object.values(this.data.skills)) {
-      if (!names.includes(record.name) || !this.unused(record, workspaceId)) continue;
-      const scope = record.scope;
-      if (scope.all) scope.off.push(workspaceId);
-      else scope.workspaces = scope.workspaces.filter(id => id !== workspaceId);
-      record.updatedAt = this.now();
-      changed.push(record.name);
-    }
-    if (changed.length) this.write();
-    return changed;
+    const selected = Object.values(this.data.skills).filter(record => names.includes(record.name) && this.unused(record, workspaceId));
+    if (selected.length) this.configureMany(selected.map(record => ({
+      name: record.name, patch: { id: record.id, pause: { id: workspaceId, on: true } }
+    })));
+    return selected.map(record => record.name);
   }
   // The skill names that a CLI listed in its last run in a workspace (Claude Code's system/init), for the budget meter.
   noteLoaded(workspaceId, cli, names, model = '') {
@@ -325,6 +463,7 @@ class SkillLibrary {
   forgetWorkspace(workspaceId) {
     for (const record of Object.values(this.data.skills)) {
       if (record.usage?.byWorkspace) delete record.usage.byWorkspace[workspaceId];
+      record.policy.paused = record.policy.paused.filter(x => x !== workspaceId);
       record.scope.workspaces = record.scope.workspaces.filter(x => x !== workspaceId);
       record.scope.off = record.scope.off.filter(x => x !== workspaceId);
     }
@@ -333,6 +472,7 @@ class SkillLibrary {
       if (value.usage?.byWorkspace) delete value.usage.byWorkspace[workspaceId];
       if (!value.off.length && !Object.keys(value.usage?.byWorkspace || {}).length) delete this.data.external[key];
     }
+    if (this.data.sourceChoices) delete this.data.sourceChoices[workspaceId];
     delete this.data.loaded[workspaceId];
     this.write();
   }

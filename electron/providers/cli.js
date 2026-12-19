@@ -86,13 +86,13 @@ const mcpName = name => String(name).replace(/[^A-Za-z0-9_-]/g, '_');
 const claudeAllowed = (thread, servers = []) => [...new Set([...(thread.allowed || []), ...(thread.mode === 'auto' ? servers.map(s => `mcp__${mcpName(s.name)}`) : [])])];
 
 // The prompt always goes through stdin, so prompt text can never be parsed as a CLI option.
-function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [], disallowed = [], allowed = [], addDirs = [], pluginDir, disabledSkills = [] }) {
+function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [], disallowed = [], allowed = [], addDirs = [], pluginDir, disabledSkills = [], ephemeral = false }) {
   const modelArgs = model ? ['--model', model] : [];
   if (cli === 'claude') {
     // The prompt goes to stdin as a stream-json message, and permission prompts and questions come back as control requests.
     // In "ask" Orin shows the permission prompts; in the other modes it denies them, as the CLI does without a person.
     const permission = { ask: ['--permission-mode', 'default'], default: ['--permission-mode', 'default'], read: ['--permission-mode', 'plan'], auto: ['--permission-mode', 'acceptEdits'], full: ['--permission-mode', 'bypassPermissions'] }[mode];
-    return ['-p', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...permission, ...modelArgs, ...(pluginDir ? ['--plugin-dir', pluginDir] : []), ...(disabledSkills.length ? ['--settings', JSON.stringify({ skillOverrides: Object.fromEntries(disabledSkills.map(name => [name, 'off'])) })] : []), ...addDirs.flatMap(dir => ['--add-dir', dir]), ...(effort ? ['--effort', effort] : []), ...(sessionId ? ['--resume', sessionId] : []), ...(mcpConfig ? ['--mcp-config', mcpConfig] : []), ...(system ? ['--append-system-prompt', system] : []), ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []), ...(allowed.length ? ['--allowedTools', allowed.join(',')] : [])];
+    return ['-p', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...permission, ...modelArgs, ...(ephemeral ? ['--no-session-persistence'] : []), ...(pluginDir ? ['--plugin-dir', pluginDir] : []), ...(disabledSkills.length ? ['--settings', JSON.stringify({ skillOverrides: Object.fromEntries(disabledSkills.map(name => [name, 'off'])) })] : []), ...addDirs.flatMap(dir => ['--add-dir', dir]), ...(effort ? ['--effort', effort] : []), ...(sessionId ? ['--resume', sessionId] : []), ...(mcpConfig ? ['--mcp-config', mcpConfig] : []), ...(system ? ['--append-system-prompt', system] : []), ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []), ...(allowed.length ? ['--allowedTools', allowed.join(',')] : [])];
   }
   if (cli === 'codex') return codexServer.args(mode, mcpArgs);
   if (cli === 'copilot') {

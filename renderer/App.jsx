@@ -13,6 +13,7 @@ import { Viewer } from './components/Viewer.jsx';
 const Settings = lazy(() => import('./components/Settings.jsx'));
 // The terminal (xterm.js) loads when the Terminal page first opens.
 const TerminalView = lazy(() => import('./components/TerminalView.jsx'));
+const SkillsPage = lazy(() => import('./components/Skills.jsx'));
 const Market = lazy(() => import('./components/Market.jsx').then(m => ({ default: m.Market })));
 
 const MIN_PANE = 340; // px
@@ -61,7 +62,8 @@ export function App() {
   const terminal = useStore(s => s.ui.terminal);
   const market = useStore(s => s.ui.market);
   const sidebar = useStore(s => s.ui.sidebar);
-  const panel = useStore(s => s.ui.panel);
+  const skillsPage = useStore(s => s.ui.skillsPage);
+  const panel = useStore(s => !s.ui.skillsPage && s.ui.panel);
   const settings = useStore(s => s.ui.settings);
   const toast = useStore(s => s.toast);
   const focus = useStore(s => s.ui.focus);
@@ -87,7 +89,7 @@ export function App() {
   return (
     <div className={`app ${sidebar && !focus ? '' : 'no-sidebar'} ${panel && !focus ? 'with-panel' : ''} ${focus && threadId ? 'focus' : ''}`}>
       {sidebar && !focus ? <Sidebar /> : null}
-      <DetailsQuery.Provider value={details}><main className="main">{market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
+      <DetailsQuery.Provider value={details}><main className="main">{skillsPage ? <Suspense fallback={null}><SkillsPage /></Suspense> : market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
       {panel && !focus ? <SidePanel /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
       <SkillDraft />

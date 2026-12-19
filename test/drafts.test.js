@@ -41,3 +41,13 @@ test('drafts: an unreadable file starts empty with a warning', () => {
   assert.deepEqual(drafts.all([]), {});
   assert.match(drafts.warning, /could not be read/);
 });
+
+test('SK-R4 selected skills survive draft reload while trial approvals stay in memory', () => {
+  const dir = tmp(), file = path.join(dir, 'orin-drafts.json');
+  const options = { inbox: id => path.join(dir, id) };
+  const one = new Drafts(file, options);
+  const skills = [{ key: 'library:stable-id', name: 'review' }];
+  one.set('t1', { skills, trialId: 'transient' });
+  one.flush();
+  assert.deepEqual(new Drafts(file, options).all(['t1']), { t1: { text: '', files: [], skills } });
+});

@@ -94,7 +94,8 @@ test('skills: the library creates, copies, scopes, and removes skills; bad input
   assert.deepEqual(library.active('ws-a').map(s => s.name), ['pdf', 'weekly-report']);
   library.setScope('weekly-report', { all: true });
   library.toggle('weekly-report', 'ws-c', false);
-  assert.deepEqual(library.record('weekly-report').scope, { all: true, workspaces: [], off: ['ws-c'] });
+  assert.deepEqual(library.record('weekly-report').scope, { all: true, workspaces: [], off: [] });
+  assert.deepEqual(library.record('weekly-report').policy.paused, ['ws-c']);
   assert.deepEqual(library.active('ws-c').map(s => s.name), []);
   assert.deepEqual(library.active('ws-z').map(s => s.name), ['weekly-report']);
   // The records survive a restart; a removed workspace leaves every scope.
@@ -363,7 +364,7 @@ test('adoption reviews differences, retains matching copies once, and protects s
   assert.deepEqual((await delivery.cli(ws, 'claude')).disabledSkills, ['demo']);
   assert.ok((await delivery.cli(ws, 'codex')).disabledSkills.includes(path.join(agents, 'SKILL.md')));
   write(path.join(agents, 'edited'), 'keep');
-  await library.remove('demo');
+  await library.remove('demo', { includeAdopted: true });
   assert.ok(trashed.includes(claude));
   assert.ok(fs.existsSync(path.join(agents, 'edited')) && fs.existsSync(codex));
 });
@@ -532,4 +533,439 @@ test('Claude background replies keep aliases and count plugin skills separately'
   first.background().collect([call('orin:alpha')]);
   assert.equal(library.record('alpha').usage.count, 2);
   assert.equal(library.data.external['claude:plugin:other'].usage.count, 1);
+});
+
+test('SK-R1 migrates v1 once, retains exclusions and usage, and rolls back failed settings writes', () => {
+  const { library } = setup();
+  library.create('notes', 'Notes', 'w');
+  library.setScope('notes', { all: true, off: ['excluded'] });
+  library.recordUses('w', [{ name: 'notes' }]);
+  const old = library.data;
+  old.version = 1;
+  delete old.skills.notes.id;
+  delete old.skills.notes.policy;
+  old.skills.notes.routes.off.push('codex');
+  library.write();
+  const migrated = new SkillLibrary(library);
+  const { id, policy, usage } = migrated.record('notes');
+  assert.ok(id);
+  assert.equal(policy.models, 'all');
+  assert.equal(usage.count, 1);
+  assert.equal(migrated.active('excluded').length, 0);
+  assert.equal(migrated.active('w', 'codex').length, 0);
+  assert.equal(migrated.active('new', 'future').length, 1);
+  const reopened = new SkillLibrary(library);
+  assert.equal(reopened.record('notes').id, id);
+  const backups = fs.readdirSync(path.dirname(library.file)).filter(n => n.endsWith('.bak'));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(path.dirname(library.file), backups[0]))), old);
+  reopened.write = () => { throw new Error('No space'); };
+  assert.throws(() => reopened.configure('notes', { enabled: false }), /No space/);
+  assert.equal(reopened.record('notes').policy.enabled, true);
+});
+
+test('SK-R1 pausing, disabling and unassigning are independent of model selection', () => {
+  const { library } = setup();
+  library.create('notes', 'Notes', 'a');
+  const models = [{ connectionId: 'codex' }];
+  library.configure('notes', { scope: { workspaces: ['a', 'b'] }, models });
+  library.toggle('notes', 'a', false);
+  library.configure('notes', { enabled: false });
+  assert.equal(library.active('b').length, 0);
+  library.configure('notes', { enabled: true });
+  assert.equal(library.active('a').length, 0);
+  assert.equal(library.active('b').length, 1);
+  assert.deepEqual(library.record('notes').scope.workspaces, ['a', 'b']);
+  library.setScope('notes', { workspaces: [] });
+  assert.deepEqual(library.record('notes').policy.paused, []);
+  assert.deepEqual(library.record('notes').policy.models, models);
+  assert.equal(library.active('b').length, 0);
+  assert.throws(() => library.configure('notes', { models: [] }), /Choose/);
+  assert.throws(() => library.configure('notes', { models: [{ connectionId: 'api', model: '' }] }), /Invalid/);
+});
+
+test('SK-R1 universal skills follow future models, selected models gate menus, tools, CLI and slash expansion', async () => {
+  const { library, delivery, root } = setup();
+  const ws = { id: 'a', path: root };
+  library.create('notes', 'Notes', ws.id);
+  const allowed = { route: 'api', connectionId: 'one', model: 'm' };
+  const other = { ...allowed, connectionId: 'two' };
+  const slash = async target => commands.expand('/notes', root, target.route, await delivery.commandOptions(ws, target));
+  assert.match(await slash({ route: 'future', connectionId: 'new', model: 'future' }), /Write the steps/);
+  library.configure('notes', { models: [allowed, { connectionId: 'codex' }] });
+  for (const target of [other, { ...allowed, model: 'different' }, { ...allowed, model: '' }]) {
+    assert.equal(await delivery.api(ws, { target }), null);
+    assert.equal(await slash(target), null);
+  }
+  assert.match((await delivery.api(ws, { target: allowed })).catalog, /notes/);
+  const cli = route => delivery.cli(ws, route, false, null, { connectionId: route, model: 'new' });
+  assert.equal((await cli('codex')).addDirs.length, 1);
+  assert.equal((await cli('claude')).addDirs.length, 0);
+  library.configure('notes', { activation: 'manual', models: 'all' });
+  assert.equal((await cli('codex')).addDirs.length, 0);
+  assert.match(await slash({ route: 'claude', connectionId: 'claude-code' }), /Write the steps/);
+  assert.equal(await delivery.api(ws, { target: allowed }), null);
+  const requested = library.folder('notes');
+  assert.match((await delivery.api(ws, { target: allowed, requested })).catalog, /notes/);
+  library.configure('notes', { enabled: false });
+  assert.equal(await slash(allowed), null);
+  assert.equal(await delivery.api(ws, { target: allowed, requested }), null);
+});
+
+test('SK-R1 delete preserves originals and unrelated delivery copies and rejects stale installation IDs', async () => {
+  const { library, delivery, root, home } = setup();
+  library.placementHome = home;
+  const [original] = library.personalPaths('notes');
+  skill(path.dirname(original), 'notes', 'Notes');
+  library.adopt('notes', original, library.preview('notes', original));
+  const { id } = library.record('notes');
+  library.create('other', 'Other', 'a');
+  const { addDirs: [dir] } = await delivery.cli({ id: 'a', path: root }, 'codex');
+  assert.ok(fs.existsSync(path.join(dir, 'notes')));
+  await library.remove('notes', { id });
+  assert.ok(fs.existsSync(original));
+  assert.ok(fs.existsSync(path.join(dir, 'other')));
+  assert.ok(!fs.existsSync(path.join(dir, 'notes')));
+  library.create('notes', 'New', 'a');
+  await assert.rejects(library.remove('notes', { id }), /changed/);
+  assert.notEqual(library.record('notes').id, id);
+});
+
+test('SK-R2 bulk edits preserve independent scopes, exceptions, pauses and model choices', () => {
+  const { library } = setup();
+  const items = ['notes', 'review'].map(name => library.create(name, 'Steps', 'a'));
+  library.setScope('review', { all: true, off: ['b', 'c'] });
+  const apply = (action, value) => library.bulk(items, action, 'b', value);
+  apply('assign');
+  assert.deepEqual(library.record('notes').scope.workspaces, ['a', 'b']);
+  assert.deepEqual(library.record('review').scope.off, ['c']);
+  apply('pause');
+  apply('disable');
+  apply('models', [{ connectionId: 'codex' }]);
+  apply('manual');
+  apply('enable');
+  assert.equal(library.active('b').length, 0);
+  apply('resume');
+  assert.equal(library.active('b', 'codex', { connectionId: 'codex' }).length, 0);
+  assert.equal(library.active('b', 'codex', { connectionId: 'codex' }, true).length, 2);
+  assert.equal(library.active('b', 'claude', { connectionId: 'claude-code' }, true).length, 0);
+  apply('unassign');
+  assert.deepEqual(library.record('notes').scope.workspaces, ['a']);
+  assert.deepEqual(library.record('review').scope.off, ['c', 'b']);
+  apply('global');
+  assert.equal(library.active('future').length, 2);
+  apply('none');
+  apply('automatic');
+  apply('models', 'all');
+  assert.equal(library.active('a').length, 0);
+  assert.equal(new SkillLibrary(library).list().length, 2);
+});
+
+test('SK-R2 stale selection and failed writes leave every record intact', () => {
+  const { library } = setup();
+  const a = library.create('one', 'One', 'w');
+  const b = library.create('two', 'Two', 'w');
+  const before = library.list();
+  assert.throws(() => library.bulk([a, { ...b, id: 'stale' }], 'disable', 'w'), /changed/);
+  assert.throws(() => library.bulk([a, b], 'models', 'w', []), /Choose/);
+  assert.throws(() => library.bulk([a, a], 'disable', 'w'), /Duplicate/);
+  library.write = () => { throw new Error('Disk full'); };
+  assert.throws(() => library.bulk([a, b], 'disable', 'w'), /Disk full/);
+  assert.deepEqual(library.list(), before);
+  assert.deepEqual(new SkillLibrary(library).list(), before);
+});
+
+test('SK-R4 attaches multiple selected skills for one API turn and validates the current model', async () => {
+  const { root, library, delivery } = setup();
+  const fake = await fakeOpenAI();
+  try {
+    const store = new Store(path.join(root, 'data.json'));
+    const { runner, run } = runnerWith(root, store, delivery);
+    store.data.connections.push({ id: 'api', preset: 'custom', name: 'Fake', baseURL: fake.url });
+    const ws = store.addWorkspace(root);
+    const thread = store.addThread(ws.id, { connectionId: 'api', model: 'first', effort: '', mode: 'ask' });
+    library.setCatalog(runner.resolve('api').connection, false);
+    const refs = [];
+    for (const name of ['alpha', 'beta']) {
+      const record = library.create(name, 'Example skill', ws.id);
+      write(path.join(library.folder(name), 'SKILL.md'), `---\nname: ${name}\ndescription: Example skill\n---\nUnique ${name} instructions\n`);
+      library.configure(name, { activation: 'manual', models: [{ connectionId: 'api', model: 'first' }] });
+      refs.push('library:' + record.id);
+    }
+    await runner.startWithSkills(thread.id, { text: 'Review the plan', skills: refs });
+    const reply = await runner.done(thread.id);
+    const sent = JSON.stringify(fake.requests[0].messages);
+    assert.match(sent, /Unique alpha instructions/);
+    assert.match(sent, /Unique beta instructions/);
+    assert.equal(reply.native, undefined);
+    assert.equal(reply.usedSkills.length, 2);
+    assert.equal(thread.messages[0].prompt, undefined);
+    assert.ok(fake.requests[0].tools.some(tool => tool.function.name === 'orin__read_skill_file'));
+    await run(thread.id, 'Continue');
+    assert.doesNotMatch(JSON.stringify(fake.requests.at(-1).messages), /Unique (alpha|beta) instructions/);
+    store.update(thread.id, { model: 'second' });
+    await assert.rejects(runner.startWithSkills(thread.id, { text: 'Review again', skills: refs }), /unavailable/);
+    assert.equal(thread.messages.length, 4);
+  } finally { fake.server.close(); }
+});
+
+test('SK-R4 catalog trials keep the reviewed version only after a completed API reply', async () => {
+  const { SkillCatalog } = require('../electron/skill-catalog');
+  const { SkillInstaller } = require('../electron/skill-installer');
+  const { SkillTrials } = require('../electron/skill-trials');
+  const { root, library, delivery } = setup();
+  const fake = await fakeOpenAI();
+  try {
+    const store = new Store(path.join(root, 'data.json'));
+    const { runner, run } = runnerWith(root, store, delivery);
+    const installer = new SkillInstaller(library);
+    const trials = runner.trials = new SkillTrials(installer);
+    const catalog = new SkillCatalog(path.join(root, 'catalog.json'));
+    store.data.connections.push({ id: 'api', preset: 'custom', name: 'Fake', baseURL: fake.url });
+    const ws = store.addWorkspace(root);
+    const thread = store.addThread(ws.id, { connectionId: 'api', model: 'fake-model', effort: '', mode: 'ask' });
+    library.setCatalog(runner.resolve('api').connection, false);
+    const stage = await catalog.stage(installer, 'orin:code-review', '1');
+    const queued = trials.queue(stage.stageId, thread, stage.name);
+    assert.throws(() => trials.keep(queued.id, thread, true), /expired/);
+    assert.equal(library.list().length, 0);
+    await runner.startWithSkills(thread.id, { text: 'Review this draft', trialId: queued.id });
+    const reply = await runner.done(thread.id);
+    assert.match(JSON.stringify(fake.requests[0].messages), /Identify the intended behavior/);
+    assert.deepEqual(reply.skillTrial, queued);
+    assert.equal(library.list().length, 0);
+    await assert.rejects(runner.startWithSkills(thread.id, { text: 'Try again', trialId: queued.id }), /no longer available/);
+    await run(thread.id, 'Continue normally');
+    assert.doesNotMatch(JSON.stringify(fake.requests.at(-1).messages), /Identify the intended behavior/);
+    assert.equal(trials.keep(queued.id, thread, true), 'code-review');
+    assert.equal(library.record('code-review').scope.all, true);
+    assert.equal(installer.stages.has(stage.stageId), false);
+
+    const interrupted = await catalog.stage(installer, 'orin:debugging', '1');
+    const stopped = trials.queue(interrupted.stageId, thread, interrupted.name);
+    await runner.startWithSkills(thread.id, { text: 'Start and stop the trial', trialId: stopped.id });
+    const stoppedReply = runner.done(thread.id);
+    runner.stop(thread.id);
+    await stoppedReply;
+    assert.equal(trials.get(stopped.id, thread.id), null);
+    assert.equal(installer.stages.has(interrupted.stageId), false);
+
+    const second = await catalog.stage(installer, 'orin:debugging', '1');
+    const cancelled = trials.queue(second.stageId, thread, second.name);
+    trials.dismiss(cancelled.id, thread.id);
+    assert.equal(installer.stages.has(second.stageId), false);
+    await assert.rejects(runner.startWithSkills(thread.id, { text: 'Review', trialId: cancelled.id }), /no longer available/);
+  } finally { fake.server.close(); }
+});
+
+test('SK-R4 Claude trials use an isolated process and resume the original conversation afterward', async () => {
+  const { SkillCatalog } = require('../electron/skill-catalog');
+  const { SkillInstaller } = require('../electron/skill-installer');
+  const { SkillTrials } = require('../electron/skill-trials');
+  const { root, home, library, delivery } = setup();
+  const previousHome = process.env.HOME;
+  const binary = path.join(home, '.local/bin/claude');
+  fs.mkdirSync(path.dirname(binary), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fixtures/fake-claude-skills.cjs'), binary);
+  fs.chmodSync(binary, 0o755);
+  process.env.HOME = home;
+  try {
+    assert.equal(cli.cliPath('claude', true), binary);
+    const store = new Store(path.join(root, 'data.json'));
+    const { runner, run } = runnerWith(root, store, delivery);
+    const installer = new SkillInstaller(library);
+    const trials = runner.trials = new SkillTrials(installer);
+    const catalog = new SkillCatalog(path.join(root, 'catalog.json'));
+    const ws = store.addWorkspace(root);
+    const thread = store.addThread(ws.id, { connectionId: 'claude-code', model: 'claude-haiku-4-5', effort: '', mode: 'auto' });
+    await run(thread.id, 'Start the conversation');
+    const originalSession = thread.sessionId;
+    const before = JSON.parse(thread.messages.at(-1).parts[0].text);
+    const stage = await catalog.stage(installer, 'orin:code-review', '1');
+    const trial = trials.queue(stage.stageId, thread, stage.name);
+    await runner.startWithSkills(thread.id, { text: 'Review the change', trialId: trial.id });
+    const reply = await runner.done(thread.id);
+    const isolated = JSON.parse(reply.parts[0].text);
+    assert.notEqual(isolated.pid, before.pid);
+    assert.ok(isolated.args.includes('--no-session-persistence'));
+    assert.ok(!isolated.args.includes('--resume'));
+    assert.match(JSON.stringify(isolated.prompt), /Identify the intended behavior/);
+    assert.equal(thread.sessionId, originalSession);
+    assert.equal(thread.catchUp, 2);
+    await run(thread.id, 'Continue without the trial');
+    const resumed = JSON.parse(thread.messages.at(-1).parts[0].text);
+    assert.equal(resumed.pid, before.pid);
+    assert.equal(thread.sessionId, originalSession);
+    assert.equal(thread.catchUp, null);
+    trials.dismiss(trial.id, thread.id);
+    assert.ok(!installer.stages.has(stage.stageId));
+  } finally {
+    cli.closeAll();
+    process.env.HOME = previousHome;
+    cli.cliPath('claude', true);
+  }
+});
+
+test('SK-R5 collection membership stays separate from activation and installed files', async () => {
+  const { collectionView, saveCollection } = require('../electron/skill-groups');
+  const { SkillCatalog } = require('../electron/skill-catalog');
+  const { SkillInstaller } = require('../electron/skill-installer');
+  const { root, library } = setup();
+  const catalog = new SkillCatalog(path.join(root, 'catalog.json'));
+  const installer = new SkillInstaller(library);
+  const local = library.create('my-checklist', 'Release checks', 'a');
+  const ref = { catalogId: 'orin:code-review' };
+  const known = { skillId: new Set([local.id]), catalogId: new Set(catalog.items().map(item => item.id)) };
+  library.replaceGroups('collections', saveCollection([], { title: 'Release', members: [ref, ref, { skillId: local.id }] }, known));
+  const view = () => collectionView(library.data.collections, library.list(), catalog.view(library.list()).items);
+  assert.equal(view().at(-1).items.length, 2);
+  assert.deepEqual(library.active('a').map(item => item.name), ['my-checklist']);
+  const staged = await catalog.stage(installer, ref.catalogId, '1', { newOnly: true });
+  installer.install(staged.stageId, 'a', { name: 'my-review' });
+  assert.ok(view().at(-1).items.every(item => item.installation));
+  assert.throws(() => catalog.stage(installer, ref.catalogId, '1', { newOnly: true }), /already installed/);
+  await library.remove('my-checklist');
+  assert.deepEqual(new SkillLibrary(library).data.collections[0].members, [ref]);
+  library.replaceGroups('collections', []);
+  assert.equal(library.record('my-review').scope.workspaces[0], 'a');
+  assert.ok(view().every(item => item.curated));
+});
+
+test('SK-R5 ranks eligible variants consistently across CLI, API, and attached skills', async () => {
+  const { saveVariants } = require('../electron/skill-groups');
+  const { root, library, delivery } = setup();
+  const ws = { id: 'a', path: root };
+  const [portable, codex, exact] = ['review', 'review-codex', 'review-exact'].map(name => library.create(name, 'Review changes', ws.id));
+  library.configure(codex.name, { models: [{ connectionId: 'codex' }] });
+  library.configure(exact.name, { models: [{ connectionId: 'codex', model: 'narrow' }] });
+  const group = { title: 'Review', members: [portable.id, codex.id, exact.id] };
+  library.replaceGroups('variants', saveVariants([], group, library.byId()));
+  const saved = library.data.variants[0];
+  const api = { connectionId: 'new-api', model: 'future', route: 'api' };
+  const codexTarget = { connectionId: 'codex', model: 'narrow', route: 'codex' };
+  const available = async target => (await delivery.selectable(ws, target)).map(skill => [skill.name, skill.skillKey]);
+  const key = 'variant:' + saved.id;
+  assert.deepEqual(await available(api), [['review', key]]);
+  assert.deepEqual(await available(codexTarget), [['review-exact', key]]);
+  assert.deepEqual(await available({ ...codexTarget, model: '' }), [['review-codex', key]]);
+  const cliRun = await delivery.cli(ws, 'codex', false, null, codexTarget);
+  assert.deepEqual(fs.readdirSync(cliRun.addDirs[0]), ['review-exact']);
+  assert.deepEqual((await delivery.api(ws, { target: api })).skills.map(skill => skill.name), ['review']);
+  assert.equal((await delivery.selected(ws, codexTarget, [key]))[0].name, 'review-exact');
+  library.configure(exact.name, { activation: 'manual' });
+  assert.deepEqual((await delivery.cli(ws, 'codex', false, null, codexTarget)).addDirs, []);
+  assert.deepEqual(await available(codexTarget), [['review-exact', key]]);
+  const updated = { ...saved, preferred: portable.id };
+  library.replaceGroups('variants', saveVariants([saved], updated, library.byId()));
+  assert.deepEqual(await available(codexTarget), [['review', key]]);
+  library.toggle(portable.name, ws.id, false);
+  assert.deepEqual(await available(codexTarget), [['review-exact', key]]);
+  assert.deepEqual(await available(api), []);
+  assert.throws(() => saveVariants([saved], group, library.byId()), /already belongs/);
+  await library.remove(exact.name);
+  assert.deepEqual(library.data.variants[0].members, [portable.id, codex.id]);
+  await library.remove(codex.name);
+  assert.deepEqual(library.data.variants, []);
+  assert.equal(library.record(portable.name).id, portable.id);
+});
+
+test('SK-R5 portable drafts link atomically and reject a replacement original', async () => {
+  const { portable } = require('../electron/skill-drafts');
+  const { SkillInstaller } = require('../electron/skill-installer');
+  const { library } = setup();
+  const installer = new SkillInstaller(library);
+  const original = library.create('notes', 'Take notes', 'w');
+  const draft = portable(library, original.name);
+  const source = { kind: 'portable', original: draft.original, originalId: draft.originalId };
+  const reviewed = await installer.stage(source, null, draft.text);
+  const write = library.write.bind(library);
+  library.write = () => { throw new Error('Disk full'); };
+  assert.throws(() => installer.install(reviewed.stageId, 'w', { name: reviewed.name }), /Disk full/);
+  assert.deepEqual(library.data.variants, []);
+  assert.equal(library.list().length, 1);
+  library.write = write;
+  installer.install(reviewed.stageId, 'w', { name: reviewed.name });
+  assert.deepEqual(library.data.variants[0].members, [original.id, library.record(reviewed.name).id]);
+  await library.remove(original.name);
+  library.create(original.name, 'Other notes', 'w');
+  await assert.rejects(installer.stage(source, null, draft.text), /original skill changed/);
+  assert.equal(library.data.variants.length, 0);
+});
+
+test('SK-R6 recommendations use local manifest names and a bounded catalog reports shortening and omissions', async () => {
+  const { workspaceSignals, catalogPlan } = require('../electron/skill-insights');
+  const { root } = setup();
+  write(path.join(root, 'package.json'), 'Contents need not parse');
+  write(path.join(root, 'tests', 'example.js'), '');
+  fs.symlinkSync(path.join(root, 'tests'), path.join(root, 'docs'));
+  const signals = await workspaceSignals({ path: root, kind: 'code' });
+  assert.deepEqual(signals, [{ category: 'Development', files: ['package.json'] }, { category: 'Testing', files: ['tests'] }]);
+  assert.deepEqual(await workspaceSignals({ path: root, kind: 'chats' }), []);
+  const records = Array.from({ length: 10000 }, (_, index) => ({ name: 'item-' + index, description: 'x'.repeat(512), usage: index === 0 ? 10 : 0 }));
+  const result = catalogPlan(records, 30000);
+  assert.equal(result.budget, 2400);
+  assert.ok(result.chars <= result.budget);
+  assert.ok(result.shortened && result.dropped.length > 9900);
+  assert.ok(result.entries[0].includes('item-0'));
+  assert.ok(result.compacted.includes('item-0'));
+  assert.ok(!result.dropped.includes('item-0'));
+});
+
+test('SK-R6 same-name preferences are workspace specific and fall back to an eligible copy', async () => {
+  const { root, home, library, delivery } = setup();
+  const ws = { id: 'one', path: path.join(root, 'repo') };
+  const other = { ...ws, id: 'two' };
+  skill(path.join(ws.path, '.agents/skills'), 'review', 'Repo review');
+  skill(path.join(home, '.claude/skills'), 'review', 'Personal review');
+  const record = library.create('review', 'My review', ws.id);
+  library.configure(record.name, { scope: { all: true } });
+  const libraryKey = 'library:' + record.id;
+  const api = { route: 'api', connectionId: 'custom', model: 'model' };
+  const codex = { route: 'codex', connectionId: 'codex', model: 'model' };
+  const agy = { route: 'agy', connectionId: 'antigravity', model: 'model' };
+  const claude = { route: 'claude', connectionId: 'claude-code', model: 'model' };
+  assert.match((await delivery.selectable(ws, api))[0].description, /Repo/);
+  library.setSourceChoice(ws.id, 'review', libraryKey);
+  assert.match((await delivery.selectable(ws, api))[0].description, /My review/);
+  assert.match((await delivery.resolve(other, 'api', api))[0].description, /Repo/);
+  const native = await delivery.cli(ws, 'codex', false, null, codex);
+  assert.equal(native.addDirs.length, 1);
+  assert.ok(native.disabledSkills[0].endsWith('/review/SKILL.md'));
+  assert.ok((await delivery.cli(ws, 'claude', false, null, claude)).pluginDir);
+  const agyReport = await delivery.diagnostics(ws, agy, { automatic: true });
+  assert.equal(agyReport.entries[0].reason, 'native-collision');
+  assert.ok(agyReport.collisions[0].nativeLimit);
+  library.configure(record.name, { models: [{ connectionId: 'codex' }] });
+  assert.match((await delivery.resolve(ws, 'api', api))[0].description, /Repo/);
+  assert.equal((await delivery.diagnostics(ws, api, { automatic: true })).entries[0].reason, 'model');
+  library.configure(record.name, { activation: 'manual' });
+  assert.deepEqual((await delivery.cli(ws, 'codex', false, null, codex)).addDirs, []);
+  assert.match((await delivery.selectable(ws, codex))[0].description, /My review/);
+  assert.deepEqual(await delivery.resolve(ws, 'codex', codex), []);
+  library.configure(record.name, { activation: 'automatic' });
+  const worktree = { ...ws, path: path.join(root, 'worktree') };
+  skill(path.join(worktree.path, '.agents/skills'), 'review', 'Worktree review');
+  const repoCopy = (await delivery.inventory(ws)).find(copy => copy.kind === 'repository');
+  library.setSourceChoice(ws.id, 'review', delivery.sourceKey(ws, repoCopy));
+  assert.match((await delivery.selectable(worktree, codex))[0].description, /Worktree/);
+  library.setSourceChoice(ws.id, 'review', null);
+  assert.equal(new SkillLibrary(library).sourceChoice(ws.id, 'review'), undefined);
+});
+
+test('SK-R6 diagnostics distinguish manual use, catalog disabled and context budget', async () => {
+  const { root, library, delivery } = setup();
+  const ws = { id: 'a', path: root };
+  const target = { route: 'api', connectionId: 'api', model: 'fake' };
+  library.create('manual', 'Use explicitly', ws.id);
+  library.configure('manual', { activation: 'manual' });
+  for (let index = 0; index < 14; index++) library.create('long-' + index, 'x'.repeat(512), ws.id);
+  const report = await delivery.diagnostics(ws, target, { window: 24000, automatic: true });
+  assert.equal(report.entries.find(entry => entry.name === 'manual').reason, 'manual');
+  assert.ok(report.entries.some(entry => entry.reason === 'shortened'));
+  assert.ok(report.entries.some(entry => entry.reason === 'budget' && entry.selectable));
+  const live = await delivery.api(ws, { route: 'api', target, window: 24000 });
+  assert.deepEqual(report.plan.dropped, live.dropped);
+  const off = await delivery.diagnostics(ws, target, { automatic: false });
+  assert.equal(off.plan, null);
+  assert.ok(off.entries.some(entry => entry.reason === 'catalog-off' && entry.selectable));
 });

@@ -46,10 +46,12 @@ class SkillInstaller {
       if (draftText !== null) {
         if (typeof draftText !== 'string' || Buffer.byteLength(draftText) > 5 * 1024 * 1024) throw new Error('SKILL.md must be text up to 5 MB.');
         if (source.kind === 'portable') {
-          this.library.record(source.original);
-          const original = this.library.folder(source.original);
-          treeHash(original);
-          fs.cpSync(original, root, { recursive: true, verbatimSymlinks: true });
+          const original = this.library.record(source.original);
+          if (source.originalId && source.originalId !== original.id) throw new Error('The original skill changed. Open a new portable draft.');
+          stage.source.originalId = original.id;
+          const originalFolder = this.library.folder(source.original);
+          treeHash(originalFolder);
+          fs.cpSync(originalFolder, root, { recursive: true, verbatimSymlinks: true });
         }
         fs.writeFileSync(path.join(root, 'SKILL.md'), draftText);
         stage.folders = ['.'];
@@ -57,6 +59,9 @@ class SkillInstaller {
       if (update && source.kind === 'zip' && source.folder) {
         if (!stage.folders.includes(source.folder)) throw new Error('The original skill folder is missing from this archive.');
         return this.review(stage, stage.folders.indexOf(source.folder));
+      }
+      if (stage.source.catalogId && (stage.folders.length !== 1 || stage.folders[0] !== '.')) {
+        throw new Error('A catalog listing must point directly to one skill folder.');
       }
       if (!stage.folders.length) throw new Error('No SKILL.md found in the selected source.');
       if (stage.folders.length > 1) return { stageId, choices: stage.folders, title: 'Choose a skill folder' };
@@ -82,6 +87,7 @@ class SkillInstaller {
     const folder = path.join(dir, 'download', rel);
     if (stage.folders.some(x => x !== rel && (rel === '.' || x.startsWith(rel + '/')))) throw new Error('Choose one nested skill without other skills inside it.');
     const review = inspect(folder);
+    if (source.catalogName && review.fields.name !== source.catalogName) throw new Error('The downloaded skill name differs from the catalog listing.');
     if (source.market && review.files.some(f => /^(?:\.claude-plugin|\.codex-plugin|hooks|agents|\.mcp\.json|plugin\.json)(?:\/|$)/i.test(f.rel))) {
       throw new Error('Select a standalone skill folder without plugin hooks, agents or MCP servers.');
     }
@@ -99,7 +105,7 @@ class SkillInstaller {
     const diff = record ? changes(baseline, folder) : null;
     const activeHash = record && treeHash(active);
     const localDiff = record && activeHash !== record.hash ? changes(active, folder) : null;
-    Object.assign(stage, { folder, review, hash: treeHash(folder), activeHash, prior: record && JSON.stringify(version(record)) });
+    Object.assign(stage, { folder, review, hash: treeHash(folder), activeHash, installationId: record?.id, prior: record && JSON.stringify(version(record)) });
     const { fields, ...details } = review;
     return { stageId, ...details, source, name, folderName, update, diff, localDiff, previousCommit: record?.source.commit, priorScope: record?.scope };
   }
@@ -119,7 +125,7 @@ class SkillInstaller {
   }
   async check(name, force = false) {
     const record = this.library.record(name);
-    if (record.source.kind !== 'github') return;
+    if (record.source.kind !== 'github' || record.source.catalogId) return;
     if (!force && Date.now() - (record.checkedAt || 0) < day) return;
     const source = record.source;
     const sha = await resolveCommit(source, this.options);
@@ -134,12 +140,17 @@ class SkillInstaller {
       try { await this.check(name); } catch { /* Offline. Manual checks report the error. */ }
     }
   }
-  install(id, workspaceId, { name, allow, all } = {}) {
+  install(id, workspaceId, { name, allow, all, installOnly, models, activation } = {}) {
     const stage = this.stages.get(id);
     if (!stage?.review) throw new Error('Review this skill first.');
     if (typeof name !== 'string' || !NAME.test(name)) throw new Error('Choose a valid skill name.');
     const { folder, review, source, update, hash, dir } = stage;
     if (treeHash(folder) !== hash || JSON.stringify(inspect(folder).files) !== JSON.stringify(review.files)) throw new Error('The staged files changed. Review again.');
+    if (!update && source.catalogId) {
+      const installed = Object.values(this.library.data.skills).some(({ source: prior }) =>
+        prior?.catalogId === source.catalogId || (source.catalogKey && prior?.catalogKey === source.catalogKey));
+      if (installed) throw new Error('This catalog skill is already installed.');
+    }
     if (update && update !== name) throw new Error('An update must keep the installed name.');
     if (!update && this.library.data.skills[name]) throw new Error('This name is taken. Rename the skill or update it from its menu.');
     const text = approvedText(review, name, allow);
@@ -150,7 +161,7 @@ class SkillInstaller {
     const info = { source, hash: treeHash(next), upstreamHash: hash };
     if (update) {
       const record = this.library.record(name);
-      if (stage.prior !== JSON.stringify(version(record)) || treeHash(this.library.folder(name)) !== stage.activeHash) throw new Error('The installed version changed. Review again.');
+      if (stage.installationId !== record.id || stage.prior !== JSON.stringify(version(record)) || treeHash(this.library.folder(name)) !== stage.activeHash) throw new Error('The installed version changed. Review again.');
       this.replace(record, next, folder, info);
     } else {
       const upstream = path.join(this.library.dir, 'upstream', name);
@@ -158,7 +169,8 @@ class SkillInstaller {
       fs.mkdirSync(path.dirname(upstream), { recursive: true });
       try {
         copy(folder, upstream);
-        this.library.install(name, staging => fs.cpSync(next, staging, { recursive: true, verbatimSymlinks: true }), source, workspaceId, [], { upstreamHash: hash, all: all === true });
+        this.library.install(name, staging => fs.cpSync(next, staging, { recursive: true, verbatimSymlinks: true }), source, installOnly ? null : workspaceId, [], { upstreamHash: hash, all: !installOnly && all === true, models, activation,
+          portableFrom: source.kind === 'portable' ? source.originalId : null });
       } catch (error) { remove(upstream); throw error; }
     }
     this.discard(id);

@@ -40,15 +40,29 @@ const rank = (list, q) => {
   return list.filter(c => !q || c.name.toLowerCase().includes(q)).sort((a, b) => (b.name.toLowerCase().startsWith(q) ? 1 : 0) - (a.name.toLowerCase().startsWith(q) ? 1 : 0));
 };
 
-// Items for the open trigger. File commands load once per workspace; file searches run as the query changes.
-export function useMenuItems(open, workspaceId) {
+export function useCommands(open, workspaceId, { connectionId, model, id }) {
   const [commands, setCommands] = useState(null);
+  useEffect(() => {
+    setCommands(null);
+    if (!open) return;
+    let revision = 0;
+    const load = () => {
+      const current = ++revision;
+      call('commands:list', workspaceId, connectionId, model, id).catch(() => []).then(items => {
+        if (current === revision) setCommands(items);
+      });
+    };
+    load();
+    const unsubscribe = window.orin.on('skills-changed', load);
+    return () => { revision++; unsubscribe(); };
+  }, [open, workspaceId, connectionId, model, id]);
+  return commands;
+}
+
+export function useMenuItems(open, workspaceId, thread) {
+  const commands = useCommands(open?.kind === 'slash', workspaceId, thread);
   const [files, setFiles] = useState([]);
   const kind = open?.kind, query = open?.query ?? '';
-  useEffect(() => { setCommands(null); }, [workspaceId]);
-  useEffect(() => {
-    if (kind === 'slash' && !commands) call('commands:list', workspaceId).then(setCommands, () => setCommands([]));
-  }, [kind, commands, workspaceId]);
   useEffect(() => {
     if (kind !== 'mention' || !workspaceId) return;
     let live = true;

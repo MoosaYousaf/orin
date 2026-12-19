@@ -3,8 +3,8 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, ChartNoAxesCombined, FileDown, FileText, BookPlus } from 'lucide-react';
-import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket } from '../store.js';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, Sparkles, ChartNoAxesCombined, FileDown, FileText, BookPlus } from 'lucide-react';
+import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket, openSkills } from '../store.js';
 
 const LIMIT = 8;
 const ago = at => {
@@ -216,8 +216,9 @@ export function Sidebar() {
   useSortable(nav, { items: container => [...container.querySelectorAll(':scope > .ws[data-ws]')], filter: e => !!e.target.closest('.ws-head') && !e.target.closest('.ws-actions'),
     onDrop: (from, to) => reorderGroups(groups, groups[from], to) }, hold);
   const chats = workspaces.find(w => w.kind === 'chats');
-  const terminal = useStore(s => s.ui.terminal);
-  const market = useStore(s => s.ui.market);
+  const skills = useStore(s => s.ui.skillsPage);
+  const terminal = useStore(s => !s.ui.skillsPage && s.ui.terminal);
+  const market = useStore(s => !s.ui.skillsPage && s.ui.market);
   const pinned = listed.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
   const newProject = guard(async () => { const name = await askText('Project name'); if (name === null) return; const p = await call('project:create', name); openProject(p.id); });
   const newWorkspace = guard(async () => { const w = await call('workspace:choose'); if (w) setUi({ workspaceId: w.id }); });
@@ -254,6 +255,7 @@ export function Sidebar() {
       </nav>
       </Hold.Provider>
       <div className="sidebar-foot">
+        <button className={`foot-btn ${skills ? 'on' : ''}`} aria-current={skills ? 'page' : undefined} onClick={() => openSkills()}><Sparkles size={15} /> Skills</button>
         <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><ChartNoAxesCombined size={15} /> Market</button>
         <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>
           <SquareTerminal size={15} /> Terminal

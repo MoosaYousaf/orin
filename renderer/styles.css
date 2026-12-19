@@ -933,3 +933,11 @@ dialog.skill-review:not([open]) { display: none; }
 .skill-settings h3, .skill-settings p { width: 100%; }
 .skill-settings label { display: inline-flex; align-items: center; gap: 5px; }
 .skill-settings select, .skill-workspace select { max-width: 100%; background: var(--raised); color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 7px; }
+
+.composer-skills { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.skill-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--hover); font-size: 12px; overflow-wrap: anywhere; }
+.skill-chip:hover { background: var(--selected); }
+.skill-chip[data-unavailable=true], .skill-chip-warning { color: var(--warning); }
+.skill-chip-warning { flex-basis: 100%; font-size: 12px; }
+.skill-trial-result { margin-top: 10px; color: var(--text-2); font-size: 12px; }
+.skill-trial-result > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }

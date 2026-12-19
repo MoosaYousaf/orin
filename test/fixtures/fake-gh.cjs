@@ -23,6 +23,20 @@ else if (a === 'pr' && b === 'create') {
   chat: { entitlement: 200, remaining: 30, percent_remaining: 15, unlimited: false }, completions: { entitlement: 2000, remaining: 2000, percent_remaining: 100, unlimited: false },
   premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 0, unlimited: false } } }));
 else if (a === 'pr' && b === 'checkout') process.stdout.write('Switched\n');
+// Marketplace calls run against fixtures. No GitHub traffic leaves the smoke app.
+else if (a === 'api' && args.includes('--hostname') && args.at(-1) === 'user') {
+  process.stdout.write(JSON.stringify({ login: 'fixture-author', type: 'User', created_at: '2020-01-01T00:00:00Z' }));
+}
+else if (a === 'api' && args.includes('--input') && args.includes('repos/MoosaYousaf/orin/issues')) {
+  state.skillPost = JSON.parse(stdin);
+  fs.writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify(state));
+  process.stdout.write(JSON.stringify({ number: 42 }));
+}
+else if (a === 'api' && args.includes('repos/MoosaYousaf/orin/issues/31/reactions')) {
+  state.skillReaction = args.at(-1);
+  fs.writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify(state));
+  process.stdout.write('{}');
+}
 // The prompt market: likes are reactions, publishing opens an issue.
 else if (a === 'api' && args[1] === 'user') process.stdout.write('me\n');
 else if (a === 'api' && /\/reactions$/.test(args.at(-2) || '') && args.includes('--paginate')) process.stdout.write(JSON.stringify([{ id: 5, content: '+1', user: { login: 'me' } }]));

@@ -25,6 +25,11 @@ const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
 const { githubSource } = require('./skill-sources');
+const { SkillTrials } = require('./skill-trials');
+const { collectionView, saveCollection, saveVariants } = require('./skill-groups');
+const { workspaceSignals } = require('./skill-insights');
+const { SkillCommunity } = require('./skill-community');
+const { SkillCatalog } = require('./skill-catalog');
 const { SkillInstaller } = require('./skill-installer');
 const { portable, adaptation } = require('./skill-drafts');
 const { SkillLibrary } = require('./skill-library');
@@ -59,7 +64,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillTrials, skillCommunity, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -266,6 +271,12 @@ async function reveal(target, { file = false } = {}) {
   }
 }
 
+function skillWorkspace(id, threadId) {
+  const workspace = store.workspace(id);
+  const thread = threadId && store.data.threads.find(row => row.id === threadId && row.workspaceId === id);
+  return thread?.worktree ? { ...workspace, path: thread.worktree } : workspace;
+}
+
 function skillsChanged() { send('skills-changed', {}); }
 // The Skills panel's view of one workspace: library skills with their scope, the folders found on disk, and the meter.
 async function skillView(id) {
@@ -275,14 +286,14 @@ async function skillView(id) {
   const found = inventory.filter(f => !f.managed);
   const window = model => runner.catalog?.find(model)?.context || contextWindow(model);
   return {
-    library: skillLibrary.list().map(s => ({ name: s.name, description: s.description, path: s.path, source: s.source?.kind || 'folder', scope: s.scope,
+    library: skillLibrary.list().map(s => ({ id: s.id, policy: s.policy, adopted: s.placed.filter(c => c.adopted).map(c => c.path), name: s.name, description: s.description, path: s.path, source: s.source?.kind || 'folder', catalogId: s.source?.catalogId, compatibility: s.source?.compatibility, scope: s.scope,
       usage: s.usage, unused: !!workspace && skillLibrary.unused(s, workspace.id), scripts: fs.existsSync(path.join(s.path, 'scripts')),
       commit: s.source?.commit, available: s.available, rollback: !!s.previous,
       placed: s.placed.map(c => c.path), changed: s.placed.filter(c => !skillLibrary.unchanged(s, c)).map(c => c.path),
       agy: inventory.some(f => f.managed && f.name === s.name && f.readers.includes('agy')),
       active: workspace ? skillLibrary.isActive(s, workspace.id) : false, claudeName: names.get(s.name) || null, clash: found.some(f => f.name === s.name) })),
     catalogs: runner.connections().filter(c => c.kind !== 'cli').map(c => ({ id: c.id, name: c.name, enabled: skillLibrary.catalogEnabled(c) })),
-    canPlace: !!skillLibrary.placementHome, share: skillLibrary.data.share,
+    variantGroups: skillLibrary.data.variants, canPlace: !!skillLibrary.placementHome, share: skillLibrary.data.share,
     found: found.map(f => ({ usage: workspace && skillLibrary.data.external[skillLibrary.externalKey(f, workspace)]?.usage, active: f.active, kind: f.kind, source: f.source, readers: f.readers, name: f.name, description: f.description, path: f.path })),
     meter: workspace ? await skillDelivery.meter(workspace, window).catch(() => null) : null,
     workspaces: store.data.workspaces.map(w => ({ id: w.id, name: w.name, kind: w.kind })),
@@ -292,10 +303,11 @@ async function skillView(id) {
 
 // Serialize scope changes and Trash operations so a second request cannot reuse a pending placement.
 let pendingCopies = Promise.resolve();
-function changeCopies(change) {
+function changeCopies(change, { sync = true } = {}) {
   const job = pendingCopies.then(async () => {
     try {
       const result = await change();
+      if (!sync) return result;
       try {
         const conflicts = await skillLibrary.syncCopies();
         skillLibrary.sharingWarning = conflicts.length ? `Kept existing personal folders unchanged: ${conflicts.join(', ')}` : null;
@@ -305,6 +317,14 @@ function changeCopies(change) {
   });
   pendingCopies = job.catch(() => {});
   return job;
+}
+
+async function communityView(refresh) {
+  return {
+    ...await skillCommunity.list({ refresh, records: Object.values(skillLibrary.data.skills) }),
+    share: skillLibrary.data.share,
+    feeds: skillCatalog.sources()
+  };
 }
 
 const handlers = {
@@ -324,6 +344,7 @@ const handlers = {
     for (const run of planner.list()) if (run.workspaceId === id && !['applied', 'discarded'].includes(run.state)) await planner.discard(run.id);
     await Promise.all(threadIds.map(threadId => files.remove(threadId)));
     for (const thread of store.data.threads.filter(t => t.workspaceId === id)) await compare.remove(thread).catch(() => {});
+    for (const threadId of threadIds) skillTrials.forgetThread(threadId);
     store.removeWorkspace(id);
     skillLibrary.forgetWorkspace(id);
     fs.rmSync(path.join(app.getPath('userData'), 'Skills', 'delivery', id), { recursive: true, force: true });
@@ -445,7 +466,7 @@ const handlers = {
     if (thread.task != null && open(planner.runs.get(thread.runId))) throw new Error('This engineer works for a planner run. Apply or discard the run first.');
     // A planner conversation takes its open runs with it: their engineers stop and their worktrees and branches go.
     for (const run of planner.list(id)) if (open(run)) await planner.discard(run.id);
-    runner.endBackground(id); await compare.remove(thread).catch(() => {}); store.removeThread(id); drafts.remove(id); files.remove(id).catch(() => {}); changed();
+    runner.endBackground(id); skillTrials.forgetThread(id); await compare.remove(thread).catch(() => {}); store.removeThread(id); drafts.remove(id); files.remove(id).catch(() => {}); changed();
   },
   'thread:rewind': async (id, messageId, options) => { const result = await runner.rewind(id, messageId, options); changed(); send('thread-changed', { threadId: id }); if (options?.code) send('git-changed', store.thread(id).workspaceId); return result; },
   'thread:fork': (id, messageId) => { const branch = store.fork(id, messageId); changed(); return branch.id; },
@@ -455,7 +476,8 @@ const handlers = {
   'compare:changes': id => compare.changes(id),
   'compare:apply': async id => { const result = await compare.apply(id); if (result.applied) send('git-changed', store.thread(id).workspaceId); changed(); return result; },
   'thread:settings': (id, next) => { runner.setThreadSettings(id, next); changed(); send('thread-changed', { threadId: id }); },
-  'run:send': (id, message) => runner.start(id, message),
+  'run:send': (id, message) => message?.skills?.length || message?.trialId
+    ? runner.startWithSkills(id, message) : runner.start(id, message),
   'run:stop': id => runner.stop(id),
   'run:stop-task': (id, taskId) => runner.stopTask(id, taskId),
   'run:approve': (approvalId, decision) => runner.answer(approvalId, decision),
@@ -576,6 +598,105 @@ const handlers = {
   // Skills: the library (Orin's own copies, with a scope per skill) and the skill folders found on disk.
   skills: id => skillView(id),
   'skills:list': id => skillView(id),
+  'skill-community:list': refresh => communityView(refresh === true),
+  'skill-community:prepare': input => skillCommunity.prepare(input),
+  'skill-community:publish': id => skillCommunity.publish(id),
+  'skill-community:react': async (number, action) => {
+    await skillCommunity.reaction(number, action);
+    return communityView(true);
+  },
+  'skill-community:upstream': () => skillCommunity.upstream(),
+  'skill-community:upstream-review': (name, commit) => skillCommunity.stageUpstream(skillInstaller, name, commit),
+  'skill-community:review': (number, url) => skillCommunity.stage(skillInstaller, number, url),
+  'skills:collections': () => {
+    const records = skillLibrary.list();
+    const listings = skillCatalog.view(records).items;
+    return { collections: collectionView(skillLibrary.data.collections, records, listings), variants: skillLibrary.data.variants,
+      library: records.map(({ id, name, policy, description, source }) => ({ id, name, description, models: policy.models, compatibility: source?.compatibility })),
+      listings: listings.map(({ id, title, installed }) => ({ id, title, installed })), share: skillLibrary.data.share };
+  },
+  'skills:collection-save': change => changeCopies(() => {
+    const known = { skillId: new Set(skillLibrary.byId().keys()), catalogId: new Set(skillCatalog.items().map(item => item.id)) };
+    skillLibrary.replaceGroups('collections', saveCollection(skillLibrary.data.collections, change, known));
+  }),
+  'skills:collection-delete': id => changeCopies(() => {
+    skillLibrary.replaceGroups('collections', skillLibrary.data.collections.filter(collection => collection.id !== id));
+  }),
+  'skills:collection-review': (id, version) => skillCatalog.stage(skillInstaller, id, version, { newOnly: true }),
+  'skills:variants-save': change => changeCopies(() => {
+    skillLibrary.replaceGroups('variants', saveVariants(skillLibrary.data.variants, change, skillLibrary.byId()));
+  }),
+  'skills:variants-remove': id => changeCopies(() => {
+    skillLibrary.replaceGroups('variants', skillLibrary.data.variants.filter(group => group.id !== id));
+  }),
+  'skills:discover': async workspaceId => ({
+    ...skillCatalog.view(Object.values(skillLibrary.data.skills)),
+    share: skillLibrary.data.share,
+    signals: workspaceId ? await workspaceSignals(store.workspace(workspaceId)) : []
+  }),
+  'skills:diagnostics': async (id, connectionId, model, threadId) => {
+    const workspace = skillWorkspace(id, threadId);
+    const { connection } = runner.resolve(connectionId);
+    const target = runner.skillTarget(connection.id, typeof model === 'string' ? model : '');
+    const selectedModel = target.model;
+    return skillDelivery.diagnostics(workspace, target, {
+      window: selectedModel ? runner.catalog?.find(selectedModel)?.context || contextWindow(selectedModel) : 0,
+      automatic: skillLibrary.catalogEnabled(connection)
+    });
+  },
+  'skills:source-choice': (id, name, key, threadId) => changeCopies(async () => {
+    const workspace = skillWorkspace(id, threadId);
+    const collision = (await skillDelivery.collisions(workspace)).find(item => item.name === name);
+    if (!collision || (key !== null && !collision.copies.some(copy => copy.key === key))) throw new Error('The copies changed. Open diagnostics again.');
+    skillLibrary.setSourceChoice(workspace.id, name, key);
+  }, { sync: false }),
+  'skills:feed-add': async url => { await skillCatalog.add(url); skillsChanged(); },
+  'skills:feed-remove': async url => { await skillCatalog.remove(url); skillsChanged(); },
+  'skills:feed-refresh': async url => {
+    const result = await skillCatalog.refresh(url);
+    skillsChanged();
+    return result;
+  },
+  'skills:bookmark': (id, on) => skillCatalog.bookmark(id, on === true),
+  'skills:catalog-review': (id, version) => skillCatalog.stage(skillInstaller, id, version),
+  'skills:trial-queue': (stage, name, workspaceId, threadId) => {
+    const workspace = store.workspace(workspaceId);
+    skillTrials.review(stage, name);
+    const existing = threadId && store.thread(threadId);
+    const thread = existing?.workspaceId === workspace.id && !existing.planner
+      ? existing : handlers['thread:new'](workspace.id);
+    return { ...skillTrials.queue(stage, thread, name), threadId: thread.id };
+  },
+  'skills:trial-status': (id, threadId) => {
+    const thread = store.thread(threadId);
+    const entry = skillTrials.get(id, threadId);
+    if (!entry) return 'expired';
+    if (entry.state !== 'queued') return entry.state;
+    try { return skillTrials.status(id, thread, runner.skillTarget(thread.connectionId, thread.model)); }
+    catch { return 'unavailable'; }
+  },
+  'skills:trial-dismiss': (id, threadId) => skillTrials.dismiss(id, threadId),
+  'skills:trial-keep': (id, threadId, all) => changeCopies(() => skillTrials.keep(id, store.thread(threadId), all)),
+  'skills:recent': workspaceId => {
+    const workspace = store.workspace(workspaceId);
+    const names = new Map();
+    for (const skill of Object.values(skillLibrary.data.skills)) {
+      const last = skill.usage?.byWorkspace?.[workspace.id]?.last;
+      if (last) names.set('library:' + skill.id, last);
+    }
+    for (const group of skillLibrary.data.variants) {
+      const last = group.members.map(id => names.get('library:' + id) || '').sort().at(-1);
+      if (last) names.set('variant:' + group.id, last);
+    }
+    return Object.fromEntries(names);
+  },
+  'skills:targets': () => runner.connections().map(c => {
+    const models = new Map(runner.models(c.id).filter(m => m.id).map(m => [m.id, m.label || m.id]));
+    for (const thread of store.data.threads) {
+      if (thread.connectionId === c.id && thread.model && !models.has(thread.model)) models.set(thread.model, thread.model);
+    }
+    return { id: c.id, name: c.name, models: Array.from(models, ([id, label]) => ({ id, label })) };
+  }),
   'skills:create': (id, name, description) => { skillLibrary.create(name, description, store.workspace(id).id); skillsChanged(); },
   'skills:catalog': (id, enabled) => {
     const connection = runner.connections().find(c => c.id === id && c.kind !== 'cli');
@@ -583,14 +704,10 @@ const handlers = {
     skillLibrary.setCatalog(connection, enabled);
     skillsChanged();
   },
-  'skills:prune': (id, names) => {
-    const changed = skillLibrary.prune(store.workspace(id).id, Array.isArray(names) ? names : []);
-    skillsChanged();
-    return changed;
-  },
+  'skills:prune': (id, names) => changeCopies(() => skillLibrary.prune(store.workspace(id).id, Array.isArray(names) ? names : [])),
   'skills:draft': async (threadId, messageId) => ({ text: await runner.draftSkill(threadId, messageId), share: skillLibrary.data.share }),
   'skills:portable': name => portable(skillLibrary, String(name)),
-  'skills:review-draft': (text, original) => skillInstaller.stage(original ? { kind: 'portable', original: String(original) } : { kind: 'conversation' }, null, text),
+  'skills:review-draft': (text, original, originalId) => skillInstaller.stage(original ? { kind: 'portable', original: String(original), originalId } : { kind: 'conversation' }, null, text),
   'skills:adapt': async (workspaceId, name) => {
     skillLibrary.record(String(name));
     const { id } = handlers['thread:new'](workspaceId);
@@ -615,7 +732,11 @@ const handlers = {
   'skills:choose': (id, index) => skillInstaller.choose(id, index),
   'skills:stage-file': (id, index) => skillInstaller.previewFile(id, index),
   'skills:discard': id => skillInstaller.discard(id),
-  'skills:install': (id, ws, options) => changeCopies(() => skillInstaller.install(id, store.workspace(ws).id, options)),
+  'skills:install': (id, ws, options) => changeCopies(async () => {
+    const workspace = store.workspace(ws);
+    await skillCommunity.verifyReview(skillInstaller.stages.get(id)?.source);
+    return skillInstaller.install(id, workspace.id, options);
+  }),
   'skills:check-updates': async name => {
     const sha = await skillInstaller.check(String(name), true);
     skillsChanged();
@@ -630,19 +751,42 @@ const handlers = {
     skillLibrary.toggleExternal(skill, workspace, !!on);
     skillsChanged();
   },
-  'skills:preview': (name, folder) => skillLibrary.preview(String(name), String(folder)),
-  'skills:adopt': (name, folder, reviewed) => changeCopies(() => skillLibrary.adopt(String(name), String(folder), reviewed)),
+  'skills:import': async (id, folder) => {
+    const found = await skillDelivery.inventory(store.workspace(id));
+    const skill = found.find(s => !s.managed && s.path === folder);
+    if (!skill) throw new Error('This source is no longer available.');
+    const review = await skillInstaller.stage({ kind: 'folder', path: fs.realpathSync(skill.path) });
+    return { ...review, independent: true };
+  },
+  'skills:bulk': (id, items, action, value) => changeCopies(() => skillLibrary.bulk(items, action, store.workspace(id).id, value)),
   'skills:share': on => changeCopies(() => {
     if (!skillLibrary.placementHome) throw new Error('Personal copies require the installed app.');
     skillLibrary.data.share = !!on;
     skillLibrary.write();
   }),
   'skills:scope': (name, scope) => changeCopies(() => skillLibrary.setScope(String(name), { all: !!scope?.all, workspaces: (scope?.workspaces || []).filter(id => store.data.workspaces.some(w => w.id === id)), off: (scope?.off || []).filter(id => store.data.workspaces.some(w => w.id === id)) })),
-  'skills:toggle': (id, name, on) => { skillLibrary.toggle(String(name), store.workspace(id).id, !!on); skillsChanged(); },
-  'skills:remove': name => changeCopies(() => skillLibrary.remove(String(name))),
+  'skills:policy': (name, id, { enabled, activation, models, scope }) => changeCopies(() => {
+    const record = skillLibrary.record(String(name));
+    if (id !== record.id) throw new Error('The installation changed. Reopen skill settings.');
+    if (scope) {
+      if (typeof scope.all !== 'boolean' || !Array.isArray(scope.workspaces) || !Array.isArray(scope.off)) throw new Error('Invalid workspace scope.');
+      for (const ws of [...scope.workspaces, ...scope.off]) store.workspace(ws);
+    }
+    return skillLibrary.configure(record.name, { ...record.policy, id, scope,
+      enabled: enabled === undefined ? record.policy.enabled : enabled,
+      activation: activation === undefined ? record.policy.activation : activation,
+      models: models === undefined ? record.policy.models : models });
+  }),
+  'skills:toggle': (id, name, on) => changeCopies(() => skillLibrary.toggle(String(name), store.workspace(id).id, !!on)),
+  'skills:remove': (name, id, includeAdopted) => changeCopies(() => skillLibrary.remove(String(name), { id, includeAdopted: !!id && includeAdopted === true })),
   'skills:reveal': name => reveal(skillLibrary.folder(String(name))),
   // The / menu lists file commands and skills; the @ menu searches the workspace files.
-  'commands:list': async id => commands.list(id ? store.workspace(id).path : null, id ? await skillDelivery.commandOptions(store.workspace(id)) : {}),
+  'commands:list': async (id, connectionId, model, threadId) => {
+    if (!id) return commands.list(null);
+    const workspace = skillWorkspace(id, threadId);
+    const target = connectionId ? runner.skillTarget(connectionId, model) : undefined;
+    return commands.list(workspace.path, await skillDelivery.commandOptions(workspace, target));
+  },
   'files:search': (id, query) => commands.searchFiles(store.workspace(id).path, String(query || '').slice(0, 200)),
   'git:status': id => git.status(store.workspace(id).path),
   'git:diff': (id, file, options) => git.diff(store.workspace(id).path, file, options || {}),
@@ -792,12 +936,19 @@ app.whenReady().then(() => {
   skillLibrary = new SkillLibrary({ dir: skillsDir, placementHome: app.isPackaged && !process.env.ORIN_USER_DATA ? os.homedir() : null, file: path.join(app.getPath('userData'), 'orin-skills.json'),
     // Tests and smoke runs delete instead, so a throwaway library does not fill the user's Trash.
     trash: devEnv('ORIN_SKILLS_NO_TRASH') ? folder => fs.promises.rm(folder, { recursive: true, force: true }) : folder => shell.trashItem(folder) });
+  skillCommunity = new SkillCommunity({
+    file: path.join(app.getPath('userData'), 'orin-skill-community.json'),
+    run: (args, options) => github.gh(os.homedir(), args, options),
+    base: () => devEnv('ORIN_SKILL_COMMUNITY_BASE') || 'https://api.github.com'
+  });
+  skillCatalog = new SkillCatalog(path.join(app.getPath('userData'), 'orin-skill-catalog.json'));
   skillInstaller = new SkillInstaller(skillLibrary, { gh: args => github.gh(os.homedir(), args, { timeout: 15000 }) });
+  skillTrials = new SkillTrials(skillInstaller);
   const checkSkills = () => skillInstaller.checkDaily().then(skillsChanged).catch(() => {});
   checkSkills();
   setInterval(checkSkills, 24 * 60 * 60 * 1000).unref();
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
-  runner = new Runner({ store, secrets, mcp, send, audit, files, limits, skills: skillDelivery, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  runner = new Runner({ store, secrets, mcp, send, audit, files, limits, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });
   planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } } });
   runner.planner = planner;

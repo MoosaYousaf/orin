@@ -1,0 +1,41 @@
+name: Community skill moderation
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  schedule:
+    - cron: '38 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: skill-gate-${{ github.event.issue.number || 'reconcile' }}
+  cancel-in-progress: false
+
+jobs:
+  moderate:
+    if: github.event_name != 'issues' || startsWith(github.event.issue.title, 'Skill: ') || contains(github.event.issue.body, '<!-- orin-skill-v1 -->') || contains(github.event.issue.labels.*.name, 'skill') || contains(github.event.issue.labels.*.name, 'skill-reported')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/skill-gate.cjs
+            electron/skill-community-format.js
+            electron/skills.js
+          sparse-checkout-cone-mode: false
+      - name: Review submission
+        if: github.event_name == 'issues'
+        run: node scripts/skill-gate.cjs issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Reconcile listings and reports
+        if: github.event_name != 'issues'
+        run: node scripts/skill-gate.cjs reconcile
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -71,11 +71,32 @@ const ghBin = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-gh-'));
 fs.copyFileSync(path.join(__dirname, '../test/fixtures/fake-gh.cjs'), path.join(ghBin, 'gh')); fs.chmodSync(path.join(ghBin, 'gh'), 0o755);
 process.env.PATH = `${ghBin}${path.delimiter}${process.env.PATH}`;
 // The prompt market reads open issues from a fake GitHub API (main reads ORIN_PROMPT_MARKET_BASE at each list).
+const { bodyOf: communityBody } = require('../electron/skill-community-format');
+const communitySha = 'a'.repeat(40);
+const communityUrl = 'https://github.com/fixture/examples/tree/' + communitySha + '/skills/smoke-skill';
+const communityManifest = { url: communityUrl, name: 'smoke-skill', title: 'Review releases', description: 'Check notes for missing upgrade steps.',
+  category: 'Writing', compatibility: 'all' };
+const communityText = '---\nname: smoke-skill\ndescription: Review release notes\n---\nRead the changelog.\n';
+const communityIssue = { number: 31, title: 'Skill: ' + communityManifest.title, body: communityBody(communityManifest), state: 'open',
+  labels: [{ name: 'skill' }], created_at: new Date().toISOString(), user: { login: 'fixture-author' }, reactions: { '+1': 2 } };
 const fakeGitHub = require('node:http').createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
+  const state = JSON.parse(fs.readFileSync(process.env.FAKE_GH_STATE, 'utf8'));
+  const issue = { ...communityIssue, reactions: { '+1': state.skillReaction === 'content=+1' ? 3 : 2 } };
+  const community = req.url.startsWith('/repos/MoosaYousaf/orin/issues?labels=skill') ? [issue]
+    : req.url === '/repos/MoosaYousaf/orin/issues/31' ? issue
+    : req.url === '/repos/fixture/examples' ? { private: false, stargazers_count: 12, created_at: '2020-01-01T00:00:00Z' }
+    : req.url.startsWith('/repos/anthropics/skills/commits/') ? { sha: communitySha }
+    : req.url.startsWith('/repos/anthropics/skills/contents/skills?') ? [{ type: 'dir', name: 'publisher-fixture' }]
+    : req.url.startsWith('/repos/fixture/examples/commits/') ? { sha: communitySha }
+    : req.url.startsWith('/repos/fixture/examples/contents/skills/smoke-skill/SKILL.md?') ? {
+      type: 'file', size: Buffer.byteLength(communityText), encoding: 'base64', content: Buffer.from(communityText).toString('base64')
+    } : null;
+  if (community) { res.end(JSON.stringify(community)); return; }
   res.end(JSON.stringify(req.url.startsWith('/repos/MoosaYousaf/orin/issues?labels=prompt') ? [{ number: 21, title: 'Prompt: Explain a stack trace', body: '<!-- orin-prompt -->\n```text\nExplain this stack trace step by step.\n```', html_url: 'https://github.com/MoosaYousaf/orin/issues/21', user: { login: 'sam' }, reactions: { '+1': 2 } }] : []));
 });
-fakeGitHub.listen(0, '127.0.0.1', () => { process.env.ORIN_PROMPT_MARKET_BASE = `http://127.0.0.1:${fakeGitHub.address().port}`; });
+fakeGitHub.listen(0, '127.0.0.1', () => { process.env.ORIN_PROMPT_MARKET_BASE = `http://127.0.0.1:${fakeGitHub.address().port}`;
+  process.env.ORIN_SKILL_COMMUNITY_BASE = process.env.ORIN_PROMPT_MARKET_BASE; });
 process.env.FAKE_GH_LOG = path.join(ghBin, 'log'); process.env.FAKE_GH_STATE = path.join(ghBin, 'state.json');
 fs.writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify({ pr: { number: 12, title: 'Parse breaking changes from the changelog', url: 'https://github.com/example/orin/pull/12', state: 'OPEN', isDraft: false, reviewDecision: 'CHANGES_REQUESTED', headRefName: 'feature/parser', baseRefName: 'main', author: { login: 'me' }, updatedAt: '2026-10-29T00:00:00Z' } }));
 // Fixed plan limits: the session window is fine, the week is near its cap.
@@ -460,7 +481,11 @@ app.whenReady().then(async () => {
     const skillRow = `${find('.skills-panel .skills li', 'smoke-notes')}`;
     const skillFolder = path.join(process.env.ORIN_USER_DATA, 'Skills', 'library', 'smoke-notes');
     await click(win, '.topbar [title="Skills"]');
+    await clickText(win, '.panel .btn', 'Manage my skills');
     await until(win, `!!document.querySelector('.skills-panel [aria-label="Add skill"]')`, 'the Skills panel shows the library');
+    await win.webContents.executeJavaScript(`${find('.skills-panel .skills li', 'smoke-repo')}.querySelector('.external-skill .btn').click()`);
+    await until(win, `document.querySelector('.skill-review')?.textContent.includes('independent copy')`, 'external skills open a review');
+    await clickText(win, '.skill-review .btn', 'Cancel');
     await click(win, '.skills-panel [aria-label="Workspace smoke-repo on in this workspace"]');
     await until(win, `${find('.skills-panel .skills li', 'smoke-repo')}?.textContent.includes('Antigravity still loads')`, 'turning off a repository skill explains Antigravity coverage');
     await until(win, `window.orin.invoke('commands:list', 'w1').then(items => !items.some(item => item.name === 'smoke-repo'))`, 'disabled repository skills leave the command menu');
@@ -473,20 +498,136 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('form.dialog .dialog-title')?.textContent.startsWith('Description')`, 'Create asks for a description');
     await win.webContents.insertText('Write release notes from the changelog.');
     await clickText(win, '.dialog .btn', 'OK');
-    await until(win, `${skillRow}?.querySelector('.badge')?.textContent === 'This workspace' && ${skillRow}.querySelector('.skill-cover').textContent.includes('Codex and Antigravity')`, 'the new skill applies to this workspace');
+    await until(win, `${skillRow}?.querySelector('.badge')?.textContent === 'This workspace' && ${skillRow}.querySelector('.skill-cover').textContent.includes('All models')`, 'the new skill applies to this workspace');
     if (!fs.readFileSync(path.join(skillFolder, 'SKILL.md'), 'utf8').includes('description: "Write release notes from the changelog."')) throw new Error('The created skill has no SKILL.md');
     await shot(win, '1c-skills');
+    await click(win, '[aria-label="Back from Skills"]');
+    await until(win, `!!${find('.quick-skill', '/smoke-notes')}`, 'quick panel offers current skills');
+    await clickText(win, '.sidebar-foot .foot-btn', 'Skills');
+    await until(win, `!!${skillRow}`, 'the sidebar opens My Skills');
+    await click(win, '[aria-label="Select visible Orin skills"]');
+    await clickText(win, '.library-bulk button', 'Actions');
+    await clickText(win, '.menu-item', 'Disable everywhere');
+    await until(win, `${skillRow}?.textContent.includes('Disabled everywhere')`, 'bulk disable preserves assignments');
+    await clickText(win, '.my-skills button', 'Enable again');
+    await until(win, `${skillRow}?.querySelector('[role="switch"]')?.checked`, 'global enable restores availability');
+    await click(win, '[aria-label="Select visible Orin skills"]');
+    await clickText(win, '.library-tabs button', 'Disabled');
+    await until(win, `!!document.querySelector('.library-empty') && !document.querySelector('.library-bulk')`, 'filter clears selection');
+    await clickText(win, '.library-tabs button', 'All');
     await click(win, '.skills-panel [aria-label="smoke-notes on in this workspace"]');
-    await until(win, `${skillRow}?.classList.contains('off') && ${skillRow}.querySelector('.badge').textContent === 'No workspace'`, 'the skill turns off in this workspace');
+    await until(win, `${skillRow}?.classList.contains('off') && ${skillRow}.querySelector('.badge').textContent === 'Paused here'`, 'the skill turns off in this workspace');
     await click(win, '.skills-panel [aria-label="smoke-notes on in this workspace"]');
     await until(win, `!${skillRow}?.classList.contains('off') && ${skillRow}.querySelector('.badge').textContent === 'This workspace'`, 'the skill turns on again');
     await click(win, '.skills-panel [aria-label="More for smoke-notes"]');
-    await clickText(win, '.menu .menu-item', 'Remove');
-    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Remove smoke-notes?'`, 'Remove asks first');
+    await clickText(win, '.menu .menu-item', 'Workspaces and models');
+    await until(win, `${skillRow}?.querySelector('.skill-settings')?.textContent.includes('All models, including future models')`, 'all models is available');
+    await clickText(win, '.skills-panel .skill-settings label', 'All models, including future models');
+    await until(win, `!!${find('.skills-panel .skill-settings option', 'Codex · All models')}`, 'available connections load');
+    await win.webContents.executeJavaScript(`(() => {
+      const pick = document.querySelector('[aria-label="Add a model or connection"]');
+      pick.value = [...pick.options].find(o => o.textContent === 'Codex · All models').value;
+      pick.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await clickText(win, '.skills-panel .skill-settings button', 'Save');
+    await until(win, `${skillRow}?.textContent.includes('Selected models')`, 'the policy is saved');
+    await until(win, `Promise.all(['claude-code','codex'].map(c => window.orin.invoke('commands:list','w1',c,'future').then(items => items.some(i => i.name === 'smoke-notes')))).then(([a,b]) => !a && b)`, 'composer respects model selection');
+    await click(win, '.skills-panel [aria-label="More for smoke-notes"]');
+    await clickText(win, '.menu .menu-item', 'Delete skill');
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Delete smoke-notes?'`, 'Remove asks first');
     await clickText(win, '.dialog .btn', 'Move to Trash');
     await until(win, `!${skillRow} && !!document.querySelector('.skills-panel')`, 'the removed skill leaves the panel');
     const skillRecords = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-skills.json'), 'utf8')).skills;
     if (fs.existsSync(skillFolder) || skillRecords['smoke-notes']) throw new Error('Remove left the skill folder or its record');
+    await clickText(win, '.skills-nav button', 'Discover');
+    await until(win, `!!document.querySelector('[aria-label="Get Code Review"]')`, 'Discover has bundled skills');
+    await shot(win, '1d-skill-discover');
+    await click(win, '[aria-label="Get Code Review"]');
+    await clickText(win, '.catalog-details .btn', 'Try once');
+    await until(win, `document.querySelector('.skill-review[open] .dialog-title')?.textContent === 'Review one-time trial'`, 'Discover trial requires review');
+    await click(win, '.skill-review .primary');
+    await until(win, `!!document.querySelector('[aria-label="Remove trial code-review"]')`, 'reviewed trial appears as a chip');
+    await click(win, '[aria-label="Remove trial code-review"]');
+    await until(win, `!document.querySelector('[aria-label="Remove trial code-review"]')`, 'trial chip can be dismissed');
+    await clickText(win, '.sidebar-foot .foot-btn', 'Skills');
+    await clickText(win, '.skills-nav button', 'Discover');
+    await until(win, `!!document.querySelector('[aria-label="Save Code Review"]')`, 'Discover reopened');
+    await click(win, '[aria-label="Save Code Review"]');
+    await until(win, `document.querySelector('[aria-label="Save Code Review"]')?.getAttribute('aria-pressed') === 'true'`, 'catalog bookmarks persist');
+    await click(win, '[aria-label="Get Code Review"]');
+    await until(win, `document.querySelector('.catalog-details[open]')?.textContent.includes('All models')`, 'skill details show model compatibility');
+    await clickText(win, '.catalog-details .btn', 'Review and install');
+    await until(win, `document.querySelector('.skill-review[open] article h1')?.textContent === 'Code Review'`, 'bundled skills open the standard review');
+    const catalogSkill = path.join(process.env.ORIN_USER_DATA, 'Skills/library/code-review/SKILL.md');
+    if (fs.existsSync(catalogSkill)) throw new Error('Catalog review installed a skill before approval');
+    await click(win, '.skill-review .primary');
+    await until(win, `document.querySelector('[aria-label="Details for Code Review"]')?.textContent === 'Installed'`, 'catalog reflects approved installation');
+    await clickText(win, '.skills-nav button', 'My Skills');
+    await until(win, `!!document.querySelector('[aria-label="More for code-review"]')`, 'catalog install appears in My Skills');
+    await click(win, '[aria-label="Back from Skills"]');
+    if (!await win.webContents.executeJavaScript(`!!document.querySelector('.quick-skill')`)) {
+      if (!await win.webContents.executeJavaScript(`!!document.querySelector('[aria-label="Find available skills"]')`)) await click(win, '.topbar [title="Skills"]');
+    }
+    await until(win, `!!${find('.quick-skill', '/code-review')}`, 'installed skill is available in quick access');
+    await clickText(win, '.quick-skill', '/code-review');
+    await until(win, `!!document.querySelector('[aria-label="Remove skill code-review"]')`, 'quick access adds a removable skill chip');
+    await click(win, '[aria-label="Remove skill code-review"]');
+    await clickText(win, '.panel .btn', 'Manage my skills');
+    await until(win, `!!document.querySelector('[aria-label="More for code-review"]')`, 'return to the library');
+    await clickText(win, '.skills-nav button', 'Collections');
+    await until(win, `!!${find('.collection-card h2', 'Build and Ship')}`, 'Skills shows curated collections');
+    await shot(win, '1e-skill-collections');
+    await clickText(win, '.collections-page button', 'Review 4 to install');
+    await clickText(win, '.collection-batch button', 'Review skill');
+    await until(win, `document.querySelector('.skill-review[open] article h1')?.textContent === 'Project Plan'`, 'batch opens standard skill review');
+    await click(win, '.skill-review .primary');
+    await until(win, `document.querySelector('.collection-batch strong')?.textContent.includes('2 of 4')`, 'batch advances after approval');
+    await clickText(win, '.collection-batch button', 'Finish batch');
+    await clickText(win, '.collections-page button', 'New collection');
+    await until(win, `!!document.querySelector('.collection-editor input[required]')`, 'collection editor opens');
+    await win.webContents.executeJavaScript(`document.querySelector('.collection-editor input[required]').focus()`);
+    await win.webContents.insertText('Smoke collection');
+    await clickText(win, '.collection-choices label', 'code-review');
+    await clickText(win, '.collection-editor .primary', 'Save collection');
+    await until(win, `!!${find('.collection-card h2', 'Smoke collection')}`, 'custom collection is saved');
+    await clickText(win, '.skills-nav button', 'My Skills');
+    await until(win, `!!document.querySelector('[aria-label="More for code-review"]')`, 'return to My Skills after batch');
+    await click(win, '[aria-label="More for code-review"]');
+    await clickText(win, '.menu .menu-item', 'Make a copy for other models');
+    await until(win, `!!document.querySelector('.skill-editor')`, 'portable variant draft opens');
+    await click(win, '.skill-review .primary');
+    await until(win, `document.querySelector('.skill-review')?.textContent.includes('as a variant')`, 'review explains variant linking');
+    await click(win, '.skill-review .primary');
+    await until(win, `!!document.querySelector('[aria-label="More for code-review-portable"]')`, 'portable version is installed');
+    await clickText(win, '.skills-nav button', 'Collections');
+    await until(win, `!!${find('.variant-members li', 'code-review-portable')}`, 'portable version is linked as a variant');
+    await clickText(win, '.variant-section button', 'Edit variants');
+    await until(win, `!!document.querySelector('.variant-section select')`, 'variant preference picker opens');
+    await clickText(win, '.variant-section .collection-editor button', 'Cancel');
+    await win.webContents.executeJavaScript(`Promise.all(['project-plan','code-review-portable'].map(name => window.orin.invoke('skills:remove', name)))`);
+    await clickText(win, '.skills-nav button', 'My Skills');
+    await until(win, `!!document.querySelector('.skills-panel [aria-label="Add skill"]')`, 'My Skills opens after checking variants');
+    const duplicate = path.join(folder, '.agents/skills/code-review');
+    fs.mkdirSync(duplicate, { recursive: true });
+    fs.writeFileSync(path.join(duplicate, 'SKILL.md'), '---\nname: code-review\ndescription: Repository review fixture.\n---\n');
+    await clickText(win, '.skills-nav button', 'Diagnostics');
+    await until(win, `!!document.querySelector('[aria-label="Source for code-review"]')`, 'diagnostics finds same-name workspace skills');
+    await win.webContents.executeJavaScript(`(() => {
+      const select = document.querySelector('[aria-label="Source for code-review"]');
+      select.value = Array.from(select.options).find(option => option.value.startsWith('library:')).value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await until(win, `document.querySelector('.diagnostic-collision')?.textContent.includes('Composer uses') &&
+      document.querySelector('.diagnostic-collision')?.textContent.includes('Skills/library/code-review')`, 'source preference chooses the Orin copy');
+    await until(win, `window.orin.invoke('commands:list', 'w1', 'codex', '').then(rows => rows.some(row => row.name === 'code-review' && row.source === 'Library'))`, 'composer uses the same source preference');
+    await shot(win, '1f-skill-diagnostics');
+    await clickText(win, '.diagnostic-collision button', 'Reset preference');
+    await until(win, `document.querySelector('.diagnostic-collision')?.textContent.includes('.agents/skills/code-review') &&
+      !document.querySelector('.diagnostic-collision button')`, 'reset restores automatic priority');
+    fs.rmSync(duplicate, { recursive: true });
+    await clickText(win, '.skills-nav button', 'My Skills');
+    await until(win, `!!document.querySelector('.skills-panel [aria-label="Add skill"]')`, 'library opens after diagnostics');
+    await win.webContents.executeJavaScript(`window.orin.invoke('skills:remove', 'code-review')`);
     const reviewedFile = path.join(process.env.ORIN_USER_DATA, 'Skills/library/review-notes/SKILL.md');
     await click(win, '.skills-panel [aria-label="Add skill"]');
     await clickText(win, '.menu .menu-item', 'From folder');
@@ -517,6 +658,39 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.skill-rename input')?.value === 'review-notes-portable'`, 'portable copy goes through review');
     await clickText(win, '.skill-review .btn', 'Cancel');
     await win.webContents.executeJavaScript(`window.orin.invoke('skills:remove', 'review-notes')`);
+    await clickText(win, '.skills-nav button', 'Community');
+    await until(win, `!!document.querySelector('[aria-label="View community skill Review releases"]')`, 'Community shows approved GitHub issues');
+    await shot(win, '1g-skill-community');
+    await clickText(win, '.community-sources .btn', 'Browse Anthropic skills');
+    await until(win, `document.querySelector('.community-upstream')?.textContent.includes('publisher-fixture')`, 'community browses the pinned publisher directory');
+    await click(win, '[aria-label="View community skill Review releases"]');
+    await clickText(win, '.community-dialog .btn', 'Like ·');
+    await until(win, `!!document.querySelector('.community-confirm')`, 'reaction offers a public confirmation');
+    await clickText(win, '.community-confirm .primary', 'Like this skill');
+    await until(win, `document.querySelector('.community-dialog')?.textContent.includes('Like · 3')`, 'confirmed like updates the issue');
+    await clickText(win, '.community-dialog .btn', 'Close');
+    await clickText(win, '.skill-community .btn', 'Submit a skill');
+    await click(win, '[aria-label="Community skill URL"]');
+    await win.webContents.executeJavaScript(`(() => {
+      const form = document.querySelector('.community-dialog form');
+      for (const [selector, value] of [['input[type=url]', ${JSON.stringify(communityUrl)}], ['input:not([type=url])', 'Smoke test publication'], ['textarea', 'Check a release for missing upgrade instructions.']]) {
+        const field = form.querySelector(selector);
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    })()`);
+    await clickText(win, '.community-dialog .primary', 'Preview submission');
+    await until(win, `document.querySelector('.community-preview')?.textContent.includes('Smoke test publication')`, 'public issue preview shows the exact body');
+    if (JSON.parse(fs.readFileSync(process.env.FAKE_GH_STATE, 'utf8')).skillPost) throw new Error('Preview posted a public issue');
+    await clickText(win, '.community-dialog .primary', 'Post public issue');
+    await until(win, `document.querySelector('.skill-community')?.textContent.includes('Submitted for moderation')`, 'publishing follows explicit approval');
+    const posted = JSON.parse(fs.readFileSync(process.env.FAKE_GH_STATE, 'utf8')).skillPost;
+    if (posted.title !== 'Skill: Smoke test publication' || !posted.body.includes(communitySha)) throw new Error('Fixture received a post that differs from the preview');
+    await click(win, '[aria-label="View community skill Review releases"]');
+    await clickText(win, '.community-dialog .btn', 'Report');
+    await clickText(win, '.community-confirm .primary', 'Report this skill');
+    await until(win, `!document.querySelector('[aria-label="View community skill Review releases"]')`, 'confirmed report hides the listing');
+    await click(win, '[aria-label="Back from Skills"]');
     await click(win, '.topbar [title="Skills"]');
     fs.writeFileSync(path.join(folder, 'report.md'), '# Report\n');
     await clickText(win, '.thread-row', 'Quarterly table');
@@ -759,7 +933,7 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.settings .field input')].some(input => input.value === 'https://mcp.openmarket.xyz/') && document.querySelector('.settings .check input[type="checkbox"]')?.checked === true`, 'OpenMarket preset uses the MCP endpoint with OAuth');
     await shot(win, '4-connectors');
     await clickText(win, '.settings-nav button', 'Skills');
-    await until(win, `!!document.querySelector('.settings [aria-label="Filter skills"]')`, 'settings show skill usage filters');
+    await until(win, `!!${find('.settings .btn', 'Manage my skills')}`, 'settings link to the skill library');
     await clickText(win, '.settings-nav button', 'General');
     await until(win, `[...document.querySelectorAll('.settings .segmented')][0] && [...document.querySelectorAll('.settings .segmented')][0].textContent === 'DarkLightSystem' && !document.querySelector('.palette')`, 'appearance has dark, light, and system and no palettes');
     await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Overseer') && [...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Engineers') && !document.querySelector('.settings').textContent.includes('Haiku 5.5 + rules') && document.querySelectorAll('.overseer-models .check').length > 0`, 'Overseer settings list the engineer models, with no router choice');

@@ -26,11 +26,11 @@ function unwrap(text) {
 }
 
 function portable(library, name) {
-  library.record(name);
+  const original = library.record(name);
   const { fields, body } = inspect(library.folder(name));
   for (const key of ['context', 'agent', 'model', 'effort', 'hooks', 'shell', 'paths', 'allowed-tools']) delete fields[key];
   fields.name = name.slice(0, 55).replace(/-$/, '') + '-portable';
-  return { original: name, text: '---\n' + YAML.stringify(fields, { lineWidth: 0 }) + '---\n' + body };
+  return { original: name, originalId: original.id, text: '---\n' + YAML.stringify(fields, { lineWidth: 0 }) + '---\n' + body };
 }
 
 function flags(text) {

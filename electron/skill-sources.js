@@ -174,7 +174,8 @@ async function materialize(source, root, options = {}) {
   if (source.kind === 'folder') copyFolder(source.path, root);
   else if (source.kind === 'zip') await unzip(localFile(source.path, LIMITS.bytes), root);
   else if (source.kind === 'github') {
-    source.commit = await resolveCommit(source, options);
+    source.commit = source.catalogVersion === source.ref && /^[a-f0-9]{40}$/.test(source.ref)
+      ? source.ref : await resolveCommit(source, options);
     const data = await (options.get || download)(`https://codeload.github.com/${source.repo}/tar.gz/${source.commit}`, LIMITS.bytes);
     await untar(data, root, source.subdir);
   } else throw new Error('Unknown skill source.');

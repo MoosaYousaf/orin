@@ -76,16 +76,16 @@ test('GitHub pins commits, filters paths, checks daily, compares original source
   const first = await installer.stage(source);
   assert.deepEqual(first.files.map(f => f.rel), ['SKILL.md']);
   installer.install(first.stageId, 'w', { name: 'notes', all: true, allow: { hooks: true } });
-  library.toggle('notes', 'except', false);
   library.data.share = true;
   await library.syncCopies();
+  library.toggle('notes', 'except', false);
   const check = rev => {
     const r = library.record('notes');
     assert.equal(r.source.commit, rev.repeat(40));
     assert.match(read(), new RegExp('version ' + rev));
     assert.equal(r.placed.length, 2);
     assert.ok(r.placed.every(c => treeHash(c.path) === r.hash && c.hash === r.hash));
-    assert.deepEqual(r.scope.off, ['except']);
+    assert.deepEqual(r.policy.paused, ['except']);
   };
   check('a');
   revision = 'b';
@@ -216,4 +216,24 @@ test('a GitHub URL uses a validated API commit when gh is unavailable', async t 
   assert.throws(() => installer.previewFile(review.stageId, '../other'), /missing/);
   installer.discard(review.stageId);
   assert.throws(() => installer.previewFile(review.stageId, 0), /missing/);
+});
+
+test('SK-R1 reviewed installs apply model selection before sharing and support install only', async t => {
+  const { root, installer, file, library } = setup(t);
+  file('notes/SKILL.md', skill('Instructions'));
+  const source = { kind: 'folder', path: path.join(root, 'notes') };
+  library.data.share = true;
+  const first = await installer.stage(source);
+  const models = [{ connectionId: 'codex', model: 'selected' }];
+  installer.install(first.stageId, 'here', { name: 'notes', models, all: true });
+  await library.syncCopies();
+  assert.deepEqual(library.record('notes').placed, []);
+  assert.equal(library.active('future', 'codex', models[0]).length, 1);
+  const second = await installer.stage(source);
+  installer.install(second.stageId, 'here', { name: 'saved', installOnly: true, activation: 'manual' });
+  assert.deepEqual(library.record('saved').scope.workspaces, []);
+  assert.equal(library.record('saved').policy.activation, 'manual');
+  const third = await installer.stage(source);
+  assert.throws(() => installer.install(third.stageId, 'here', { name: 'invalid', models: [] }), /Choose/);
+  assert.ok(!fs.existsSync(library.folder('invalid')));
 });

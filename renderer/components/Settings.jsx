@@ -1,4 +1,4 @@
-import { SkillsPanel } from './SidePanel.jsx';
+import { AdvancedSkills } from './Skills.jsx';
 import { useEffect, useState } from 'react';
 import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, BookOpen } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askConfirm } from '../store.js';
@@ -395,7 +395,7 @@ function GeneralPane() {
 
 function SkillSettings() {
   const workspaces = useStore(s => s.app.workspaces);
-  const current = useStore(s => s.ui.workspaceId);
+  const current = useStore(s => s.ui.skillsPage || s.ui.workspaceId);
   const [selected, setSelected] = useState(current);
   const workspaceId = workspaces.find(w => w.id === selected)?.id || workspaces[0]?.id;
   return <>
@@ -403,7 +403,7 @@ function SkillSettings() {
     <label className="skill-workspace">Workspace <select value={workspaceId} onChange={e => setSelected(e.target.value)}>
       {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
     </select></label>
-    {workspaceId && <SkillsPanel key={workspaceId} workspaceId={workspaceId} settings />}
+    {workspaceId && <AdvancedSkills key={workspaceId} workspaceId={workspaceId} />}
   </>;
 }
 
