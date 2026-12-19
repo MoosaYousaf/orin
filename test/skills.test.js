@@ -823,7 +823,7 @@ test('SK-R5 collection membership stays separate from activation and installed f
   const staged = await catalog.stage(installer, ref.catalogId, '1', { newOnly: true });
   installer.install(staged.stageId, 'a', { name: 'my-review' });
   assert.ok(view().at(-1).items.every(item => item.installation));
-  assert.throws(() => catalog.stage(installer, ref.catalogId, '1', { newOnly: true }), /already installed/);
+  await assert.rejects(() => catalog.stage(installer, ref.catalogId, '1', { newOnly: true }), /already installed/);
   await library.remove('my-checklist');
   assert.deepEqual(new SkillLibrary(library).data.collections[0].members, [ref]);
   library.replaceGroups('collections', []);

@@ -170,14 +170,60 @@ function marketplace(file) {
   return entries;
 }
 
+async function downloadFolder(source, root, options = {}) {
+  const files = source.files;
+  if (files.length > LIMITS.files) throw new Error('Skill exceeds 1,000 files, 5 MB per file or 20 MB total.');
+  const seen = new Set();
+  let plannedBytes = 0;
+  for (const entry of files) {
+    const name = relative(entry?.path);
+    const key = name.normalize('NFC').toLowerCase();
+    if (seen.has(key)) throw new Error(`Duplicate file: ${name}`);
+    seen.add(key);
+    const size = Number(entry?.size) || 0;
+    if (size < 0 || size > LIMITS.file || (plannedBytes += size) > LIMITS.bytes) {
+      throw new Error('Skill exceeds 1,000 files, 5 MB per file or 20 MB total.');
+    }
+  }
+  const get = options.get || download;
+  const encode = rel => rel.split('/').map(encodeURIComponent).join('/');
+  const prefix = source.subdir ? encode(source.subdir) + '/' : '';
+  let downloadedBytes = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < files.length) {
+      const entry = files[next++];
+      const name = entry.path;
+      const url = `https://raw.githubusercontent.com/${source.repo}/${source.commit}/${prefix}${encode(name)}`;
+      const data = Buffer.from(await get(url, LIMITS.file));
+      if (data.length > LIMITS.file || (downloadedBytes += data.length) > LIMITS.bytes) {
+        throw new Error('Skill exceeds 1,000 files, 5 MB per file or 20 MB total.');
+      }
+      const target = path.join(root, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, data, { flag: 'wx', mode: 0o600 });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, files.length) }, worker));
+}
+
 async function materialize(source, root, options = {}) {
   if (source.kind === 'folder') copyFolder(source.path, root);
   else if (source.kind === 'zip') await unzip(localFile(source.path, LIMITS.bytes), root);
   else if (source.kind === 'github') {
-    source.commit = source.catalogVersion === source.ref && /^[a-f0-9]{40}$/.test(source.ref)
-      ? source.ref : await resolveCommit(source, options);
-    const data = await (options.get || download)(`https://codeload.github.com/${source.repo}/tar.gz/${source.commit}`, LIMITS.bytes);
-    await untar(data, root, source.subdir);
+    const hasFiles = Array.isArray(source.files);
+    try {
+      source.commit = source.catalogVersion === source.ref && /^[a-f0-9]{40}$/.test(source.ref)
+        ? source.ref : await resolveCommit(source, options);
+      if (hasFiles) {
+        await downloadFolder(source, root, options);
+      } else {
+        const data = await (options.get || download)(`https://codeload.github.com/${source.repo}/tar.gz/${source.commit}`, LIMITS.bytes);
+        await untar(data, root, source.subdir);
+      }
+    } finally {
+      if (hasFiles) delete source.files;
+    }
   } else throw new Error('Unknown skill source.');
   return walk(root).filter(f => path.basename(f.rel) === 'SKILL.md').map(f => path.dirname(f.rel));
 }

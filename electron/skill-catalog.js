@@ -72,9 +72,10 @@ const revisionKey = source => JSON.stringify([source.repo, source.subdir, source
 
 // A failed source keeps its last successful index. Feeds never supply skill bodies.
 class SkillCatalog {
-  constructor(file, get = fetchFeed) {
+  constructor(file, get = fetchFeed, market = null) {
     this.file = file;
     this.get = get;
+    this.market = market;
     this.data = { feeds: {}, saved: [] };
     this.pending = Promise.resolve();
     try {
@@ -146,7 +147,11 @@ class SkillCatalog {
   }
 
   items() {
-    return [...starter, ...Object.values(this.data.feeds).flatMap(feed => feed.items)];
+    return [
+      ...starter,
+      ...Object.values(this.data.feeds).flatMap(feed => feed.items),
+      ...(this.market ? this.market.items() : [])
+    ];
   }
 
   item(id) {
@@ -169,15 +174,29 @@ class SkillCatalog {
     return Object.entries(this.data.feeds).map(([url, { name, at, items }]) => ({ url, name, at, count: items.length }));
   }
 
-  view(records) {
+  decorate(listings, records) {
     const installed = new Map(records.filter(r => r.source?.catalogId).map(r => [r.source.catalogId, r]));
     const installedRevisions = new Map(records.filter(r => r.source?.catalogKey).map(r => [r.source.catalogKey, r]));
     const saved = new Set(this.data.saved);
-    const unique = new Map();
-    for (const { markdown, source, ...item } of this.items()) {
+    return listings.map(({ markdown, source, ...item }) => {
       const key = source ? revisionKey(source) : item.id;
       const record = installed.get(item.id) || installedRevisions.get(key);
-      const listing = { ...item, installed: record?.name, saved: saved.has(item.id), imported: record?.source.catalogVersion };
+      return {
+        ...item,
+        installed: record?.name,
+        saved: saved.has(item.id),
+        imported: record?.source.catalogRevision ?? record?.source.catalogVersion
+      };
+    });
+  }
+
+  view(records) {
+    const raw = this.items();
+    const decorated = this.decorate(raw, records);
+    const unique = new Map();
+    for (let i = 0; i < raw.length; i++) {
+      const key = raw[i].source ? revisionKey(raw[i].source) : raw[i].id;
+      const listing = decorated[i];
       const existing = unique.get(key);
       if (!existing || (!existing.installed && listing.installed) || (!existing.installed && !existing.saved && listing.saved)) unique.set(key, listing);
     }
@@ -188,20 +207,26 @@ class SkillCatalog {
     };
   }
 
-  stage(installer, id, version, { newOnly = false } = {}) {
+  async stage(installer, id, version, { newOnly = false } = {}) {
     const item = this.item(id);
     if (item.version !== version) throw new Error('The catalog listing changed. Reopen its details before installing.');
+    const revision = item.revision ?? version;
     const origin = {
-      catalogId: id, catalogVersion: version, catalogKey: item.source ? revisionKey(item.source) : item.id,
+      catalogId: id, catalogVersion: version, catalogRevision: revision,
+      catalogKey: item.source ? revisionKey(item.source) : item.id,
       publisher: item.publisher, compatibility: item.compatibility, catalogName: item.name
     };
     const installed = Object.values(installer.library.data.skills).find(record => record.source?.catalogId === id);
     if (newOnly && (installed || Object.values(installer.library.data.skills).some(record => record.source?.catalogKey === origin.catalogKey))) {
       throw new Error('This skill is already installed.');
     }
-    if (installed?.source.catalogVersion === version) throw new Error('This catalog revision is already installed.');
+    if (installed && (installed.source.catalogRevision ?? installed.source.catalogVersion) === revision) {
+      throw new Error('This catalog revision is already installed.');
+    }
     if (!item.source) return installer.stage({ kind: 'bundled', ...origin }, installed?.name, item.markdown);
-    return installer.stage({ ...item.source, ...origin, market: true }, installed?.name);
+    const next = { ...item.source, ...origin, market: true };
+    if (item.market) next.files = await this.market.files(item);
+    return installer.stage(next, installed?.name);
   }
 }
 

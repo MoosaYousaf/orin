@@ -9,7 +9,7 @@ const tar = require('tar-stream');
 const YAML = require('yaml');
 const { SkillLibrary, treeHash } = require('../electron/skill-library');
 const { SkillInstaller } = require('../electron/skill-installer');
-const { githubSource } = require('../electron/skill-sources');
+const { githubSource, materialize } = require('../electron/skill-sources');
 
 function setup(t, options) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orin-review-')));
@@ -236,4 +236,52 @@ test('SK-R1 reviewed installs apply model selection before sharing and support i
   const third = await installer.stage(source);
   assert.throws(() => installer.install(third.stageId, 'here', { name: 'invalid', models: [] }), /Choose/);
   assert.ok(!fs.existsSync(library.folder('invalid')));
+});
+
+test('skill source: folder-only download fetches each file at the pinned commit', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-folder-dl-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const commit = 'a'.repeat(40);
+  const requested = [];
+  const source = {
+    kind: 'github',
+    repo: 'acme/skills',
+    ref: commit,
+    catalogVersion: commit,
+    subdir: 'skills/pdf',
+    files: [{ path: 'SKILL.md', size: 60 }, { path: 'scripts/a.py', size: 10 }]
+  };
+  const body = {
+    [`https://raw.githubusercontent.com/acme/skills/${commit}/skills/pdf/SKILL.md`]: Buffer.from('---\nname: pdf\ndescription: PDFs\n---\n'),
+    [`https://raw.githubusercontent.com/acme/skills/${commit}/skills/pdf/scripts/a.py`]: Buffer.from('print(1)\n')
+  };
+  await materialize(source, root, {
+    get: async url => {
+      requested.push(url);
+      if (!body[url]) throw new Error('Unexpected URL: ' + url);
+      return body[url];
+    }
+  });
+  assert.deepEqual(requested.sort(), Object.keys(body).sort());
+  assert.equal(requested.some(u => u.includes('codeload.github.com')), false);
+  assert.ok(fs.existsSync(path.join(root, 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(root, 'scripts/a.py')));
+  assert.equal(source.files, undefined);
+});
+
+test('skill source: folder-only download refuses unsafe paths and oversized folders before downloading', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-folder-bad-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let called = false;
+  const get = async () => { called = true; return Buffer.alloc(0); };
+  const commit = 'a'.repeat(40);
+  await assert.rejects(materialize({
+    kind: 'github', repo: 'acme/skills', ref: commit, catalogVersion: commit, subdir: 'skills/pdf',
+    files: [{ path: '../x', size: 1 }]
+  }, root, { get }), /Unsafe/);
+  await assert.rejects(materialize({
+    kind: 'github', repo: 'acme/skills', ref: commit, catalogVersion: commit, subdir: 'skills/pdf',
+    files: [{ path: 'big.bin', size: 20 * 1024 * 1024 + 1 }]
+  }, root, { get }), /exceeds/);
+  assert.equal(called, false);
 });

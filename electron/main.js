@@ -27,7 +27,7 @@ const { Speech, localeFor } = require('./speech');
 const { githubSource } = require('./skill-sources');
 const { SkillTrials } = require('./skill-trials');
 const { collectionView, saveCollection, saveVariants } = require('./skill-groups');
-const { workspaceSignals } = require('./skill-insights');
+const { SkillMarket } = require('./skill-market');
 const { SkillCommunity } = require('./skill-community');
 const { SkillCatalog } = require('./skill-catalog');
 const { SkillInstaller } = require('./skill-installer');
@@ -64,7 +64,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillTrials, skillCommunity, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -629,11 +629,28 @@ const handlers = {
   'skills:variants-remove': id => changeCopies(() => {
     skillLibrary.replaceGroups('variants', skillLibrary.data.variants.filter(group => group.id !== id));
   }),
-  'skills:discover': async workspaceId => ({
-    ...skillCatalog.view(Object.values(skillLibrary.data.skills)),
-    share: skillLibrary.data.share,
-    signals: workspaceId ? await workspaceSignals(store.workspace(workspaceId)) : []
-  }),
+  'skills:discover': async () => {
+    if (skillMarket.stale()) skillMarket.refresh().finally(skillsChanged);
+    return {
+      ...skillCatalog.view(Object.values(skillLibrary.data.skills)),
+      market: skillMarket.status(),
+      share: skillLibrary.data.share
+    };
+  },
+  'skills:market-refresh': async () => {
+    await skillMarket.refresh({ force: true });
+    skillsChanged();
+    return skillMarket.status();
+  },
+  'skills:market-search': async query => {
+    const records = Object.values(skillLibrary.data.skills);
+    return skillCatalog.decorate(await skillMarket.search(String(query)), records);
+  },
+  'skills:market-detail': async id => {
+    const records = Object.values(skillLibrary.data.skills);
+    const result = await skillMarket.detail(String(id));
+    return { ...result, listing: skillCatalog.decorate([result.listing], records)[0] };
+  },
   'skills:diagnostics': async (id, connectionId, model, threadId) => {
     const workspace = skillWorkspace(id, threadId);
     const { connection } = runner.resolve(connectionId);
@@ -948,7 +965,12 @@ app.whenReady().then(() => {
     run: (args, options) => github.gh(os.homedir(), args, options),
     base: () => devEnv('ORIN_SKILL_COMMUNITY_BASE') || 'https://api.github.com'
   });
-  skillCatalog = new SkillCatalog(path.join(app.getPath('userData'), 'orin-skill-catalog.json'));
+  skillMarket = new SkillMarket({
+    file: path.join(app.getPath('userData'), 'orin-skill-market.json'),
+    gh: args => github.gh(os.homedir(), args, { timeout: 15000 }),
+    fixture: devEnv('ORIN_SKILL_MARKET_FIXTURE')
+  });
+  skillCatalog = new SkillCatalog(path.join(app.getPath('userData'), 'orin-skill-catalog.json'), undefined, skillMarket);
   skillInstaller = new SkillInstaller(skillLibrary, { gh: args => github.gh(os.homedir(), args, { timeout: 15000 }) });
   skillTrials = new SkillTrials(skillInstaller);
   const checkSkills = () => skillInstaller.checkDaily().then(skillsChanged).catch(() => {});

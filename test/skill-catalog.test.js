@@ -55,7 +55,7 @@ test('starter listings work offline and only enter runtime after review', async 
   installer.install(review.stageId, workspace.id, { name: 'review-code' });
   assert.match((await delivery.api(workspace)).catalog, /review-code/);
   assert.equal(catalog.view(library.list()).items.find(row => row.id === item.id).installed, 'review-code');
-  assert.throws(() => catalog.stage(installer, item.id, item.version), /already installed/);
+  await assert.rejects(() => catalog.stage(installer, item.id, item.version), /already installed/);
   await library.remove('review-code');
   assert.ok(!catalog.view(library.list()).items.find(row => row.id === item.id).installed);
 });
@@ -106,7 +106,7 @@ test('catalog updates fetch only a pinned GitHub archive, preserve policy and su
   assert.equal(library.active('one', 'codex', { connectionId: 'codex' }, true).length, 1);
   revision = 'b';
   assert.deepEqual(await catalog.refresh(), { updated: 1, errors: [] });
-  assert.throws(() => catalog.stage(installer, item.id, item.version), /listing changed/);
+  await assert.rejects(() => catalog.stage(installer, item.id, item.version), /listing changed/);
   const update = await catalog.stage(installer, item.id, sha('b'));
   assert.match(update.diff, /Revision b/);
   installer.install(update.stageId, 'one', { name: 'sample' });
@@ -114,4 +114,70 @@ test('catalog updates fetch only a pinned GitHub archive, preserve policy and su
   assert.equal(catalog.view(library.list()).items.find(entry => entry.id === item.id).imported, sha('b'));
   installer.rollback('sample');
   assert.equal(library.record('sample').source.catalogVersion, sha('a'));
+});
+
+test('catalog: a market listing stages through review with a pinned commit', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-cat-mkt-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const commit = sha('a');
+  const treeSha = sha('b');
+  const listing = {
+    id: 'gh:acme/skills/skills/pdf', name: 'pdf', title: 'pdf', description: 'PDF tools',
+    category: 'Acme', publisher: 'Acme', keywords: '', requirements: '', license: 'MIT',
+    compatibility: 'unknown', source: { kind: 'github', repo: 'acme/skills', ref: commit, subdir: 'skills/pdf' },
+    version: commit, revision: treeSha, feed: 'Official',
+    url: `https://github.com/acme/skills/tree/${commit}/skills/pdf`,
+    family: 'claude', official: true, group: '', installs: null, market: true
+  };
+  const fakeMarket = {
+    items: () => [listing],
+    async files() { return [{ path: 'SKILL.md', size: 42 }]; }
+  };
+  const library = new SkillLibrary({ dir: path.join(root, 'Skills'), file: path.join(root, 'library.json'),
+    trash: folder => fs.promises.rm(folder, { force: true, recursive: true }) });
+  const catalog = new SkillCatalog(path.join(root, 'catalog.json'), undefined, fakeMarket);
+  const installer = new SkillInstaller(library, {
+    get: async target => {
+      assert.equal(target, `https://raw.githubusercontent.com/acme/skills/${commit}/skills/pdf/SKILL.md`);
+      return Buffer.from('---\nname: pdf\ndescription: PDF tools\n---\nRead PDF.\n');
+    }
+  });
+  const review = await catalog.stage(installer, listing.id, commit);
+  assert.equal(review.name, 'pdf');
+  assert.equal(library.list().length, 0);
+  installer.install(review.stageId, 'one', { name: 'pdf' });
+  const saved = library.record('pdf');
+  assert.equal(saved.source.catalogId, 'gh:acme/skills/skills/pdf');
+  assert.equal(saved.source.catalogRevision, treeSha);
+  assert.equal(saved.source.files, undefined);
+});
+
+test('catalog: a new commit with the same folder revision is not an update', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-cat-rev-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const treeSha = sha('b');
+  const current = {
+    id: 'gh:acme/skills/skills/pdf', name: 'pdf', title: 'pdf', description: 'PDF tools',
+    category: 'Acme', publisher: 'Acme', keywords: '', requirements: '', license: 'MIT',
+    compatibility: 'unknown', source: { kind: 'github', repo: 'acme/skills', ref: sha('a'), subdir: 'skills/pdf' },
+    version: sha('a'), revision: treeSha, feed: 'Official',
+    url: `https://github.com/acme/skills/tree/${sha('a')}/skills/pdf`,
+    family: 'claude', official: true, group: '', installs: null, market: true
+  };
+  const fakeMarket = {
+    items: () => [current],
+    async files() { return [{ path: 'SKILL.md', size: 42 }]; }
+  };
+  const library = new SkillLibrary({ dir: path.join(root, 'Skills'), file: path.join(root, 'library.json'),
+    trash: folder => fs.promises.rm(folder, { force: true, recursive: true }) });
+  const catalog = new SkillCatalog(path.join(root, 'catalog.json'), undefined, fakeMarket);
+  const installer = new SkillInstaller(library, {
+    get: async () => Buffer.from('---\nname: pdf\ndescription: PDF tools\n---\nRead PDF.\n')
+  });
+  const review = await catalog.stage(installer, current.id, sha('a'));
+  installer.install(review.stageId, 'one', { name: 'pdf' });
+  current.version = sha('f');
+  current.source = { ...current.source, ref: sha('f') };
+  const viewItem = catalog.view(library.list()).items.find(i => i.id === current.id);
+  assert.equal(viewItem.imported, viewItem.revision);
 });
