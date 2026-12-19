@@ -39,7 +39,11 @@ spctl --assess --type execute --verbose dist/release/mac/Orin.app
 2. Tag the commit and push the tag: `git tag v<version>` and `git push --tags`.
 3. The `Release` workflow (`.github/workflows/release.yml`) runs the tests, builds unsigned DMG and ZIP files for Intel and Apple Silicon, and makes the GitHub release.
 
-The build job uses the supported `macos-15-intel` runner image. This is the build host, not the app's minimum supported macOS version; Orin still targets macOS 12 and later.
+The build job uses the `macos-26-intel` runner image. This is the build host, not the app's minimum supported macOS version; Orin still targets macOS 12 and later (`minimumSystemVersion` in `package.json`, `-target …-apple-macos12.0` for the speech helper). GitHub retires `macos-15-intel` on 2027-11-29. When GitHub announces a date for `macos-26-intel`, move to the next Intel image, or build the Intel files on an Apple Silicon runner.
+
+The workflow's actions are pinned to full commit hashes of releases that run on Node 24. To update one, pin the commit of a newer release tag and keep its version in the comment.
+
+Dry run: **Actions → Release → Run workflow** (or `gh workflow run release.yml --ref main`) builds, tests, verifies, and uploads the files as a workflow artifact. It publishes no release, because the publish job runs only for `v*` tags. Use it after a change to the workflow, before the next tag.
 
 Orin's update check reads the latest release through the GitHub API without a token. It works only when the repository is public. A private repository answers 404, and Settings shows "No public release yet". GitHub Actions on a private repository uses the free monthly minutes. A macOS minute counts as ten.
 
