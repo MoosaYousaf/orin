@@ -1,4 +1,4 @@
-// Capture the real app with a local demo conversation, then render the README cover at 2x.
+// Capture the real app with a local demo conversation, then render the README cover at 3x.
 // No inference, account requests, or private conversation data are used.
 const fs = require('node:fs');
 const os = require('node:os');
@@ -20,11 +20,11 @@ fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.s
   modelCache: { codex: { at: now, models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }] } },
   preferences: { theme: 'dark', systemPrompt: '', suggestReplies: false, notify: false, shortcut: '' },
   threads: [{ id: 'handoff', workspaceId: 'demo', title: 'Continue across models', connectionId: 'codex', model: 'gpt-6.2-sol', effort: 'high', mode: 'auto', createdAt: now, updatedAt: now, messages: [
-    { id: 'question', at: now, role: 'user', parts: [text('Review the CLI updater. Keep active sessions running when a new version is installed.')] },
-    { id: 'claude', at: now, role: 'assistant', connectionId: 'claude-code', model: 'claude-sonnet-5-5', parts: [text('I’d stage each release in its own folder, check the executable, then switch new sessions to that version. Existing sessions can finish with the previous executable.')] },
-    { id: 'continue', at: now, role: 'user', parts: [text('Continue from that plan in Codex. What happens if the update fails?')] },
+    { id: 'question', at: now, role: 'user', parts: [text('How can we update the CLI without interrupting a session?')] },
+    { id: 'claude', at: now, role: 'assistant', connectionId: 'claude-code', model: 'claude-sonnet-5-5', parts: [text('Install each version in its own folder. Active sessions keep the old version. New sessions use the update once it passes a launch check.')] },
+    { id: 'continue', at: now, role: 'user', parts: [text('What should we test before shipping?')] },
     { id: 'codex', at: now, role: 'assistant', connectionId: 'codex', model: 'gpt-6.2-sol', parts: [
-      text('The working version stays selected until the new CLI passes its first-launch check.\n\n- **Stage** the download in a separate folder.\n- **Verify** the executable before selecting it.\n- **Keep** the previous version if installation or verification fails.\n\nNew sessions use the update. Active sessions continue with their existing executable.')
+      text('Start a session, install the update, then open a second session. Verify that **both sessions still work**. Repeat with a broken update and check that new sessions use the previous version.')
     ] }
   ] }]
 }));
@@ -48,7 +48,7 @@ require('../electron/main.js');
 app.whenReady().then(async () => {
   try {
     const win = BrowserWindow.getAllWindows()[0];
-    win.setContentSize(1360, 790);
+    win.setContentSize(860, 690);
     nativeTheme.themeSource = 'dark';
     if (win.webContents.isLoading()) await new Promise(resolve => win.webContents.once('did-finish-load', resolve));
     await ready(win, '!!document.querySelector(".thread-row")');
@@ -57,13 +57,13 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript('document.fonts.ready');
     await win.webContents.executeJavaScript('document.activeElement?.blur()');
     await sleep(600);
-    save(await capturePage(win, 1360, 790), path.join(root, 'docs/cover-app.png'), 2720, 1580);
-    const cover = new BrowserWindow({ show: false, width: 1440, height: 1080, useContentSize: true, frame: false });
+    save(await capturePage(win, 860, 690, 3), path.join(root, 'docs/cover-app.png'), 2580, 2070);
+    const cover = new BrowserWindow({ show: false, width: 920, height: 810, useContentSize: true, frame: false });
     await cover.loadFile(path.join(root, 'docs/cover.html'));
     await ready(cover, 'Promise.all([...document.images].map(img => img.decode())).then(() => true)');
     await cover.webContents.executeJavaScript('document.fonts.ready');
     await sleep(300);
-    save(await capturePage(cover, 1440, 1080), path.join(root, 'docs/cover.png'), 2880, 2160);
+    save(await capturePage(cover, 920, 810, 3), path.join(root, 'docs/cover.png'), 2760, 2430);
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 });

@@ -33,7 +33,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(set, `icon_${size}x${size}@2x.png`), master.resize({ width: size * 2, height: size * 2, quality: 'best' }).toPNG());
   }
   execFileSync('iconutil', ['-c', 'icns', set, '-o', path.join(root, 'build/icon.icns')]);
-  const cover = await capture(path.join(root, 'docs/cover.html'), 1440, 1080, 2);
+  const cover = await capture(path.join(root, 'docs/cover.html'), 920, 810, 3);
   fs.writeFileSync(path.join(root, 'docs/cover.png'), cover.toPNG());
   process.stdout.write('Wrote build/icon.icns, build/icon.png, docs/cover.png\n');
   app.exit(0);

@@ -1,14 +1,24 @@
-<p align="center"><img src="docs/cover.png" alt="Orin: one conversation continued from Claude Code to Codex" width="860"></p>
+<p align="center"><a href="https://raw.githubusercontent.com/MoosaYousaf/orin/main/docs/cover.png"><img src="docs/cover.png" alt="Orin on macOS showing Claude Code and Codex working through the same CLI update" width="920"></a></p>
 
 # Orin
 
-Orin is a lightweight desktop harness for the language models you use. One window connects to three types of model source:
+Use your AI subscriptions, API keys, and local models in one macOS app. Start a conversation with one model, switch to another, and keep your work in the same thread.
+
+**[Download Orin for macOS](https://github.com/MoosaYousaf/orin/releases/latest)** · [Install](#install) · [Release notes](https://github.com/MoosaYousaf/orin/releases/tag/v0.9.0) · [Contribute](#contributing)
+
+## What's new in 0.9.0
+
+- **Work side by side.** Press `⌘D` or `⇧⌘D` for a new conversation in the same workspace. Open another thread from the pane header. Terminal splits share space evenly until you resize them.
+- **Interact with replies.** Try a slider or chart in chat. Open [Artifacts](#inline-visuals-and-artifacts) to compare revisions or inspect the source.
+- **Find skills.** Browse 39 repositories in **Skills → Discover**, including more Anthropic collections. Review permissions and decide where each skill runs.
+
+## Connect your models
 
 | Route | How it connects | Examples |
 | --- | --- | --- |
 | Subscription | Runs the official CLI with your existing sign-in. Orin does not store CLI tokens. For Claude Code plan usage it reads one token from the Keychain (see Privacy and security). | Claude Code (Claude Pro/Max), Codex (ChatGPT), GitHub Copilot, Antigravity (Google AI plans) |
 | API key | Calls the provider API. Keys are encrypted with the macOS Keychain. | Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, Groq, xAI Grok, GitHub Models, any OpenAI-compatible URL |
-| Local | Calls a model server on this Mac. No key, no network. | Ollama, LM Studio |
+| Local | Calls a model server on this Mac. Can run offline once installed. | Ollama, LM Studio |
 
 Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron 43.8.9 to keep macOS 12 support.
 
@@ -51,7 +61,7 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
 - GitHub pull requests through the GitHub CLI (`gh`): the pull request of the current branch with its state, review decision, and checks; create one (title, Markdown description, base branch, draft); list open pull requests, open them on GitHub, or check them out. Run `gh auth login` once. Orin stores no GitHub token.
 - **Skills → My Skills** manages installed skills and external copies. Add a folder, ZIP or `.skill` archive, public GitHub URL, or marketplace JSON file. Review the files and permissions before installing. New skills default to the current workspace and all compatible models.
   - Choose workspaces and models, pause a skill, keep it on demand, or remove it from the row's Trash button or menu (one dialog moves files to the Trash, handles personal and workspace copies, and offers **Turn off here instead**). **Add to Orin** imports an independent copy of an external skill. Its original stays in place.
-  - **Discover** indexes official skills from 9 GitHub repositories (Claude, Codex, Gemini, Copilot, Hugging Face, Vercel), searches community skills on `skills.sh`, and still supports Orin starter skills and public GitHub catalog feeds. Try an instruction-only skill for one turn, then choose whether to keep it. Add installed skills to a message with the composer’s skill picker.
+  - **Discover** indexes official skills from 39 GitHub repositories, searches community skills on `skills.sh`, and still supports Orin starter skills and public GitHub catalog feeds. Try an instruction-only skill for one turn, then choose whether to keep it. Add installed skills to a message with the composer’s skill picker.
   - **Collections** groups skills without changing their assignments. Link portable and model-specific variants so Orin can select an eligible version.
   - **Community** browses GitHub skill listings and the pinned Anthropic catalog. Submissions show the exact public issue before posting. Installations open a pinned file and permission review.
   - **Diagnostics** explains availability, same-name sources, and catalog limits for the selected workspace and model. Antigravity can still load external copies independently. Automatic discovery is configurable per connection and starts off for local models.
@@ -87,20 +97,31 @@ For interactive output request self-contained HTML with JavaScript. Chart.js 4.4
 
 ## Install
 
+Download the DMG or ZIP from the [latest release](https://github.com/MoosaYousaf/orin/releases/latest). Orin supports macOS 12 Monterey and later.
+
+| About This Mac shows | Download |
+| --- | --- |
+| Apple M-series chip | File marked `arm64` |
+| Intel processor | File without `arm64` |
+
+1. Finish active sessions and quit Orin if it is running.
+2. Open the DMG or unzip the archive. Drag **Orin** into **Applications**. To update, replace the previous app. Conversations and settings live separately.
+3. Open Orin. The app is ad-hoc signed. If macOS blocks the first launch, verify the download against the release’s `SHA256SUMS.txt` before choosing **Open Anyway** in **Privacy & Security** (**Security & Privacy** on Monterey).
+
+### Build from source
+
+Install Node.js 22 or later and the Xcode Command Line Tools. From the repository root, run
+
 ```sh
-npm install
+npm ci
 npm run install:mac
 ```
 
-Voice input needs the Xcode Command Line Tools (`xcode-select --install`) to build its small Swift helper. Without them, everything else works.
-
-Finish active sessions and quit Orin first; the installer refuses to replace a running copy. This builds Orin and puts it in `/Applications`. Open it from Spotlight, Launchpad, or the Dock like any other app. To update, run `git pull`, then `npm run install:mac` again. Your conversations and settings stay. The app is free and has no Apple developer signature, so macOS may ask once for Keychain access to Orin's saved keys. Click **Always Allow**.
-
-For development, `npm start` runs Orin from the source folder with the same data.
+The installer checks that Orin is closed before replacing it in Applications. For development, `npm start` uses a separate Orin Dev profile.
 
 ## Run
 
-Then open **Settings → Models**:
+Open **Settings → Models** to choose a connection.
 
 - **Subscriptions:** install a CLI (for example, `claude`) and sign in from Terminal. Orin finds it automatically. Click the rescan button after you install one.
 - **API keys:** click **Add a provider**, choose a provider, and paste a key.
@@ -141,20 +162,22 @@ Orin no longer supports Gemini CLI, because Google moved personal Google AI plan
 npm test            # unit and end-to-end tests (fake model servers, a real MCP server)
 npm run smoke       # starts the real app with throwaway data and drives the UI
 npm run icons       # renders build/icon.icns and docs/cover.png from their sources
-npm run package:mac # DMG and ZIP in dist/release; unsigned when no Developer ID certificate is installed
+npm run package:mac # DMG and ZIP in dist/release; ad-hoc signed
 npm run package:mac:release # signed and notarized; fails without a certificate
 npm run install:mac # build and install in /Applications
 ```
 
 `SMOKE_SHOTS=<folder> npm run smoke` saves light and dark screenshots. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the parts fit together.
 
-To refresh the README image, run `npm run build` and `npx electron scripts/render-cover.cjs`. This captures a local demo conversation in the real app and renders `docs/cover-app.png` and `docs/cover.png` at 2× resolution without using an account or making model calls. The screenshot is demo content, not a live model evaluation. `npm run icons` can also render the cover from its checked-in source image.
+To refresh the README image, run `npm run build` and `npx electron scripts/render-cover.cjs`. This captures a local demo conversation in the real app and renders `docs/cover-app.png` and `docs/cover.png` at 3× resolution without using an account or making model calls. The screenshot is demo content, not a live model evaluation. `npm run icons` can also render the cover from its checked-in source image.
 
-The packaged app is unsigned for now. macOS may ask you to allow it in **System Settings → Privacy & Security**. [docs/RELEASING.md](docs/RELEASING.md) tells you how to sign, notarize, and publish a release.
+See [Releasing Orin](docs/RELEASING.md) for signing, notarization, and publication.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, rules, and tests.
+[Report a bug or request a feature](https://github.com/MoosaYousaf/orin/issues/new/choose). Use sample data and redact screenshots. For vulnerabilities, follow the [security policy](SECURITY.md) and report privately.
+
+Read the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md) before participating.
 
 ## Roadmap
 
