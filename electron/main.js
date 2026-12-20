@@ -1010,9 +1010,33 @@ app.whenReady().then(() => {
   skillCatalog = new SkillCatalog(path.join(app.getPath('userData'), 'orin-skill-catalog.json'), undefined, skillMarket);
   skillInstaller = new SkillInstaller(skillLibrary, { gh: args => github.gh(os.homedir(), args, { timeout: 15000 }) });
   skillTrials = new SkillTrials(skillInstaller);
-  const checkSkills = () => skillInstaller.checkDaily().then(skillsChanged).catch(() => {});
+  // Skills stay current while Orin is open. Every 5 minutes, and when a window gets focus (at most once a minute):
+  // GitHub skills are checked for updates (each one at most every 30 minutes) and the official listings are read again
+  // when they are older than an hour. The Skills views reload only when something changed. An update is only marked
+  // as available: installing it still needs the review.
+  let skillTick = null, lastSkillTick = 0;
+  const checkSkills = () => {
+    if (skillTick) return skillTick;
+    lastSkillTick = Date.now();
+    skillTick = (async () => {
+      let changed = await skillInstaller.checkAll().catch(() => false);
+      if (!process.env.ORIN_USER_DATA && skillMarket.stale()) changed = (await skillMarket.refresh().catch(() => ({ updated: 0 }))).updated > 0 || changed;
+      if (changed) skillsChanged();
+    })().finally(() => { skillTick = null; });
+    return skillTick;
+  };
   checkSkills();
-  setInterval(checkSkills, 24 * 60 * 60 * 1000).unref();
+  setInterval(checkSkills, 5 * 60 * 1000).unref();
+  app.on('browser-window-focus', () => { if (Date.now() - lastSkillTick > 60 * 1000) checkSkills(); });
+  // Edits to the skill files on disk (in Orin's library folder) reload the Skills views at once.
+  let skillWatchTimer = null;
+  try {
+    fs.mkdirSync(skillLibrary.root, { recursive: true });
+    fs.watch(skillLibrary.root, { recursive: true }, () => {
+      clearTimeout(skillWatchTimer);
+      skillWatchTimer = setTimeout(skillsChanged, 400);
+    }).on('error', () => {});
+  } catch { /* No watcher: the views still reload after each change made in Orin. */ }
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
   runner = new Runner({ store, secrets, mcp, send, audit, files, limits, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });

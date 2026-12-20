@@ -21,3 +21,19 @@ test('a removed model family leaves the menu list; its connection and models sta
     assert.deepEqual(runner.hideFamily(null, false), []);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('a saved NEW flag expires: the menu computes it again from the catalog on every read', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-new-'));
+  try {
+    const store = new Store(path.join(root, 'data.json'));
+    const releases = { 'gpt-6.3-astra': '2026-12-11', 'gpt-6-astra': '2026-09-04' };
+    let fresh = new Set(['gpt-6.3-astra']);
+    const catalog = { isNew: id => fresh.has(id), release: id => releases[id] || '', find: () => null, tier: () => null, price: () => null };
+    const runner = new Runner({ store, secrets: {}, mcp: {}, send() {}, catalog });
+    store.data.modelCache.codex = { at: Date.now(), models: [{ id: 'gpt-6-astra', label: 'GPT-6-Astra', isNew: true }, { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' }] };
+    const read = () => runner.models('codex').filter(m => m.id).map(m => [m.id, !!m.isNew, !!m.older]);
+    assert.deepEqual(read(), [['gpt-6.3-astra', true, false], ['gpt-6-astra', false, true]]);
+    fresh = new Set();
+    assert.deepEqual(read(), [['gpt-6.3-astra', false, false], ['gpt-6-astra', false, true]]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

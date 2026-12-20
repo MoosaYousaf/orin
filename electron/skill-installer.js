@@ -9,7 +9,7 @@ const { NAME } = require('./skills');
 
 const copy = (from, to) => fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
 const remove = dir => fs.rmSync(dir, { recursive: true, force: true });
-const day = 86400000;
+const CHECK_EVERY = 30 * 60 * 1000;
 const version = r => ({ source: r.source, hash: r.hash, upstreamHash: r.upstreamHash });
 
 class SkillInstaller {
@@ -126,7 +126,7 @@ class SkillInstaller {
   async check(name, force = false) {
     const record = this.library.record(name);
     if (record.source.kind !== 'github' || record.source.catalogId) return;
-    if (!force && Date.now() - (record.checkedAt || 0) < day) return;
+    if (!force && Date.now() - (record.checkedAt || 0) < CHECK_EVERY) return record.available;
     const source = record.source;
     const sha = await resolveCommit(source, this.options);
     if (this.library.data.skills[name]?.source !== source) return;
@@ -135,10 +135,16 @@ class SkillInstaller {
     this.library.write();
     return record.available;
   }
-  async checkDaily() {
+  // Every 30 minutes per GitHub skill (the main process runs it on a timer and when the window gets focus).
+  // True when a skill got or lost an available update, so the Skills views reload only on a change.
+  async checkAll() {
+    let changed = false;
     for (const { name } of this.library.list()) {
+      const before = this.library.data.skills[name]?.available ?? null;
       try { await this.check(name); } catch { /* Offline. Manual checks report the error. */ }
+      if ((this.library.data.skills[name]?.available ?? null) !== before) changed = true;
     }
+    return changed;
   }
   install(id, workspaceId, { name, allow, all, installOnly, models, activation } = {}) {
     const stage = this.stages.get(id);

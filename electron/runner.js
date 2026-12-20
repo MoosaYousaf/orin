@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { presets, modesFor, validateSettings } = require('./providers/catalog');
+const { arrangeModels } = require('./models-catalog');
 const spend = require('./spend');
 const { promptFor, unwrap } = require('./skill-drafts');
 const { SkillUsage } = require('./skill-usage');
@@ -133,13 +134,16 @@ class Runner {
     return { connectionId, model, route: preset.cli || (connection.route === 'local' ? 'local' : 'api') };
   }
   // A CLI's menu is its loaded list (Claude Code from the model catalog, Codex from the CLI) after "CLI default",
-  // else the built-in list. Models released in the last 14 days are marked isNew.
+  // else the built-in list. isNew is computed again on every call (a saved flag would never expire): models released
+  // in the last 14 days. The newest model of each family comes first; older ones carry older: true ("More models").
   models(connectionId) {
     const { preset } = this.resolve(connectionId);
     if (connectionId === LOCAL_ID) return this.localModels();
     const cached = this.store.data.modelCache[connectionId]?.models;
     const list = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
-    return this.catalog ? list.map(m => (m.id && !m.isNew && this.catalog.isNew(m.id) ? { ...m, isNew: true } : m)) : list;
+    const now = Date.now();
+    const marked = list.map(({ isNew: _, ...m }) => (m.id && this.catalog?.isNew(m.id, now) ? { ...m, isNew: true } : m));
+    return arrangeModels(marked, id => this.catalog?.release?.(id) || '');
   }
   localModels() { return (this.local?.library.list() || []).map(m => ({ id: m.id, label: `${m.repo.split('/')[1].replace(/-GGUF$/i, '')} · ${m.quant || 'GGUF'}` })); }
   async refreshModels(connectionId) {

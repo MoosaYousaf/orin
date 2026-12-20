@@ -5,6 +5,8 @@ const { frontmatter } = require('./skills');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 15 * 60 * 1000;
+// The official listings are checked every hour: one GitHub request per repository when nothing changed (about 40).
+const FRESH_MS = 60 * 60 * 1000;
 const SEARCH_CACHE_MS = 10 * 60 * 1000;
 const MAX_SEARCH_CACHE = 50;
 const MAX_RESOLVED = 200;
@@ -191,7 +193,7 @@ class SkillMarket {
     if (this.limitedUntil > this.now()) return false;
     const lastSuccess = this.data.at ? Date.parse(this.data.at) : 0;
     const lastAttempt = this.data.attempt ?? 0;
-    return (this.data.remaining?.length > 0 || this.now() - lastSuccess > DAY_MS) && (this.now() - lastAttempt > RETRY_MS);
+    return (this.data.remaining?.length > 0 || this.now() - lastSuccess > FRESH_MS) && (this.now() - lastAttempt > RETRY_MS);
   }
 
   items() {

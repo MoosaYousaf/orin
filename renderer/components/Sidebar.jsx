@@ -3,7 +3,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, Sparkles, ChartNoAxesCombined, FileDown, FileText, BookPlus } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, Sparkles, Boxes, FileDown, FileText, BookPlus } from 'lucide-react';
 import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket, openSkills } from '../store.js';
 
 const LIMIT = 8;
@@ -256,7 +256,7 @@ export function Sidebar() {
       </Hold.Provider>
       <div className="sidebar-foot">
         <button className={`foot-btn ${skills ? 'on' : ''}`} aria-current={skills ? 'page' : undefined} onClick={() => openSkills()}><Sparkles size={15} /> Skills</button>
-        <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><ChartNoAxesCombined size={15} /> Market</button>
+        <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><Boxes size={15} /> Model Library</button>
         <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>
           <SquareTerminal size={15} /> Terminal
         </button>

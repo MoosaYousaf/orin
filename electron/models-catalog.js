@@ -14,7 +14,7 @@ function shorten(data) {
     const models = data?.[id]?.models;
     if (!models || !Object.keys(models).length) continue;
     const number = n => Number.isFinite(n) && n >= 0 ? n : null;
-    providers[id] = Object.values(models).filter(m => m && typeof m.id === 'string' && m.id.length <= 200).slice(0, 10000).map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name.slice(0, 200) : m.id, release: typeof m.release_date === 'string' ? m.release_date.slice(0, 40) : '', input: number(m.cost?.input), output: number(m.cost?.output), context: number(m.limit?.context), openWeights: m.open_weights === true }));
+    providers[id] = Object.values(models).filter(m => m && typeof m.id === 'string' && m.id.length <= 200).slice(0, 10000).map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name.slice(0, 200) : m.id, release: typeof m.release_date === 'string' ? m.release_date.slice(0, 40) : '', input: number(m.cost?.input), output: number(m.cost?.output), context: number(m.limit?.context), openWeights: m.open_weights === true, ...(m.status === 'deprecated' ? { deprecated: true } : {}) }));
   }
   return providers;
 }
@@ -24,20 +24,50 @@ function tierFromCost(model) {
   if (model?.output == null) return null;
   return model.output >= 15 ? 'top' : model.output >= 2 ? 'mid' : 'fast';
 }
-const isNew = (release, now = Date.now()) => !!release && now - Date.parse(release) < NEW_DAYS * DAY;
+// NEW for 14 days after the release date. A missing, invalid, or future date gives no badge.
+const isNew = (release, now = Date.now()) => {
+  const at = release ? Date.parse(release) : NaN;
+  return Number.isFinite(at) && at <= now + DAY && now - at < NEW_DAYS * DAY;
+};
 
-// Claude Code accepts any Anthropic model id. The menu lists the newest model of each family (Opus, Sonnet, Haiku,
-// Fable…) and every model of the last 90 days, newest first, without dated snapshots (claude-…-20250101).
+// A model family is its id without version numbers and dates: claude-opus-4-8 and claude-opus-5-5 are "claude-opus",
+// gpt-6.3-astra and gpt-6-astra are "gpt-astra". The version is the numbers in the id, in order.
+const VERSION = /^\d+(\.\d+)*$/;
+function familyOf(id) {
+  const parts = String(id || '').split('/').pop().toLowerCase().replace(/-\d{8}$/, '').split('-');
+  return { family: parts.filter(p => !VERSION.test(p)).join('-'), version: parts.filter(p => VERSION.test(p)).flatMap(p => p.split('.').map(Number)) };
+}
+function compareVersions(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] ?? 0) - (b[i] ?? 0); if (d) return d; }
+  return 0;
+}
+
+// The model menu: the newest model of each family first, in the given order, then every older model with
+// older: true, grouped by family (newest first). Models without an id ("CLI default") always stay first.
+// releaseOf(id) breaks ties between models with the same version (a dated snapshot and its alias).
+function arrangeModels(list, releaseOf = () => '') {
+  const models = (list || []).map((m, index) => ({ m, index, ...familyOf(m.id), release: (m.id && releaseOf(m.id)) || '' }));
+  const families = new Map();
+  for (const entry of models) {
+    if (!entry.m.id || !entry.family) continue;
+    const best = families.get(entry.family);
+    if (!best || compareVersions(entry.version, best.version) > 0 || (!compareVersions(entry.version, best.version) && entry.release > best.release)) families.set(entry.family, entry);
+  }
+  const order = [...families.keys()].sort((a, b) => families.get(a).index - families.get(b).index);
+  const latest = models.filter(e => !e.m.id || !e.family || families.get(e.family) === e).map(e => (e.m.older ? (({ older, ...rest }) => rest)(e.m) : e.m));
+  const older = models.filter(e => e.m.id && e.family && families.get(e.family) !== e)
+    .sort((a, b) => order.indexOf(a.family) - order.indexOf(b.family) || compareVersions(b.version, a.version) || b.release.localeCompare(a.release) || a.index - b.index)
+    .map(e => ({ ...e.m, older: true }));
+  return [...latest, ...older];
+}
+
+// Claude Code accepts any Anthropic model id. The menu lists every Anthropic model the catalog still lists (none marked
+// deprecated), newest first, without dated snapshots (claude-…-20250101) or "latest" aliases. arrangeModels puts the
+// newest of each family first and the rest under "More models".
 function claudeModels(providers, now = Date.now()) {
-  const list = (providers?.anthropic || []).filter(m => m && typeof m.name === 'string' && typeof m.release === 'string' && typeof m.id === 'string' && /^claude-/.test(m.id) && !/-\d{8}$/.test(m.id) && !/latest/.test(m.id) && m.release && now - Date.parse(m.release) < 365 * DAY)
+  const list = (providers?.anthropic || []).filter(m => m && typeof m.name === 'string' && typeof m.release === 'string' && typeof m.id === 'string' && /^claude-/.test(m.id) && !/-\d{8}$/.test(m.id) && !/latest/.test(m.id) && !m.deprecated)
     .sort((a, b) => b.release.localeCompare(a.release) || a.id.localeCompare(b.id));
-  const families = new Set();
-  return list.filter(m => {
-    const family = m.id.split('-')[1];
-    const keep = !families.has(family) || now - Date.parse(m.release) < 90 * DAY;
-    families.add(family);
-    return keep;
-  }).map(m => ({ id: m.id, label: m.name.replace(/^Claude /, '').replace(/ \(latest\)$/, ''), ...(isNew(m.release, now) ? { isNew: true } : {}) }));
+  return list.map(m => ({ id: m.id, label: m.name.replace(/^Claude /, '').replace(/ \(latest\)$/, ''), ...(isNew(m.release, now) ? { isNew: true } : {}) }));
 }
 
 class ModelCatalog {
@@ -76,8 +106,9 @@ class ModelCatalog {
   }
   tier(id) { return tierFromCost(this.find(id)); }
   price(id) { return this.find(id)?.output ?? null; }
-  isNew(id) { return isNew(this.find(id)?.release); }
+  isNew(id, now = Date.now()) { return isNew(this.find(id)?.release, now); }
+  release(id) { return this.find(id)?.release || ''; }
   claudeModels() { return claudeModels(this.data.providers); }
 }
 
-module.exports = { ModelCatalog, shorten, tierFromCost, claudeModels, isNew };
+module.exports = { ModelCatalog, shorten, tierFromCost, claudeModels, arrangeModels, familyOf, isNew };

@@ -14,7 +14,7 @@ export function Market() {
   return <div className="market-page">
     <header className="topbar drag">
       {!sidebar ? <button className="icon-btn no-drag" title="Show sidebar" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
-      <span className="crumb-title">Market</span>
+      <span className="crumb-title">Model Library</span>
       <div className="segmented no-drag market-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'open'} className={tab === 'open' ? 'on' : ''} onClick={() => setUi({ marketTab: 'open' })}>Open models</button>
         <button role="tab" aria-selected={tab === 'api'} className={tab === 'api' ? 'on' : ''} onClick={() => setUi({ marketTab: 'api' })}>API models</button>

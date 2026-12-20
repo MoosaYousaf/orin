@@ -42,6 +42,7 @@ function ConnectionGroup({ connection, query, current, onPick, note }) {
   const [models, setModels] = useState(preset.models || null);
   const [loading, setLoading] = useState(false);
   const [closed, setClosed] = useState(() => readCollapsed().has(connection.id));
+  const [more, setMore] = useState(false);
   const toggle = () => setClosed(was => {
     const set = readCollapsed();
     if (was) set.delete(connection.id); else set.add(connection.id);
@@ -66,6 +67,22 @@ function ConnectionGroup({ connection, query, current, onPick, note }) {
   const custom = q && (preset.kind !== 'cli' || preset.customModels) && connection.ready && !visible.some(m => m.id.toLowerCase() === q);
   if (q && !visible.length && !custom) return null;
   const open = !closed || !!q;
+  // The newest model of each family shows first; older ones are under "More models". A search shows every match, and
+  // the selected model always stays visible.
+  const isSelected = m => current.connectionId === connection.id && current.model === m.id;
+  const latest = q ? visible : visible.filter(m => !m.older || isSelected(m));
+  const older = q ? [] : visible.filter(m => m.older && !isSelected(m));
+  const item = m => {
+    const selected = isSelected(m);
+    return (
+      <button key={m.id || 'default'} className={`pick-item ${selected ? 'selected' : ''}`} disabled={!connection.ready} onClick={() => onPick(connection.id, m.id)}>
+        <span className="pick-label">{m.label}</span>
+        {m.isNew ? <span className="pick-new">New</span> : null}
+        {m.label !== m.id && m.id ? <span className="pick-id">{m.id}</span> : null}
+        {selected ? <Check size={14} className="pick-check" /> : null}
+      </button>
+    );
+  };
   return (
     <div className="pick-group">
       <div className="pick-group-head">
@@ -81,17 +98,14 @@ function ConnectionGroup({ connection, query, current, onPick, note }) {
       {open ? <>
         {!connection.ready ? <div className="pick-note">{connection.detail}</div> : null}
         {connection.ready && models && !models.length && !q ? <button className="pick-item muted" onClick={load}>Load available models</button> : null}
-        {visible.map(m => {
-          const selected = current.connectionId === connection.id && current.model === m.id;
-          return (
-            <button key={m.id || 'default'} className={`pick-item ${selected ? 'selected' : ''}`} disabled={!connection.ready} onClick={() => onPick(connection.id, m.id)}>
-              <span className="pick-label">{m.label}</span>
-              {m.isNew ? <span className="pick-new">New</span> : null}
-              {m.label !== m.id && m.id ? <span className="pick-id">{m.id}</span> : null}
-              {selected ? <Check size={14} className="pick-check" /> : null}
-            </button>
-          );
-        })}
+        {latest.map(item)}
+        {older.length ? <>
+          <button className="pick-item pick-more" aria-expanded={more} onClick={() => setMore(was => !was)}>
+            <span className="pick-label">More models</span><span className="pick-more-count">{older.length}</span>
+            {more ? <ChevronDown size={13} className="pick-check" /> : <ChevronRight size={13} className="pick-check" />}
+          </button>
+          {more ? <div className="pick-older">{older.map(item)}</div> : null}
+        </> : null}
         {custom ? <button className="pick-item" onClick={() => onPick(connection.id, query.trim())}>Use model <code>{query.trim()}</code></button> : null}
       </> : null}
     </div>

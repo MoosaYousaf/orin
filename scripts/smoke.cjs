@@ -222,7 +222,7 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('.sidebar .ws-name')`, 'sidebar renders');
     await until(win, `document.querySelector('.home p')?.textContent === 'One window for every model you use' && document.querySelector('.home h1')?.textContent === 'Orin' && !!document.querySelector('.home .empty-mark') && !!document.querySelector('.home .btn.primary')`, 'home shows the mark, the name, the one line, and the button');
     await shot(win, '1-home');
-    await clickText(win, '.sidebar-foot .foot-btn', 'Market');
+    await clickText(win, '.sidebar-foot .foot-btn', 'Model Library');
     // The Market opens on open models from Hugging Face: sort, publisher, size, and fit filters.
     await until(win, `document.querySelector('.market-tabs button.on')?.textContent === 'Open models' && document.querySelectorAll('.finder-name').length === 2 && document.querySelector('.finder-name').textContent === 'acme/tiny-GGUF'`, 'Market opens on open models, trending first');
     const pick = (label, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="${label}"]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -1013,11 +1013,11 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'On this Mac') && document.querySelector('.local-engine')?.textContent.includes('Local engine')`, 'the Models pane shows the local engine');
     await until(win, `(() => { const row = document.querySelector('.local-engine'), buttons = [...row.querySelectorAll('.btn')].map(b => b.textContent); return /Needs developer tools/.test(row.textContent) ? buttons.includes('Copy command') && !buttons.includes('Install') && /xcode-select --install|brew install cmake/.test(row.querySelector('code')?.textContent) : buttons.some(b => b === 'Install' || b === 'Unload') || /llama\.cpp/.test(row.textContent); })()`, 'missing build tools replace Install with a command to copy');
     // Settings only manages local models; finding them happens in the Market.
-    await until(win, `!document.querySelector('.settings .finder') && [...document.querySelectorAll('.settings .btn')].some(b => b.textContent.trim() === 'Find models in the Market')`, 'Settings has no model search, only a link to the Market');
+    await until(win, `!document.querySelector('.settings .finder') && [...document.querySelectorAll('.settings .btn')].some(b => b.textContent.trim() === 'Find models in the Model Library')`, 'Settings has no model search, only a link to the Model Library');
     await win.webContents.executeJavaScript(`document.querySelector('.local-engine').scrollIntoView({ block: 'start' })`);
     await sleep(200);
     await shot(win, '3b-local');
-    await clickText(win, '.settings .btn', 'Find models in the Market');
+    await clickText(win, '.settings .btn', 'Find models in the Model Library');
     await until(win, `!document.querySelector('.settings') && document.querySelector('.market-tabs button.on')?.textContent === 'Open models'`, 'the link opens the Market on open models');
     await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="Search open models"]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, 'tiny'); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await clickText(win, '.market-filters .btn', 'Search');

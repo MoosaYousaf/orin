@@ -1,4 +1,4 @@
-import { Download, Trash2, X, HardDrive, Cpu, ChartNoAxesCombined } from 'lucide-react';
+import { Download, Trash2, X, HardDrive, Cpu, Boxes } from 'lucide-react';
 import { useStore, call, guard, askConfirm, copyText, refresh, setUi, openMarket } from '../store.js';
 
 const GB = 1e9;
@@ -34,7 +34,7 @@ export function LocalModels() {
   return (
     <>
       <h3>On this Mac</h3>
-      <p className="hint">Models downloaded from the Market run here, with no account and no network use. This Mac has {Math.round(ram / 2 ** 30)} GB of memory: files up to about {size(ram * 0.45 - 0.6 * GB)} run well. Only one model is in memory at a time, and it unloads after 10 idle minutes.</p>
+      <p className="hint">Models downloaded from the Model Library run here, with no account and no network use. This Mac has {Math.round(ram / 2 ** 30)} GB of memory: files up to about {size(ram * 0.45 - 0.6 * GB)} run well. Only one model is in memory at a time, and it unloads after 10 idle minutes.</p>
       <ul className="rows">
         <Engine engine={local.engine} />
         {local.models.map(m => (
@@ -53,7 +53,7 @@ export function LocalModels() {
         ))}
       </ul>
       {!local.models.length && !jobs.length ? <p className="muted">No models on this Mac yet.</p> : null}
-      <button className="btn" onClick={() => { setUi({ settings: null }); openMarket('open'); }}><ChartNoAxesCombined size={14} /> Find models in the Market</button>
+      <button className="btn" onClick={() => { setUi({ settings: null }); openMarket('open'); }}><Boxes size={14} /> Find models in the Model Library</button>
     </>
   );
 }

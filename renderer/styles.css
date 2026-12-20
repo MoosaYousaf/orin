@@ -703,6 +703,8 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .app.focus .column { padding: 22px 28px 12px; }
 .app.focus .msg { margin-bottom: 16px; }
 .app.focus .msg.user { align-items: stretch; }
+/* The bubble stretches; the attachment row keeps its 85% width and sits at the right edge, as outside Focus. */
+.app.focus .msg.user > .tiles.md { align-self: flex-end; }
 .app.focus .user-bubble { max-width: none; background: var(--user); border-radius: 4px; padding: 4px 10px 4px 26px; position: relative; color: var(--text); }
 .app.focus .user-bubble::before { content: '>'; position: absolute; left: 10px; top: 4px; color: var(--text-3); }
 .app.focus .msg-actions { justify-content: flex-start; }
@@ -775,6 +777,9 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .msg-route { color: var(--text-3); }
 .overseer-models { display: grid; gap: 2px; margin-top: 6px; }
 
+.pick-more { color: var(--text-2); }
+.pick-more-count { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.pick-older .pick-item { padding-left: 26px; }
 .pick-new { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 1px 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); }
 
 /* Local models */

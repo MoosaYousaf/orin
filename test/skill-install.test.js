@@ -89,8 +89,8 @@ test('GitHub pins commits, filters paths, checks daily, compares original source
   };
   check('a');
   revision = 'b';
-  await installer.checkDaily();
-  await installer.checkDaily();
+  await installer.checkAll();
+  await installer.checkAll();
   assert.equal(checks, 2);
   assert.equal(library.record('notes').available, 'b'.repeat(40));
   const second = await installer.update('notes');
