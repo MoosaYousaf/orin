@@ -35,6 +35,7 @@ export async function startVoice(threadId) {
     // A hold that ended while the microphone was still starting.
     if (stopAsked) stopVoice();
   } catch (error) {
+    if (token !== generation) return;
     setVoice({ state: 'idle', threadId: null });
     toast(error);
   }

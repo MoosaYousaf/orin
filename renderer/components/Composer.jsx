@@ -97,11 +97,14 @@ function useFitRow() {
 }
 
 // Voice input with one button: a click starts and the next click stops; a press longer than HOLD_MS is
-// hold-to-talk and stops on release. Fn works the same way in the active pane. Escape cancels.
+// hold-to-talk and stops on release. Fn works the same way in the active pane (debounced briefly so Fn chords
+// such as Fn+Delete do not start the microphone). Escape cancels.
 const HOLD_MS = 350;
+const FN_DEBOUNCE_MS = 100;
 const isFn = e => e.key === 'Fn' || e.code === 'Fn';
 function useVoiceControl(threadId) {
   const pressedAt = useRef(0);
+  const fnTimer = useRef(0);
   const down = () => {
     const voice = getState().voice;
     if (voice.state === 'listening' && voice.threadId === threadId) { pressedAt.current = 0; stopVoice(); return; }
@@ -111,16 +114,58 @@ function useVoiceControl(threadId) {
   };
   const up = () => { if (pressedAt.current && Date.now() - pressedAt.current > HOLD_MS) stopVoice(); pressedAt.current = 0; };
   useEffect(() => {
-    const active = () => getState().ui.threadId === threadId;
-    const onDown = e => {
-      if (e.key === 'Escape' && getState().voice.threadId === threadId && getState().voice.state === 'listening') { e.preventDefault(); cancelVoice(); }
-      if (isFn(e) && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.repeat && active()) { e.preventDefault(); down(); }
-      else if (pressedAt.current && !isFn(e) && active()) { pressedAt.current = 0; cancelVoice(); }
+    const active = () => {
+      const s = getState();
+      return s.ui.threadId === threadId && !s.ui.settings && !s.dialog && !s.viewer;
     };
-    const onUp = e => { if (isFn(e) && pressedAt.current && active()) up(); };
+    const clearFnTimer = () => { if (fnTimer.current) { clearTimeout(fnTimer.current); fnTimer.current = 0; } };
+    const fnDown = () => {
+      if (!active()) return;
+      const voice = getState().voice;
+      if (voice.state === 'listening' && voice.threadId === threadId) { clearFnTimer(); pressedAt.current = 0; stopVoice(); return; }
+      if (voice.state !== 'idle' || pressedAt.current || fnTimer.current) return;
+      pressedAt.current = Date.now();
+      fnTimer.current = setTimeout(() => { fnTimer.current = 0; if (active() && getState().voice.state === 'idle') startVoice(threadId); }, FN_DEBOUNCE_MS);
+    };
+    const fnUp = () => {
+      if (fnTimer.current) {
+        clearFnTimer();
+        pressedAt.current = 0;
+        if (active() && getState().voice.state === 'idle') startVoice(threadId);
+        return;
+      }
+      if (pressedAt.current) up();
+    };
+    const fnCancel = () => {
+      if (fnTimer.current) { clearFnTimer(); pressedAt.current = 0; return; }
+      if (!pressedAt.current) return;
+      pressedAt.current = 0;
+      const voice = getState().voice;
+      if (voice.threadId === threadId && (voice.state === 'starting' || voice.state === 'listening')) cancelVoice();
+    };
+    const onDown = e => {
+      const voice = getState().voice;
+      if (e.key === 'Escape' && voice.threadId === threadId && (voice.state === 'listening' || voice.state === 'starting')) { e.preventDefault(); clearFnTimer(); pressedAt.current = 0; cancelVoice(); return; }
+      if (isFn(e) && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.repeat && active()) { e.preventDefault(); fnDown(); }
+      else if ((pressedAt.current || fnTimer.current) && !isFn(e) && active()) fnCancel();
+    };
+    const onUp = e => { if (isFn(e) && (pressedAt.current || fnTimer.current)) fnUp(); };
+    const onBlur = () => { if (fnTimer.current) { clearFnTimer(); pressedAt.current = 0; } };
+    const offFn = window.orin.on('fn-key', type => {
+      if (type === 'down') fnDown();
+      else if (type === 'up') fnUp();
+      else if (type === 'cancel') fnCancel();
+    });
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
-    return () => { window.removeEventListener('keydown', onDown); window.removeEventListener('keyup', onUp); };
+    window.addEventListener('blur', onBlur);
+    return () => {
+      clearFnTimer();
+      offFn();
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [threadId]);
   return { down, up };
 }

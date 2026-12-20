@@ -24,6 +24,7 @@ const { PromptMarket } = require('./prompt-market');
 const transfer = require('./transfer');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
+const { FnKeyMonitor } = require('./fn-key');
 const { githubSource } = require('./skill-sources');
 const { SkillTrials } = require('./skill-trials');
 const { collectionView, saveCollection, saveVariants } = require('./skill-groups');
@@ -64,7 +65,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, fnKey, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -125,6 +126,7 @@ function createWindow() {
   });
   windows.add(win);
   win.on('closed', () => windows.delete(win));
+  win.on('blur', () => fnKey?.blur(win));
   if (first && saved?.fullScreen) win.once('ready-to-show', () => win.setFullScreen(true));
   // getNormalBounds is the size outside full screen, so a full-screen window still saves a usable size.
   const remember = () => { if (!win.isDestroyed()) { store.data.preferences.window = { ...win.getNormalBounds(), fullScreen: win.isFullScreen() }; store.save(); } };
@@ -1052,6 +1054,12 @@ app.whenReady().then(() => {
   app.on('browser-window-focus', () => attention.clear());
   app.on('second-instance', () => showWindow());
   registerShortcut();
+  fnKey = new FnKeyMonitor({
+    getFocusedWindow: () => BrowserWindow.getFocusedWindow(),
+    onEvent: (win, type) => win.webContents.send('fn-key', type),
+    onError: error => console.warn('Could not start Fn key monitor:', error?.message || error)
+  });
+  fnKey.start();
   createWindow();
   // A free check against GitHub Releases, once at launch and then once a day. Smoke runs skip it.
   if (!process.env.ORIN_USER_DATA) { setTimeout(checkUpdate, 5000); setInterval(checkUpdate, 24 * 60 * 60 * 1000).unref(); }
@@ -1061,7 +1069,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { fnKey?.stop(); globalShortcut.unregisterAll(); });
 // Quitting ends the Claude Code processes that wait for background tasks, and the tasks with them, so Orin asks first.
 let quitConfirmed = false;
 app.on('before-quit', event => {

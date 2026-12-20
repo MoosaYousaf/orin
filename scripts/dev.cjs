@@ -1,5 +1,6 @@
 const { spawn, execFileSync } = require('node:child_process');
 execFileSync(process.execPath, ['scripts/build-speech.cjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['scripts/build-fn.cjs'], { stdio: 'inherit' });
 const watch = spawn(process.execPath, [require('node:path').join(require('node:path').dirname(require.resolve('vite/package.json')), 'bin/vite.js'), 'build', '--watch'], { stdio: 'inherit' });
 const electron = spawn(require('electron'), ['.'], { stdio: 'inherit' });
 const stop = () => { watch.kill('SIGTERM'); electron.kill('SIGTERM'); };

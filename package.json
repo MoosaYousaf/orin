@@ -6,7 +6,7 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "node scripts/dev.cjs",
-    "build": "node scripts/build-speech.cjs && vite build",
+    "build": "node scripts/build-speech.cjs && node scripts/build-fn.cjs && vite build",
     "start": "npm run build && electron .",
     "test": "node --test test/*.test.js",
     "smoke": "npm run build && electron scripts/smoke.cjs",
@@ -36,6 +36,7 @@
     "files": [
       "electron/**/*",
       "dist/renderer/**/*",
+      "dist/native/orin-fn.node",
       "package.json"
     ],
     "npmRebuild": false,
@@ -50,7 +51,8 @@
       "loadBrowserProcessSpecificV8Snapshot": false
     },
     "asarUnpack": [
-      "node_modules/node-pty/**"
+      "node_modules/node-pty/**",
+      "dist/native/orin-fn.node"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
