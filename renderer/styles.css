@@ -5,6 +5,7 @@
    Dark is the default. Settings → General can choose Dark, Light, or System through nativeTheme. */
 :root {
   --bg: #ffffff;
+  --scroll-thumb: rgba(15, 20, 25, .22);
   --sidebar: #ffffff;
   --surface: #ffffff;
   --raised: #ffffff;
@@ -39,6 +40,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #000000;
+    --scroll-thumb: rgba(231, 233, 234, .22);
     --sidebar: #000000;
     --surface: #0b0b0c;
     --raised: #16181c;
@@ -63,6 +65,8 @@
     --pop-shadow: 0 0 0 1px rgba(255, 255, 255, .04), 0 20px 60px rgba(0, 0, 0, .8);
   }
 }
+/* Scroll bars: a thin thumb with no track. macOS keeps them as overlays (no gutter), so hovering no longer shows a grey band. */
+* { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
