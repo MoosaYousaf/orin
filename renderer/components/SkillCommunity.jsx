@@ -178,10 +178,14 @@ export function SkillCommunityPage({ workspaceId }) {
   };
   const react = guard(async (listing, action) => {
     setBusy(true);
-    const id = ++generation.current;
+    // Loads that started before the reaction return the older index: cancel them.
+    generation.current++;
     try {
       const next = await call('skill-community:react', listing.number, action);
-      if (live.current && id === generation.current) { setData(next); setError(next.error || ''); }
+      // The reply is read from GitHub after the change, so it is the newest index. A load that started meanwhile
+      // (a skills-changed event) can return the older cache: cancel it and keep this reply.
+      generation.current++;
+      if (live.current) { setData(next); setError(next.error || ''); }
       if (action === 'report') select(null);
       toast(action === 'report' ? 'Reported and hidden on this Mac.' : 'GitHub reaction updated.');
     } finally { if (live.current) setBusy(false); }
