@@ -10,6 +10,8 @@ permissions:
   contents: read
 jobs:
   mac:
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -19,6 +21,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - id: package
+        run: node -p "'version=' + require('./package.json').version" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - run: npm test
       # Ad-hoc signature (free, no Apple account). Without a valid signature the Apple Silicon build, made on this
@@ -59,15 +63,17 @@ jobs:
       - name: Verify downloaded files and launch the native app
         working-directory: release
         env:
+          VERSION: ${{ needs.mac.outputs.version }}
           ARCH: ${{ matrix.arch }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
           set -euo pipefail
           test "$(uname -m)" = "$ARCH"
           shasum -a 256 -c SHA256SUMS.txt
-          ditto -x -k Orin-*[0-9]"${SUFFIX}"-mac.zip .
+          ditto -x -k "Orin-$VERSION$SUFFIX-mac.zip" .
           codesign --verify --deep --strict Orin.app
           version=$(plutil -extract CFBundleShortVersionString raw Orin.app/Contents/Info.plist)
+          test "$version" = "$VERSION"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           hdiutil verify "Orin-$version$SUFFIX.dmg"
           for file in MacOS/Orin Resources/orin-speech Resources/app.asar.unpacked/dist/native/orin-fn.node; do
