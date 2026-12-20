@@ -17,7 +17,12 @@ concurrency:
 
 jobs:
   moderate:
-    if: github.event_name != 'issues' || startsWith(github.event.issue.title, 'Skill: ') || contains(github.event.issue.body, '<!-- orin-skill-v1 -->') || contains(github.event.issue.labels.*.name, 'skill') || contains(github.event.issue.labels.*.name, 'skill-reported')
+    if: >-
+      github.event_name != 'issues' ||
+      startsWith(github.event.issue.title, 'Skill: ') ||
+      contains(github.event.issue.body, '<!-- orin-skill-v1 -->') ||
+      contains(github.event.issue.labels.*.name, 'skill') ||
+      contains(github.event.issue.labels.*.name, 'skill-reported')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -198,3 +198,9 @@ test('SK5 upstream index keeps the publisher commit fixed before staging', async
   assert.equal(staged.update, undefined);
   await assert.rejects(market.stageUpstream(installer, 'notes', 'HEAD'), /pinned upstream/);
 });
+
+test('skill moderation workflow parses and preserves the issue title prefix', () => {
+  const file = path.join(__dirname, '../.github/workflows/skill-gate.yml');
+  const workflow = require('yaml').parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(workflow.jobs.moderate.if.includes("startsWith(github.event.issue.title, 'Skill: ')"));
+});
