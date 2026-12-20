@@ -58,6 +58,11 @@ function useCatalog(active, workspaceId) {
     const unsubscribe = window.orin.on('skills-changed', load);
     return () => { request.current++; unsubscribe(); };
   }, [active, workspaceId]);
+  useEffect(() => {
+    if (!active || !data?.market?.indexing) return;
+    const timer = setTimeout(load, 3000);
+    return () => clearTimeout(timer);
+  }, [active, data, workspaceId]);
   return { data, error, load };
 }
 
@@ -166,6 +171,8 @@ function CatalogDetails({ item, close, review, remove, reload, busy }) {
 export function DiscoverSkills({ workspaceId, active }) {
   const { data, error, load } = useCatalog(active, workspaceId);
   const [query, setQuery] = useState('');
+  const [publisher, setPublisher] = useState('');
+  const [group, setGroup] = useState('');
   const [from, setFrom] = useState('all');
   const [sort, setSort] = useState('relevance');
   const [saved, setSaved] = useState(false);
@@ -232,6 +239,9 @@ export function DiscoverSkills({ workspaceId, active }) {
     text: fold([item.title, item.name, item.description, item.publisher, item.group, item.category].join(' '))
   })), [catalogItems]);
 
+  const sources = catalogItems.filter(item => (item.official || item.partner) && (from === 'all' || item.family === from));
+  const publishers = [...new Set(sources.map(item => item.publisher))].sort();
+  const groups = [...new Set(sources.filter(item => !publisher || publisher === item.publisher).map(item => item.group).filter(Boolean))].sort();
   const familyRank = item => {
     const idx = FAMILY_ORDER.indexOf(item.family);
     return idx >= 0 ? idx : FAMILY_ORDER.length;
@@ -241,6 +251,8 @@ export function DiscoverSkills({ workspaceId, active }) {
     if (from === 'community') return [];
     const terms = fold(query.trim()).split(/\s+/).filter(Boolean);
     const filtered = indexed.filter(({ item, text }) => {
+      if (publisher && publisher !== item.publisher) return false;
+      if (group && group !== item.group) return false;
       if (saved && !item.saved) return false;
       if (from === 'all' && isStarter(item)) return false;
       if (FAMILY_ORDER.includes(from) && item.family !== from) return false;
@@ -261,17 +273,25 @@ export function DiscoverSkills({ workspaceId, active }) {
       }
       return familyRank(a.item) - familyRank(b.item) || titleOrder(a.item, b.item);
     };
-    return filtered.sort(compare).map(({ item }) => item);
-  }, [indexed, query, from, sort, saved]);
+    // Group only identical full folder trees. Keep every saved or installed path actionable.
+    const seen = new Set();
+    return filtered.sort(compare).map(({ item }) => item).filter(item => {
+      if (!item.official || !item.revision || item.revision === item.version || item.saved || item.installed) return true;
+      const key = JSON.stringify([item.publisher, item.revision]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [indexed, query, from, sort, saved, publisher, group]);
 
   const shownIds = useMemo(() => new Set(results.map(item => item.id)), [results]);
   const communityResults = useMemo(() => {
-    if (from !== 'all' && from !== 'community') return [];
+    if (publisher || group || (from !== 'all' && from !== 'community')) return [];
     const list = searchResults
       .filter(item => item.id.startsWith('sh:') && !shownIds.has(item.id) && (!saved || item.saved));
     if (sort === 'name') return [...list].sort(titleOrder);
     return [...list].sort((a, b) => (b.installs ?? -1) - (a.installs ?? -1) || titleOrder(a, b));
-  }, [searchResults, shownIds, from, saved, sort]);
+  }, [searchResults, shownIds, from, saved, sort, publisher, group]);
 
   function close() {
     reviewRequest.current++;
@@ -322,7 +342,7 @@ export function DiscoverSkills({ workspaceId, active }) {
     ...(hasFeeds ? [['feeds', 'My catalogs']] : [])
   ];
   const trimmedQuery = query.trim();
-  const showCommunity = from === 'community' || (from === 'all' && trimmedQuery.length >= 2);
+  const showCommunity = from === 'community' || (from === 'all' && !publisher && !group && trimmedQuery.length >= 2);
   const sectionTitle = from === 'starter' ? 'Orin starter' : from === 'feeds' ? 'My catalogs' : 'Official';
 
   return <div className="library-scroll">
@@ -336,9 +356,12 @@ export function DiscoverSkills({ workspaceId, active }) {
       </div>
       <div className="discover-status">
         {market?.at && <span className="muted">Official listings updated {new Date(market.at).toLocaleDateString()}</span>}
-        {market?.indexing && <span className="muted">Updating official listings…</span>}
+        {market?.indexing && <span className="muted">Updating official listings… {market.completed}/{market.total}</span>}
       </div>
-      {market?.errors?.map(entry => <p className="hint warn" role="alert" key={entry}>{entry}</p>)}
+      {!!market?.errors?.length && <details className="hint warn">
+        <summary>Some sources could not update. Showing available skills.</summary>
+        {market.errors.map(entry => <p key={entry}>{entry}</p>)}
+      </details>}
       {(error || data?.warning) && <p className="hint warn" role="alert">{error || data.warning}</p>}
       <div className="library-tools">
         <label className="skill-search"><Search size={15} />
@@ -353,9 +376,19 @@ export function DiscoverSkills({ workspaceId, active }) {
           <option value="name">Name A–Z</option>
         </select>
       </div>
+      {publishers.length > 0 && <div className="library-tools">
+        <select aria-label="Publisher" value={publisher} onChange={e => { filter(setPublisher, e.target.value); setGroup(''); }}>
+          <option value="">All publishers</option>
+          {publishers.map(name => <option key={name}>{name}</option>)}
+        </select>
+        {groups.length > 0 && <select aria-label="Skill group" value={group} onChange={e => filter(setGroup, e.target.value)}>
+          <option value="">All groups</option>
+          {groups.map(name => <option key={name}>{name}</option>)}
+        </select>}
+      </div>}
       <div className="library-tabs discover-chips" role="group" aria-label="From">
         {chips.map(([id, label]) => (
-          <button key={id} aria-pressed={from === id} onClick={() => filter(setFrom, id)}>{label}</button>
+          <button key={id} aria-pressed={from === id} onClick={() => { setPublisher(''); setGroup(''); filter(setFrom, id); }}>{label}</button>
         ))}
         <span className="grow" />
         <span role="status" className="muted">

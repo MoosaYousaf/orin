@@ -1,3 +1,4 @@
+import { useTopLayer } from './useTopLayer.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Search, RefreshCw, Check, Terminal, KeyRound, HardDrive, X } from 'lucide-react';
 import { Mark } from './Mark.jsx';
@@ -14,7 +15,7 @@ export function useDismiss(open, close) {
   useEffect(() => {
     if (!open) return;
     const onDown = e => { if (ref.current && !ref.current.contains(e.target)) close(); };
-    const onKey = e => { if (e.key === 'Escape') close(); };
+    const onKey = e => { if (e.key === 'Escape') { close(); ref.current?.querySelector('button')?.focus(); } };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
@@ -116,6 +117,7 @@ export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDism
   const removed = all.filter(c => hiddenFamilies.includes(c.id) && c.id !== thread.connectionId).length;
   const close = useCallback(() => { setOpen(false); setQuery(''); onDismiss?.(); }, [onDismiss]);
   const ref = useDismiss(open, close);
+  useTopLayer(ref, open);
   const connection = connections.find(c => c.id === thread.connectionId);
   const Icon = thread.planner ? OverseerIcon : routeIcon[connection?.route] || Terminal;
   const code = useStore(s => s.app.workspaces.find(w => w.id === thread.workspaceId)?.kind === 'code');
@@ -132,7 +134,7 @@ export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDism
         <Icon size={13} /> <span className="chip-label">{chipLabel(label)}</span> <ChevronDown size={13} />
       </button>
       {open ? (
-        <div className="popover picker-pop">
+        <div popover="manual" className="popover picker-pop">
           <label className="pick-search"><Search size={14} /><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search models or type a model id" /></label>
           <div className="pick-scroll">
             {/* The Overseer plans and reviews on the model chosen below; engineers make the changes. It needs a git workspace. */}
@@ -168,6 +170,7 @@ export function OptionPicker({ options, value, onPick, disabled, title, danger, 
   useOpenOn(disabled ? null : openKey, useCallback(() => setOpen(true), []));
   const close = useCallback(() => setOpen(false), []);
   const ref = useDismiss(open, close);
+  useTopLayer(ref, open);
   const current = options.find(o => o.id === value) || options[0];
   return (
     <div className="picker" ref={ref}>
@@ -175,7 +178,7 @@ export function OptionPicker({ options, value, onPick, disabled, title, danger, 
         <span className="chip-label">{current?.label}</span> <ChevronDown size={13} />
       </button>
       {open ? (
-        <div className={`popover picker-pop option-pop ${align} ${options.some(o => o.detail) ? 'wide' : ''}`} role="listbox" aria-label={name}>
+        <div popover="manual" className={`popover picker-pop option-pop ${align} ${options.some(o => o.detail) ? 'wide' : ''}`} role="listbox" aria-label={name}>
           <div className="pick-scroll">
             {options.map(o => (
               <button key={o.id} role="option" aria-selected={o.id === value} className={`pick-item option-item ${o.id === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`} onClick={() => { close(); if (o.id !== value) onPick(o.id); }}>

@@ -217,8 +217,68 @@ Facts for the skills library design (`docs/superpowers/specs/2026-12-17-skills-d
 
 ## Skill market
 
-`electron/skill-market.js` indexes 9 official GitHub repositories (M1: `anthropics/skills`, `anthropics/claude-plugins-official`, `openai/plugins`, `google-gemini/gemini-skills`, `google/skills`, `github/awesome-copilot`, `microsoft/skills`, `huggingface/skills`, `vercel-labs/agent-skills`) via `gh api` first, then unauthenticated `fetch`, reading only the first 8 KB of each `SKILL.md` (Range request). It searches `https://skills.sh/api/search?q=<query>` (M3, no key, cached 10 minutes, up to 50 queries) and resolves community skills to a pinned commit and folder with trust warnings (lookalike repos never earn the `Official` badge). Listings, blob frontmatter, and up to 200 resolved community entries cache in `<userData>/orin-skill-market.json` with a 24-hour refresh interval and 15-minute failure backoff. Market installs download only the skill folder's files from `raw.githubusercontent.com` at the pinned commit (M5), refusing links, submodules, traversal, or oversized trees. Updates compare the folder's tree SHA (`catalogRevision`) rather than the repository commit SHA (M7).
+`electron/skill-market.js` indexes 39 configured GitHub repositories, including 12 from Anthropic. The OFFICIAL table specifies repository roots. Partner folders carry separate attribution. Discover filters by publisher and group, and collapses identical folder trees within a publisher while preserving saved and installed paths. Refresh checkpoints progress and prioritizes unfinished sources after a rate limit. The indexer reads metadata via `gh api` first, then unauthenticated `fetch`, reading only the first 8 KB of each `SKILL.md` (Range request). It searches `https://skills.sh/api/search?q=<query>` (M3, no key, cached 10 minutes, up to 50 queries) and resolves community skills to a pinned commit and folder with trust warnings (lookalike repos never earn the `Official` badge). Listings, blob frontmatter, and up to 200 resolved community entries cache in `<userData>/orin-skill-market.json` with a 24-hour refresh interval and 15-minute failure backoff. Market installs download only the skill folder's files from `raw.githubusercontent.com` at the pinned commit (M5), refusing links, submodules, traversal, or oversized trees. Updates compare the folder's tree SHA (`catalogRevision`) rather than the repository commit SHA (M7).
 
 ## Pane layouts
 
 `renderer/layouts.mjs` defines 8 shared layout presets (`single`, `cols-2`, `rows-2`, `cols-3`, `rows-3`, `main-left`, `main-top`, `grid-4`) used by both the chat pane CSS grid (`renderer/App.jsx`, `renderer/components/LayoutPicker.jsx`, `renderer/components/EmptyPane.jsx`) and tmux (`electron/terminal.js`). Layout changes never close conversations or kill tmux panes (L2): shrinking chat keeps the active thread and leaves the others in the sidebar; `single` in tmux zooms the active pane; a tmux layout needing fewer panes than are open starts a new tmux window. tmux mouse mode is enabled on the `orin` session only (Option-drag selects text).
+
+Thread presets reserve slots in the active thread’s workspace. Each automatic conversation stays provisional until the first draft, rename or message. Startup reclaims only unused provisional records with no evidence of work. The workspace picker replaces one slot or switches tabs for a different workspace kind. Composer menus use Chromium’s top layer so pane clipping does not cut off controls.
+
+Grid handles use scoped axis attributes, pointer capture and keyboard resizing. Terminal commands share a queue for the orin session. A directional split applies `select-layout -E` to its originating window. Border colors are window-local and track Orin-owned option values.
+
+## Reply visuals and artifact history
+
+Orin recognizes two reserved opening lines at the left margin of assistant text. Each block needs a matching backtick fence. A longer outer fence can quote examples that contain shorter fences.
+
+    ```svg visual "Revenue by region"
+    ```html artifact sales-dashboard "Sales dashboard"
+
+The first form stays inline and can be promoted. The second form opens the Artifacts panel. Use a lowercase hyphenated slug and repeat it for complete replacements in the same conversation. Orin numbers versions by transcript order across all pages. The version selector shows earlier revisions and Restore appends the chosen source to the history. Normal language and filename fences keep their existing file behavior.
+
+`electron/draft.js` owns the streamed parts. The shared `electron/artifacts.mjs` scanner reads snapshots, reuses complete lines and resets after provider corrections. `renderer/artifact-state.mjs` tracks the selected block through streaming and completion. A dismissed block stays closed. Interrupted, malformed and unfinished blocks remain readable as source.
+
+Main validates promotion and restore requests against the source message ID. It stores references on the last message present at the time of the action. The message ordinal, part index and text offset survive JSON import with new message IDs. History copies and rewinds retain only actions in the retained prefix. JSON import validates action references. Markdown keeps the original fences.
+
+## HTML visual isolation
+
+Explicit HTML visual and artifact fences use `renderer/components/VisualFrame.jsx`. Choosing Preview on a fenced HTML snippet uses the same frame. Uploaded documents keep scripts disabled. The standalone Run window has its own session and network policy.
+
+`electron/visuals.js` issues an expiring, single-use `orin-visual:` URL for an existing direct child of the requesting app window. Main checks the IPC sender, then matches the window, frame tree node, name and request type before serving the document. Keep default session request filtering in one listener. Electron replaces an earlier listener when a new one is attached. See [Electron webRequest](https://www.electronjs.org/docs/latest/api/web-request) and [Electron security guidance](https://www.electronjs.org/docs/latest/tutorial/security).
+
+The child gets an opaque origin, sandboxed scripts, no referrer and a response CSP. Main filters subrequests and navigation. The bootstrap checks isolation before writing markup. It reports height, runtime errors, link proposals and draft suggestions. The renderer validates the sender window, origin, generation, payload and rate. The host displays one proposal at a time. Only a trusted click on the host can open the shown URL or append the suggestion to the owning conversation draft. Fix with AI appends an error report for review. Neither action submits a message. A blocked or failed preview offers source and Retry. This phase does not add CPU or memory quotas for generated scripts.
+
+Only these exact external script references are substituted with locally verified bytes. Use an ordinary script tag with just the quoted src attribute and a closing tag.
+
+- `https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.js`
+- `https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js`
+
+Main verifies SHA-256 before writing to the VisualLibraries cache and on every read. Redirects and URL variants are rejected. To update a pin, compare the distribution file in the npm release to the CDN file and update the exact URL, digest and version assertions together.
+
+After `npm run build`, run `node_modules/.bin/electron scripts/visual-smoke.cjs` and repeat with `--http` for the development origin. Both use a temporary profile and a local request counter. Set `ORIN_VISUAL_TEST_CACHE` to a directory containing both verified cache files to check offline library loading. The helper copies them into its temporary profile and rejects CDN fetches. Run `npm test` and `npm run smoke` for the broader regression checks.
+
+## Inline controls and reply links
+
+Code hides the inline preview while keeping its state. Download source saves the complete text. Save PNG captures the visible preview area after centering it in the pane. Content below the internal scroll boundary is excluded. The host owns capture and the save dialog.
+
+Reply Markdown and Markdown previews use ReplyLink. Direct web clicks go through open:external. Heading fragments stay inside the message or preview. File references such as src/app.js:12 and src/app.js#L12 pass through files:reference and threadFile, then the viewer resolves the file again and highlights the line. Fenced code stays literal.
+
+## Artifacts panel and follow-ups
+
+Choose Artifacts from the conversation header or its More menu. Each window remembers the last selected revision per thread. The panel starts at 460 px where space allows. Drag the separator, use the arrow keys, or double-click to reset. The panel needs 340 px and chat needs at least 400 px or 340 px per column. Below that threshold, open the full-width drawer manually from a pill or the header. Streaming leaves the chat accessible.
+
+The artifact and version menus select saved snapshots. Restore appends a revision. Show message jumps to its source. Open separately uses a dedicated preload, an immutable snapshot and the same isolated HTML frame. It cannot edit a draft. Code uses line numbers and lightweight token highlighting, with plain text for long lines or after the highlighting budget is spent.
+
+The composer shows the selected saved revision. Remove the chip to omit it, or choose Use in chat to close the panel and keep it for the next send. These unsent selections belong to the window. Main rechecks the thread, source message, action key, location, timestamp, slug and version before appending the request. A stale selection requires reselection or removal. The sent message and exports keep the label. The provider receives the source with that turn. Above 24,000 UTF-16 code units the prompt marks the omission and includes the first 12,000 and last 11,000. Copy and Download always use the complete source of a saved revision.
+
+## Model output routing and Phase 9 verification
+
+The runner builds regular reply guidance in outputInstructions. Claude Code receives static guidance through its appended system prompt. Other CLIs get the guidance ahead of the user request on stdin. User text and selected artifact source stay out of command arguments. API and local routes use the system message. The runner prefers orin__write_file for ordinary downloads only when it offered that tool. A requested fence takes precedence. A visual or artifact is delivered once in the reply. Script examples come directly from the visual library manifest. Planner turns keep their dedicated instructions and the Codex planner restriction. Ordinary compaction skips generation guidance.
+
+The roughly 15-line threshold is guidance for choosing a standalone artifact. The parser only acts on explicit roles. An incomplete fence stays inert. Model adherence and live React or JSX execution were outside this verification.
+
+On 2026-12-20, npm test passed 280 tests with zero skips in 71 seconds. Mocked adapters covered Claude, Codex, Gemini, local, OpenAI and Anthropic routing. The desktop smoke run used a temporary profile, fixture providers and a private tmux socket. It exercised all eight chat layouts, artifact and pane resizing, file downloads, conversation export and import, promotion and restore. Store tests reopened persisted versions and sent labels after restart.
+
+Run SMOKE_SHOTS=$(mktemp -d) npm run smoke to generate the review images. Sixteen Chromium viewport captures covered 1440×900 and 860×560 in light and dark with the sidebar and Artifacts independently shown and hidden. At 860×560 the open sidebar triggered the full drawer. Hiding the sidebar allowed a split. These are emulated renderer sizes. The smoke run also resizes the native window for the narrow drawer check.
+
+Both file and HTTP visual smoke runs passed. A 90 px pointer drag into a live frame resized the panes. Two synthetic streaming updates preserved the slider and both drafts. Checks also covered PNG bytes, file line highlighting, direct and confirmed browser links with a stubbed external opener, and detached previews. No live provider quality, packaged installer or signed release was tested.

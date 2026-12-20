@@ -1,5 +1,8 @@
+import { toggleArtifacts } from './Artifacts.jsx';
+import { WorkspacePicker } from './EmptyPane.jsx';
+import { Menu, MenuItem } from './Menu.jsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronUp, ChevronDown, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
+import { FileCode, MoreHorizontal, ChevronUp, ChevronDown, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
 import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closeSlot, setLayout, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
 import { LayoutPicker } from './LayoutPicker.jsx';
 import { modelLabel } from '../labels.js';
@@ -13,20 +16,33 @@ const PAGE = 80;
 
 function Header({ thread, workspace, slots, filled, index }) {
   const sidebar = useStore(s => s.ui.sidebar);
+  const active = useStore(s => s.ui.threadId);
   const panel = useStore(s => s.ui.panel);
   const layout = useStore(s => s.ui.layout);
+  const [more, setMore] = useState(null);
+  const action = fn => () => { setMore(null); fn(); };
   const rename = guard(async () => { const title = await askText('Conversation name', thread.title); if (title !== null) await call('thread:rename', thread.id, title); });
   const toggle = name => setUi({ panel: panel === name ? null : name });
   return (
     <header className="topbar drag">
       {!sidebar && index === 0 ? <button className="icon-btn no-drag" title="Show sidebar (⌘\)" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
       <div className="crumbs no-drag">
-        <span className="crumb-ws">{workspace.name}</span>
+        <WorkspacePicker index={index} workspace={workspace} />
         <span className="crumb-sep">/</span>
         <button className="crumb-title" onClick={rename} title="Rename">{thread.title}</button>
       </div>
       <div className="top-actions no-drag">
+        <button className="icon-btn pane-more" aria-label="More pane actions" onClick={e => setMore(more ? null : e.currentTarget)}><MoreHorizontal size={16} /></button>
+        {more && <Menu trigger={more} anchor={more.getBoundingClientRect()} onClose={() => setMore(null)} label="Pane actions">
+          {(thread.planner || thread.runId) && <MenuItem icon={Workflow} onClick={action(() => toggle('run'))}>Overseer run</MenuItem>}
+          <MenuItem icon={FileCode} onClick={action(() => toggleArtifacts(thread))}>Artifacts</MenuItem>
+          <MenuItem icon={Sparkles} onClick={action(() => toggle('skills'))}>Skills</MenuItem>
+          <MenuItem icon={GitCompare} onClick={action(() => toggle('git'))}>Changes</MenuItem>
+          <MenuItem icon={SquareTerminal} onClick={action(openTerminal)}>Terminal</MenuItem>
+          <MenuItem icon={Maximize2} onClick={action(() => toggleFocus(true))}>Focus mode</MenuItem>
+        </Menu>}
         {thread.planner || thread.runId ? <button className={`icon-btn ${panel === 'run' ? 'on' : ''}`} title="Overseer run" onClick={() => toggle('run')}><Workflow size={15} /></button> : null}
+        <button className="icon-btn" title="Artifacts" aria-pressed={panel === 'artifacts' && thread.id === active} onClick={() => toggleArtifacts(thread)}><FileCode size={15} /></button>
         <button className={`icon-btn ${panel === 'skills' ? 'on' : ''}`} title="Skills" onClick={() => toggle('skills')}><Sparkles size={15} /></button>
         <button className={`icon-btn ${panel === 'git' ? 'on' : ''}`} title="Changes" onClick={() => toggle('git')}><GitCompare size={15} /></button>
         <span className="divider" />
@@ -76,7 +92,7 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
       const article = [...(column.current?.querySelectorAll('.msg') || [])].find(el => el.dataset.messageId === searchTarget.messageId);
       if (!article) return;
       pinned.current = false;
-      const ranges = find(article, searchTarget.query, { opacity: false });
+      const ranges = searchTarget.query ? find(article, searchTarget.query, { opacity: false }) : [];
       (ranges[0]?.startContainer.parentElement || article).scrollIntoView({ block: 'center' });
       if (window.CSS?.highlights) CSS.highlights.set('orin-sidebar-search', new Highlight(...ranges));
     });
@@ -184,9 +200,9 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
               <p>{currentLabel} in <strong>{workspace.name}</strong>. Switch models below at any time, even mid-conversation.</p>
             </div>
           ) : null}
-          {messages.map(m => (
+          {messages.map((m, i) => (
             <DetailsQuery.Provider key={m.id} value={details || (searchTarget?.threadId === threadId && searchTarget.messageId === m.id ? searchTarget.query.toLowerCase() : '')}>
-              <Message thread={thread} message={m} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
+              <Message thread={thread} message={m} messageIndex={thread.messages.length - messages.length + i} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
             </DetailsQuery.Provider>
           ))}
           {running ? <LiveMessage threadId={threadId} modelLabel={currentLabel} /> : null}

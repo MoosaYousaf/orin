@@ -197,3 +197,40 @@ test('/compact: an API thread summarizes with the same model, then continues fro
     assert.match(requests.at(-1).messages.find(m => m.role === 'user').content, /^Summary of the earlier conversation/);
   } finally { server.close(); }
 });
+
+test('artifact follow-up sends the selected source once and saves the visible label across restart', async t => {
+  const { history, reference } = require('../electron/artifacts.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-followup-'));
+  const file = path.join(root, 'data.json');
+  const fake = await fakeOpenAI();
+  const store = new Store(file);
+  const secrets = memorySecrets();
+  const mcp = new Mcp({ store, secrets, openExternal: () => {}, onChange: () => {} });
+  t.after(async () => {
+    await mcp.closeAll();
+    fake.server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const done = Promise.withResolvers();
+  const runner = new Runner({ store, secrets, mcp, send(channel, event) {
+    if (channel === 'approval') setImmediate(() => runner.answer(event.id, 'deny'));
+    if (channel === 'run-state' && !event.running) done.resolve(event);
+  } });
+  store.data.connections.push({ id: 'local', preset: 'custom', name: 'Fake', baseURL: fake.url });
+  const thread = store.addThread(store.addWorkspace(root).id, { connectionId: 'local', model: 'fake-model', mode: 'ask' });
+  for (const value of ['original', 'replacement']) {
+    store.append(thread.id, { role: 'assistant', parts: [{ type: 'text', text: '\x60\x60\x60html artifact demo "Example"\n' + value + '\n\x60\x60\x60' }] });
+  }
+  const first = history(thread.messages).versions.get('demo')[0];
+  runner.start(thread.id, { text: 'Change this', artifact: reference(thread.id, first) });
+  const result = await done.promise;
+  assert.equal(result.error, undefined);
+  const actual = fake.requests[0].messages.at(-1).content;
+  assert.match(actual, /Artifact demo v1.*\noriginal\n\nUser request\nChange this$/);
+  assert.ok(!actual.includes('replacement'));
+  store.flush();
+  const saved = new Store(file).thread(thread.id).messages.find(m => m.role === 'user');
+  assert.equal(saved.artifactLabel, 'Artifact demo v1');
+  assert.equal(saved.parts[0].text, 'Change this');
+  assert.equal(saved.prompt, undefined);
+});

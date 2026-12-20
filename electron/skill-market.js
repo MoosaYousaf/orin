@@ -24,11 +24,41 @@ const OFFICIAL = [
   { repo: 'github/awesome-copilot', publisher: 'GitHub', family: 'copilot', roots: ['skills/'] },
   { repo: 'microsoft/skills', publisher: 'Microsoft', family: 'copilot', roots: ['.github/plugins/'] },
   { repo: 'huggingface/skills', publisher: 'Hugging Face', family: 'other', roots: ['skills/'] },
-  { repo: 'vercel-labs/agent-skills', publisher: 'Vercel', family: 'other', roots: ['skills/'] }
+  { repo: 'vercel-labs/agent-skills', publisher: 'Vercel', family: 'other', roots: ['skills/'] },
+  { repo: 'anthropics/knowledge-work-plugins', publisher: 'Anthropic', family: 'claude', roots: [''] },
+  { repo: 'anthropics/claude-for-legal', publisher: 'Anthropic', family: 'claude', roots: [''] },
+  { repo: 'anthropics/financial-services', publisher: 'Anthropic', family: 'claude', roots: ['plugins/'] },
+  { repo: 'anthropics/claude-tag-plugins', publisher: 'Anthropic', family: 'claude', roots: [''] },
+  { repo: 'anthropics/commerce-agents', publisher: 'Anthropic', family: 'claude', roots: [''] },
+  { repo: 'anthropics/healthcare', publisher: 'Anthropic', family: 'claude', roots: ['plugins/'] },
+  { repo: 'anthropics/claude-for-financial-advisors', publisher: 'Anthropic', family: 'claude', roots: ['skills/'] },
+  { repo: 'anthropics/life-sciences', publisher: 'Anthropic', family: 'claude', roots: [''] },
+  { repo: 'anthropics/k12-teacher-skills', publisher: 'Anthropic', family: 'claude', roots: ['plugin/skills/'] },
+  { repo: 'anthropics/oncall-kit', publisher: 'Anthropic', family: 'claude', roots: ['skills/'] },
+  { repo: 'datadog-labs/agent-skills', publisher: 'Datadog', family: 'other', roots: [''] },
+  { repo: 'trailofbits/skills', publisher: 'Trail of Bits', family: 'other', roots: ['plugins/'] },
+  { repo: 'stripe/ai', publisher: 'Stripe', family: 'other', roots: ['skills/'] },
+  { repo: 'microsoft/GitHub-Copilot-for-Azure', publisher: 'Microsoft Azure', family: 'copilot', roots: ['plugins/'] },
+  { repo: 'elastic/agent-skills', publisher: 'Elastic', family: 'other', roots: ['skills/'] },
+  { repo: 'twilio/ai', publisher: 'Twilio', family: 'other', roots: ['skills/'] },
+  { repo: 'getsentry/skills', publisher: 'Sentry', family: 'other', roots: ['skills/'] },
+  { repo: 'neondatabase/agent-skills', publisher: 'Neon', family: 'other', roots: ['skills/'] },
+  { repo: 'Shopify/agent-skills', publisher: 'Shopify', family: 'other', roots: [''] },
+  { repo: 'mongodb/agent-skills', publisher: 'MongoDB', family: 'other', roots: ['skills/'] },
+  { repo: 'cloudflare/skills', publisher: 'Cloudflare', family: 'other', roots: ['skills/'] },
+  { repo: 'expo/skills', publisher: 'Expo', family: 'other', roots: ['plugins/'] },
+  { repo: 'figma/mcp-server-guide', publisher: 'Figma', family: 'other', roots: ['skills/'] },
+  { repo: 'hashicorp/agent-skills', publisher: 'HashiCorp', family: 'other', roots: ['plugins/'] },
+  { repo: 'firebase/agent-skills', publisher: 'Firebase', family: 'other', roots: ['skills/'] },
+  { repo: 'remotion-dev/skills', publisher: 'Remotion', family: 'other', roots: ['skills/'] },
+  { repo: 'callstackincubator/agent-skills', publisher: 'Callstack', family: 'other', roots: ['skills/'] },
+  { repo: 'PostHog/skills', publisher: 'PostHog', family: 'other', roots: ['skills/'] },
+  { repo: 'sanity-io/agent-toolkit', publisher: 'Sanity', family: 'other', roots: ['skills/'] },
+  { repo: 'prisma/skills', publisher: 'Prisma', family: 'other', roots: [''] }
 ];
 
 function groupOf(root, folder) {
-  const prefix = root.endsWith('/') ? root : root + '/';
+  const prefix = !root || root.endsWith('/') ? root : root + '/';
   if (!folder.startsWith(prefix)) return '';
   const parts = folder.slice(prefix.length).split('/');
   parts.pop(); // drop skill folder name
@@ -105,6 +135,8 @@ class SkillMarket {
     this.gh = fixture ? null : gh;
     this.now = now;
     this.sources = sources;
+    this.configuration = JSON.stringify(sources);
+    this.completed = 0;
     this.indexing = false;
     this.errors = [];
     this.limitedUntil = null;
@@ -113,6 +145,11 @@ class SkillMarket {
     this.installCounts = new Map();
     this.data = { version: 1, at: null, attempt: null, repos: {}, blobs: {}, resolved: {} };
     if (file) this.load();
+    this.limitedUntil = this.data.limitedUntil || null;
+    if (this.data.configuration !== this.configuration) {
+      this.data.at = null;
+      this.data.attempt = null;
+    }
   }
 
   load() {
@@ -123,6 +160,9 @@ class SkillMarket {
           version: 1,
           at: typeof saved.at === 'string' ? saved.at : null,
           attempt: typeof saved.attempt === 'number' ? saved.attempt : null,
+          configuration: saved.configuration,
+          remaining: Array.isArray(saved.remaining) ? saved.remaining : [],
+          limitedUntil: saved.limitedUntil,
           repos: saved.repos,
           blobs: saved.blobs && typeof saved.blobs === 'object' ? saved.blobs : {},
           resolved: saved.resolved && typeof saved.resolved === 'object' ? saved.resolved : {}
@@ -140,15 +180,18 @@ class SkillMarket {
     return {
       at: this.data.at,
       indexing: this.indexing,
+      completed: this.completed,
+      total: this.sources.length,
       errors: [...this.errors],
       limitedUntil: this.limitedUntil
     };
   }
 
   stale() {
+    if (this.limitedUntil > this.now()) return false;
     const lastSuccess = this.data.at ? Date.parse(this.data.at) : 0;
     const lastAttempt = this.data.attempt ?? 0;
-    return (this.now() - lastSuccess > DAY_MS) && (this.now() - lastAttempt > RETRY_MS);
+    return (this.data.remaining?.length > 0 || this.now() - lastSuccess > DAY_MS) && (this.now() - lastAttempt > RETRY_MS);
   }
 
   items() {
@@ -215,11 +258,12 @@ class SkillMarket {
     const sha = await this.apiJson(`repos/${src.repo}/commits/HEAD`, { jq: '.sha' });
     if (!/^[a-f0-9]{40}$/.test(String(sha || ''))) throw new Error('GitHub did not return a commit ID.');
     const cached = this.data.repos[src.repo];
-    if (cached?.sha === sha && Array.isArray(cached.listings)) {
+    if (cached?.configuration === JSON.stringify(src) && cached.sha === sha && Array.isArray(cached.listings)) {
       return { updated: false, entry: cached };
     }
     const treeData = await this.apiJson(`repos/${src.repo}/git/trees/${sha}?recursive=1`);
-    const entries = Array.isArray(treeData?.tree) ? treeData.tree : [];
+    if (treeData?.truncated || !Array.isArray(treeData?.tree)) throw new Error('Incomplete repository tree. Keeping previous listings.');
+    const entries = treeData.tree;
     const treeShas = new Map();
     for (const e of entries) {
       if (e?.type === 'tree' && typeof e.path === 'string') treeShas.set(e.path, e.sha);
@@ -227,28 +271,32 @@ class SkillMarket {
     const candidates = entries
       .filter(e => e?.type === 'blob' && typeof e.path === 'string' && e.path.endsWith('/SKILL.md'))
       .map(e => ({ entry: e, root: src.roots.find(r => e.path.startsWith(r)) }))
-      .filter(item => !!item.root)
+      .filter(({ entry, root }) => root !== undefined && entry.mode !== '120000' &&
+        !/(^|\/)(?:\.[^/]+|tests?|__tests__|fixtures|evals|examples|vendor|node_modules)\//i.test(entry.path.slice(root.length)))
       .sort((a, b) => a.entry.path.localeCompare(b.entry.path))
       .slice(0, MAX_PER_REPO);
 
+    let missing = 0;
     const listings = (await mapLimit(candidates, CONCURRENCY, async ({ entry, root }) => {
       const subdir = path.posix.dirname(entry.path);
       let meta = this.data.blobs[entry.sha] || nextBlobs[entry.sha];
       if (!meta) {
         meta = await this.readFrontmatter(src.repo, sha, entry.path);
-        if (!meta) return null;
+        if (!meta) { missing++; return null; }
       }
       nextBlobs[entry.sha] = meta;
       const folderName = path.posix.basename(subdir);
       const group = groupOf(root, subdir);
       const name = meta.name || folderName;
+      const partner = subdir.match(/(?:^|\/)(?:partner-built|external_plugins)\/([^/]+)/)?.[1];
       return {
         id: `gh:${src.repo}/${subdir}`,
         name,
         title: name,
         description: meta.description,
         category: group || src.publisher,
-        publisher: src.publisher,
+        publisher: partner ? `${partner} (via ${src.publisher})` : src.publisher,
+        partner: !!partner,
         keywords: '',
         requirements: meta.compatibility,
         license: meta.license,
@@ -259,7 +307,7 @@ class SkillMarket {
         feed: 'Official',
         url: `https://github.com/${src.repo}/tree/${sha}/${encodePath(subdir)}`,
         family: src.family,
-        official: true,
+        official: !partner,
         group,
         installs: null,
         market: true,
@@ -267,31 +315,49 @@ class SkillMarket {
       };
     })).filter(Boolean);
 
+    if (missing && cached?.listings?.length) {
+      throw new Error(`Could not read ${missing} skill descriptions. Keeping previous listings.`);
+    }
     return {
       updated: true,
-      entry: { sha, at: new Date(this.now()).toISOString(), listings }
+      entry: { sha, configuration: missing ? null : JSON.stringify(src), at: new Date(this.now()).toISOString(), listings }
     };
   }
 
   refresh({ force = false } = {}) {
     if (this.pending) return this.pending;
-    if (!force && !this.stale()) return Promise.resolve({ updated: 0, errors: [...this.errors] });
+    if (this.limitedUntil > this.now() || (!force && !this.stale())) return Promise.resolve({ updated: 0, errors: [...this.errors] });
     this.indexing = true;
     this.data.attempt = this.now();
     this.errors = [];
     this.limitedUntil = null;
     const job = (async () => {
       let updated = 0;
-      const nextRepos = { ...this.data.repos };
+      this.completed = 0;
+      this.data.configuration = this.configuration;
+      const unfinished = new Set(this.data.remaining);
+      const queue = [...this.sources].sort((a,b) => Number(unfinished.has(b.repo)) - Number(unfinished.has(a.repo)));
+      const remaining = new Set(queue.map(src => src.repo));
+      const nextRepos = this.data.repos;
       const nextBlobs = {};
       const errors = [];
-      for (const src of this.sources) {
+      for (const src of queue) {
         try {
           const result = await this.refreshRepo(src, nextBlobs);
           nextRepos[src.repo] = result.entry;
-          if (result.updated) updated++;
+          if (result.entry.configuration === null) {
+            errors.push(`${src.repo}: Some skill descriptions could not be loaded.`);
+          } else remaining.delete(src.repo);
+          this.completed++;
+          if (result.updated) {
+            updated++;
+            Object.assign(this.data.blobs, nextBlobs);
+            this.data.remaining = [...remaining];
+            if (updated % 5 === 0) this.save();
+          }
         } catch (error) {
           errors.push(`${src.repo}: ${error.message}`);
+          if (this.limitedUntil > this.now()) break;
         }
       }
       const usedBlobs = new Set();
@@ -305,7 +371,8 @@ class SkillMarket {
         const meta = nextBlobs[sha] || this.data.blobs[sha];
         if (meta) prunedBlobs[sha] = meta;
       }
-      this.data.repos = nextRepos;
+      this.data.remaining = [...remaining];
+      this.data.limitedUntil = this.limitedUntil;
       this.data.blobs = prunedBlobs;
       if (!errors.length) this.data.at = new Date(this.now()).toISOString();
       this.errors = errors;
@@ -313,13 +380,13 @@ class SkillMarket {
       this.save();
       return { updated, errors: [...errors] };
     })();
-    this.pending = job.finally(() => { this.pending = null; });
+    this.pending = job.finally(() => { this.indexing = false; this.pending = null; });
     return this.pending;
   }
 
   warningsFor(listing, repoInfo) {
     const warnings = [];
-    if (listing.group && PLUGIN_REPOS.has(listing.source?.repo)) {
+    if (listing.group && (PLUGIN_REPOS.has(listing.source?.repo) || /(^|\/)plugins\/|\/skills\//.test(listing.source?.subdir || ''))) {
       warnings.push(`Part of the ${listing.group} plugin. It can need the plugin's tools.`);
     }
     const isNew = repoInfo.createdAt && (this.now() - Date.parse(repoInfo.createdAt) < 30 * DAY_MS);

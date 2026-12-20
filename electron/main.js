@@ -22,6 +22,9 @@ const { Prompts } = require('./prompts');
 const { Compare } = require('./compare');
 const { PromptMarket } = require('./prompt-market');
 const transfer = require('./transfer');
+const { scheme: visualScheme, installVisuals } = require('./visuals');
+let visuals;
+const { recordAction, resolveArtifact } = require('./artifacts.mjs');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
 const { FnKeyMonitor } = require('./fn-key');
@@ -125,6 +128,7 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, plugins: true }
   });
   windows.add(win);
+  visuals.attach(win.webContents);
   win.on('closed', () => windows.delete(win));
   win.on('blur', () => fnKey?.blur(win));
   if (first && saved?.fullScreen) win.once('ready-to-show', () => win.setFullScreen(true));
@@ -137,8 +141,9 @@ function createWindow() {
   win.on('leave-full-screen', () => win.webContents.send('menu', 'focus-off'));
   if (devEnv('VITE_DEV_SERVER_URL')) win.loadURL(devEnv('VITE_DEV_SERVER_URL'));
   else win.loadFile(path.join(__dirname, '../dist/renderer/index.html'));
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (event, url) => { if (url !== win.webContents.getURL()) { event.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
+  // Only a trusted host click may ask the OS to open an external link.
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', event => event.preventDefault());
   return win;
 }
 
@@ -380,13 +385,13 @@ const handlers = {
   },
   'project:remove-file': (id, name) => projects.removeFile(projectById(id), name),
   'workspace:open': id => reveal(store.workspace(id).path),
-  'thread:new': (workspaceId, settings) => {
+  'thread:new': (workspaceId, settings, provisional) => {
     // A new conversation never starts as an Overseer run; an older saved lastModel can still carry the old flag.
     const { overseer, planner, ...base } = settings || store.data.preferences.lastModel || { connectionId: runner.connections().find(c => c.ready)?.id || 'claude-code', model: '', effort: '', mode: 'auto' };
     // A chat starts at Ask first, whatever access the last code conversation had, and does not change that default.
     // It is created in Ask first, so a model setting that fails below cannot leave it with more access.
     const chat = store.workspace(workspaceId).kind !== 'code', last = store.data.preferences.lastModel;
-    const thread = store.addThread(workspaceId, { connectionId: base.connectionId, model: '', effort: '', mode: chat ? 'ask' : 'auto' });
+    const thread = store.addThread(workspaceId, { ...(provisional === true ? { provisional: true } : {}), connectionId: base.connectionId, model: '', effort: '', mode: chat ? 'ask' : 'auto' });
     try { runner.setThreadSettings(thread.id, chat ? { ...base, mode: 'ask' } : base); } catch {}
     if (chat) store.data.preferences.lastModel = last;
     changed(); return threadView(thread.id);
@@ -444,7 +449,14 @@ const handlers = {
   },
   // Unsent drafts: all of them once at start, then one write per change (coalesced in drafts.js).
   'draft:all': () => drafts.all(store.data.threads.map(t => t.id)),
-  'draft:set': (id, draft) => { store.thread(id); drafts.set(id, draft); },
+  'draft:set': (id, draft) => {
+    const thread = store.thread(id);
+    if (thread.provisional && (draft?.text || draft?.files?.length || draft?.skills?.length)) {
+      store.update(id, { provisional: false });
+      changed();
+    }
+    drafts.set(id, draft);
+  },
   // The prompt library (electron/prompts.js). Each change returns the whole library.
   'prompts:get': () => prompts.get(),
   'prompts:toggle': (list, body) => prompts.toggle(String(list), body),
@@ -461,7 +473,13 @@ const handlers = {
   },
   'prompt-market:report': async number => { await promptMarket.report(Number(number)); return promptMarket.list(); },
   'prompt-market:publish': (title, text) => { audit('prompt-published', { repo: promptMarket.repo }); return promptMarket.publish(title, text); },
-  'thread:rename': (id, title) => { store.update(id, { title: String(title).trim().slice(0, 100) || 'Conversation' }); changed(); },
+  'artifact:record': (id, type, ref, messageId) => {
+    const entry = recordAction(store.thread(id).messages, type, ref, messageId);
+    store.save();
+    send('thread-changed', { threadId: id });
+    return { slug: entry.slug, key: entry.key };
+  },
+  'thread:rename': (id, title) => { store.update(id, { provisional: false, title: String(title).trim().slice(0, 100) || 'Conversation' }); changed(); },
   'thread:delete': async id => {
     if (runner.runs.has(id)) throw new Error('Stop the reply first.');
     const thread = store.thread(id), open = run => run && !['applied', 'discarded'].includes(run.state);
@@ -852,6 +870,12 @@ const handlers = {
     const png = await files.thumb(threadId, await threadFile(threadId, file)).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
     return png ? `data:image/png;base64,${png.toString('base64')}` : null;
   },
+  'files:reference': async (threadId, file) => {
+    if (typeof file !== 'string' || !file || file.length > 8192 || /[:?#\\\x00-\x1f]/.test(file) ||
+        file.startsWith('//') || file.split('/').includes('..')) throw new Error('Invalid workspace path.');
+    const full = await threadFile(threadId, file);
+    return { path: full, name: path.basename(full), size: (await fs.promises.stat(full)).size };
+  },
   'files:view': async (threadId, file) => { const view = await files.view(store.thread(threadId).id, await threadFile(threadId, file)); return view.kind === 'pdf' ? { ...view, data: undefined, url: serveFile(view.path) } : view; },
   'files:open': async (threadId, file) => {
     const full = await threadFile(threadId, file);
@@ -903,7 +927,12 @@ const handlers = {
   'limits:get': (connectionId, force) => { const cli = cliOf(connectionId); return cli ? limits.get(cli, { force: !!force }) : null; },
   'update:check': () => checkUpdate(),
   'update:open': () => { if (update?.url && /^https:\/\/github\.com\//.test(update.url)) return shell.openExternal(update.url); },
-  'open:external': url => { if (/^https:\/\//.test(url)) return shell.openExternal(url); },
+  'open:external': url => {
+    if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) throw new Error('Unsupported web link.');
+    const link = new URL(url);
+    if (link.username || link.password) throw new Error('Unsupported web link.');
+    return shell.openExternal(link.href);
+  },
   'window:new': () => { createWindow(); },
   'window:fullscreen': on => { const win = BrowserWindow.getFocusedWindow(); if (win && win.isFullScreen() !== !!on) win.setFullScreen(!!on); }
 };
@@ -911,7 +940,7 @@ const handlers = {
 // The file viewer's PDFs load from orin-file://<token>/<name>.pdf, so Chromium's PDF toolbar shows the file name (a blob URL
 // shows its id). A token names one file the user opened in the viewer and is unguessable. It ends 10 minutes after its last
 // use, and when the path no longer names the same file (deleted or replaced).
-protocol.registerSchemesAsPrivileged([{ scheme: 'orin-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+protocol.registerSchemesAsPrivileged([{ scheme: visualScheme, privileges: { standard: true, secure: true } }, { scheme: 'orin-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 const served = new Map(); // token -> { file, at }
 function serveFile(file) {
   const now = Date.now();
@@ -922,6 +951,7 @@ function serveFile(file) {
 }
 
 app.whenReady().then(() => {
+  visuals = installVisuals(session.defaultSession, path.join(app.getPath('userData'), 'VisualLibraries'));
   protocol.handle('orin-file', request => {
     const token = new URL(request.url).hostname, entry = served.get(token);
     let stat = null;
@@ -935,6 +965,11 @@ app.whenReady().then(() => {
   mcp = new Mcp({ store, secrets, openExternal: url => shell.openExternal(url), onChange: changed });
   files = new Files(path.join(app.getPath('userData'), 'Files'), { printPdf, thumbnail });
   drafts = new Drafts(path.join(app.getPath('userData'), 'orin-drafts.json'), { inbox: id => files.dir(id, 'in') });
+  // Only at startup, before any window or runner can own a new pane.
+  store.pruneProvisional(id => {
+    if (drafts.warning || drafts.data[id]) return true;
+    try { fs.statSync(files.dir(id, '')); return true; } catch (error) { return error.code !== 'ENOENT'; }
+  });
   drafts.prune(store.data.threads.map(t => t.id));
   prompts = new Prompts(path.join(app.getPath('userData'), 'orin-prompts.json'));
   promptMarket = new PromptMarket({ run: (args, options) => github.gh(os.homedir(), args, options), base: () => devEnv('ORIN_PROMPT_MARKET_BASE') || 'https://api.github.com' });
@@ -1000,12 +1035,59 @@ app.whenReady().then(() => {
   fs.mkdirSync(general, { recursive: true });
   const chats = store.addWorkspace(general, 'Chats', { kind: 'chats' });
   if (chats.kind !== 'chats') { chats.kind = 'chats'; store.save(); }
+  // Detached previews are never registered as app windows. Only the snapshot
+  // and the isolated frame channels are available to their host document.
+  const previews = new Map();
+  const previewURL = (devEnv('VITE_DEV_SERVER_URL') || pathToFileURL(path.join(__dirname, '../dist/renderer/index.html')).href) + '#artifact-preview';
+  const isPreview = event => previews.has(event.sender) && event.senderFrame === event.sender.mainFrame &&
+    event.senderFrame?.url === previewURL;
   const assertSender = event => {
     const frame = event.senderFrame;
     const expected = !app.isPackaged && process.env.VITE_DEV_SERVER_URL || pathToFileURL(path.join(__dirname, '../dist/renderer/index.html')).href;
     if (![...windows].some(w => !w.isDestroyed() && w.webContents === event.sender) || frame !== event.sender.mainFrame || frame.url.split('#')[0] !== expected) throw new Error('Untrusted IPC sender.');
   };
-  for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(name, (event, ...args) => { assertSender(event); return fn(...args); });
+  ipcMain.handle('artifact:open', (event, id, request) => {
+    assertSender(event);
+    const entry = resolveArtifact(store.thread(id), request);
+    const win = new BrowserWindow({ title: entry.title, width: 960, height: 720,
+      webPreferences: { preload: path.join(__dirname, 'artifact-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const wc = win.webContents;
+    previews.set(wc, entry);
+    visuals.attach(wc);
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-navigate', event => event.preventDefault());
+    win.on('closed', () => previews.delete(wc));
+    return win.loadURL(previewURL).catch(error => { if (!win.isDestroyed()) win.destroy(); throw error; });
+  });
+  ipcMain.handle('artifact:snapshot', event => {
+    if (!isPreview(event)) throw Error('Preview unavailable.');
+    return previews.get(event.sender);
+  });
+  ipcMain.handle('visual:png', async (event, { x, y, width, height }) => {
+    assertSender(event);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const bounds = win.getContentBounds();
+    const scale = event.sender.getZoomFactor();
+    const rect = { x: Math.ceil(x * scale), y: Math.ceil(y * scale),
+      width: Math.floor((x + width) * scale) - Math.ceil(x * scale),
+      height: Math.floor((y + height) * scale) - Math.ceil(y * scale) };
+    if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 ||
+        rect.width < 1 || rect.height < 1 || rect.x + rect.width > bounds.width ||
+        rect.y + rect.height > bounds.height) throw Error('Invalid preview area.');
+    const image = await event.sender.capturePage(rect);
+    if (image.isEmpty()) throw Error('Could not capture the preview.');
+    const result = await dialog.showSaveDialog(win, { defaultPath: 'visual.png', filters: [{ name: 'PNG', extensions: ['png'] }] });
+    if (!result.canceled) await fs.promises.writeFile(result.filePath, image.toPNG());
+  });
+  ipcMain.handle('visual:issue', (event, generation, source) => {
+    if (!isPreview(event)) assertSender(event);
+    return visuals.issue(event.sender, generation, source);
+  });
+  ipcMain.handle('visual:revoke', (event, url) => {
+    if (!isPreview(event)) assertSender(event);
+    visuals.revoke(event.sender.id, url);
+  });
+  for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(name, (event, ...args) => { if (name !== 'open:external' || !isPreview(event)) assertSender(event); return fn(...args); });
   // A send channel, not an invoke handler: window.orin.invoke cannot reach it, only the preload's pathFor.
   ipcMain.on('orin-file-grant', (event, file) => {
     try { assertSender(event); } catch { return; }
@@ -1025,7 +1107,7 @@ app.whenReady().then(() => {
     if (clients.has(sender.id)) terminal.close(clients.get(sender.id));
     const first = !clients.has(sender.id);
     const workspace = store.data.workspaces.find(w => w.id === options?.workspaceId && w.kind === 'code');
-    const id = terminal.open({ cwd: workspace?.path, cols: options?.cols, rows: options?.rows }, value => { if (!sender.isDestroyed()) sender.send('terminal', value); });
+    const id = terminal.open({ dark: nativeTheme.shouldUseDarkColors, cwd: workspace?.path, cols: options?.cols, rows: options?.rows }, value => { if (!sender.isDestroyed()) sender.send('terminal', value); });
     if (first) sender.once('destroyed', () => { terminal.close(clients.get(sender.id)); clients.delete(sender.id); });
     clients.set(sender.id, id);
     return id;
@@ -1034,6 +1116,10 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:write', (event, id, data) => { ownClient(event, id); return terminal.write(id, data); });
   ipcMain.handle('terminal:resize', (event, id, cols, rows) => { ownClient(event, id); return terminal.resize(id, cols, rows); });
   ipcMain.handle('terminal:close', (event, id) => { ownClient(event, id); return terminal.close(id); });
+  nativeTheme.on('updated', () => {
+    if (terminal.ptys.size) terminal.borders(nativeTheme.shouldUseDarkColors).catch(() => {});
+  });
+  ipcMain.handle('terminal:equalize', event => { assertSender(event); return terminal.equalize(); });
   ipcMain.handle('terminal:split', (event, direction) => { assertSender(event); return terminal.split(direction); });
   ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id); });
   ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });

@@ -207,7 +207,7 @@ export function Sidebar() {
   const { workspaces, threads } = frozen.current;
   const hold = useMemo(() => ({ press: () => setHeld(true), release: () => setHeld(false) }), []);
   const nav = useRef(null);
-  const sorted = threads.toSorted((a, b) => sortKey(b) - sortKey(a));
+  const sorted = threads.filter(t => !t.provisional).toSorted((a, b) => sortKey(b) - sortKey(a));
   // Engineer conversations of a planner run open from the run panel; the lists show only their planner conversation. Search still finds them.
   const listed = sorted.filter(t => t.task == null);
   const shown = workspaces.map((w, i) => [w, groupKey(w, i)]).filter(([w]) => inView(w, view)).toSorted((a, b) => a[1] - b[1]).map(([w]) => w);

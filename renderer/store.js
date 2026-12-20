@@ -1,3 +1,5 @@
+import { reference } from '../electron/artifacts.mjs';
+import { artifactStream, panelSize, selectedEntry } from './artifact-state.mjs';
 import { useSyncExternalStore } from 'react';
 import { LAYOUTS, equal, place, removeSlot, choose } from './layouts.mjs';
 
@@ -29,8 +31,27 @@ let state = {
 const listeners = new Set();
 const emit = () => listeners.forEach(l => l());
 export const getState = () => state;
-export function set(patch) { state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) }; emit(); }
-export const setUi = patch => set(s => ({ ui: { ...s.ui, ...patch } }));
+export function set(patch) {
+  const previous = state.ui;
+  state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
+  // A full drawer would interrupt typing or hide an approval. Keep the pill
+  // available for manual opening when there isn't room for automatic preview.
+  if (previous.panel !== 'artifacts' && state.ui.panel === 'artifacts' && state.ui.artifact?.automatic &&
+      panelSize(window.innerWidth, state.ui.sidebar, state.ui.cols.length).drawer) {
+    state.ui = { ...state.ui, panel: previous.panel, artifact: null };
+  }
+  const ui = state.ui;
+  if (previous.panel === 'artifacts' && previous.artifact &&
+      (ui.threadId !== previous.threadId || ui.panel !== 'artifacts')) {
+    const { threadId, back } = previous.artifact;
+    const entry = selectedEntry(state.threads[threadId]?.messages, previous.artifact);
+    const remembered = entry ? { ...ui.artifactHistory, [threadId]: reference(threadId, entry) } : ui.artifactHistory;
+    state.ui = { ...ui, artifactHistory: remembered, artifact: null,
+      panel: ui.panel === 'artifacts' ? back : ui.panel };
+  }
+  emit();
+}
+export const setUi = patch => set(s => ({ ui: { ...s.ui, ...(patch.panes && patch.panes !== s.ui.panes ? { replacements: {}, pending: {} } : {}), ...patch } }));
 const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 export const useStore = selector => useSyncExternalStore(subscribe, () => selector(state));
 
@@ -55,7 +76,7 @@ export async function refresh() {
   const { ui } = state;
   const view = ui.view || (app.workspaces.some(w => w.kind === 'code') ? 'code' : 'chat');
   const current = app.workspaces.find(w => w.id === ui.workspaceId);
-  const workspaceId = fitsView(current, view) ? current.id : app.workspaces.find(w => fitsView(w, view))?.id || null;
+  const fallbackId = fitsView(current, view) ? current.id : app.workspaces.find(w => fitsView(w, view))?.id || null;
   const exists = id => app.threads.some(t => t.id === id);
   const mapped = ui.panes.map(id => (id && exists(id) ? id : null));
   const empty = mapped.length > 0 && !mapped.some(Boolean);
@@ -65,6 +86,7 @@ export async function refresh() {
   const rows = panes.length && ui.rows.length === LAYOUTS[layout].rows ? ui.rows : equal(LAYOUTS[layout].rows);
   // When the open thread was deleted, the first remaining pane takes over. No open thread (home or a project page) stays that way.
   const threadId = !ui.threadId || exists(ui.threadId) ? ui.threadId : panes.find(Boolean) || null;
+  const workspaceId = app.threads.find(t => t.id === threadId)?.workspaceId ?? fallbackId;
   const projectId = app.workspaces.some(w => w.id === ui.projectId && w.kind === 'project') ? ui.projectId : null;
   set({ app, tasks: app.background || {}, ui: { ...ui, view, workspaceId, threadId, projectId, panes, layout, cols, rows } });
   if (app.warning && !refresh.warned) { refresh.warned = true; toast(app.warning); }
@@ -127,7 +149,7 @@ export function switchView(next) {
     Object.assign(page, { threadId, panes, layout, cols, rows });
   } else if (saved?.projectId && app.workspaces.some(w => w.id === saved.projectId && w.kind === 'project')) page.projectId = saved.projectId;
   else if (!saved) {
-    const newest = app.threads.filter(t => inTab(app.workspaces.find(w => w.id === t.workspaceId))).toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
+    const newest = app.threads.filter(t => !t.provisional && inTab(app.workspaces.find(w => w.id === t.workspaceId))).toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
     if (newest) Object.assign(page, { threadId: newest.id, panes: [newest.id], layout: 'single', cols: [1], rows: [1], workspaceId: newest.workspaceId });
   }
   setUi({ view: next, workspaceId, market: false, skillsPage: null, ...page, tabs });
@@ -153,19 +175,53 @@ export async function openInSplit(id, prefer = 'cols') {
   show(id, true, prefer);
   await loadThread(id);
 }
+const workspaceOf = id => state.app.threads.find(t => t.id === id)?.workspaceId;
+let operation = 0;
+function reserve(next, indexes, workspaceId) {
+  const pending = {};
+  for (const index of indexes) pending[index] = { token: ++operation, workspaceId };
+  setUi({ ...next, pending });
+  return pending;
+}
+
+async function populate(index, request, focus) {
+  try {
+    const thread = await call('thread:new', request.workspaceId, undefined, true);
+    const { ui } = state;
+    if (ui.pending?.[index] !== request || ui.panes[index] !== null) return;
+    const pending = { ...ui.pending };
+    delete pending[index];
+    const panes = ui.panes.map((id, i) => i === index ? thread.id : id);
+    set(s => ({
+      app: { ...s.app, threads: [thread, ...s.app.threads.filter(t => t.id !== thread.id)] },
+      threads: { ...s.threads, [thread.id]: thread },
+      ui: { ...s.ui, panes, pending, ...(focus ? { threadId: thread.id, workspaceId: thread.workspaceId } : {}) }
+    }));
+    if (focus) requestAnimationFrame(() => {
+      if (state.ui.threadId === thread.id) document.querySelector('.pane.active .composer textarea')?.focus();
+    });
+  } catch (error) {
+    if (state.ui.pending?.[index] !== request) return;
+    setUi({ pending: { ...state.ui.pending, [index]: { ...request, failed: true } } });
+    toast(error);
+  }
+}
+
 export function setLayout(id) {
   const { layout, panes, threadId } = state.ui;
   if (!LAYOUTS[id] || !threadId || !panes.length) return;
   const next = choose({ layout, panes, threadId }, id);
   const active = next.panes.includes(threadId) ? threadId : next.panes.find(Boolean) || null;
-  setUi({ ...next, ...resetAxes(next.layout), threadId: active });
+  const indexes = next.panes.flatMap((item, i) => item === null ? [i] : []);
+  const pending = reserve({ ...next, ...resetAxes(next.layout), threadId: active }, indexes, workspaceOf(threadId));
+  return Promise.all(indexes.map(i => populate(i, pending[i], false)));
 }
 export async function fillSlot(index, id) {
   const { panes } = state.ui;
   if (panes.includes(id)) { focusPane(id); await loadThread(id); return; }
   if (index < 0 || index >= panes.length) { await openThread(id); return; }
   const next = panes.map((p, i) => (i === index ? id : p));
-  setUi({ panes: next, threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null });
+  setUi({ panes: next, pending: { ...state.ui.pending, [index]: undefined }, workspaceId: workspaceOf(id), threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null });
   await loadThread(id);
 }
 export function closeSlot(index) {
@@ -184,7 +240,7 @@ export function closeSlot(index) {
     active = best >= 0 ? next.panes[best] : next.panes.find(Boolean) || null;
   }
   const axes = next.layout === layout ? {} : resetAxes(next.layout);
-  setUi({ ...next, ...axes, threadId: active });
+  setUi({ ...next, ...axes, pending: {}, threadId: active, workspaceId: workspaceOf(active) });
 }
 export function closePane(id) {
   const index = state.ui.panes.indexOf(id);
@@ -193,6 +249,7 @@ export function closePane(id) {
 // Without a workspace id, the new conversation goes to the selected workspace if it fits the view, else the first that fits.
 export async function newThread(workspaceId, { split = false, prefer = 'cols', slot = null } = {}) {
   const { app, ui } = state;
+  if (split || slot !== null) workspaceId ??= workspaceOf(ui.threadId);
   const selected = app.workspaces.find(w => w.id === ui.workspaceId);
   workspaceId ??= fitsView(selected, ui.view) ? selected.id : app.workspaces.find(w => fitsView(w, ui.view))?.id;
   if (!workspaceId) {
@@ -201,14 +258,24 @@ export async function newThread(workspaceId, { split = false, prefer = 'cols', s
     if (!chosen) return;
     workspaceId = chosen.id;
   }
-  if (split && slot === null && state.ui.threadId && state.ui.panes.includes(state.ui.threadId) && !state.ui.panes.includes(null) && state.ui.panes.filter(Boolean).length >= MAX_PANES) {
-    throw new Error(`Up to ${MAX_PANES} panes fit. Close a pane first.`);
+  if (split && slot === null && ui.panes.includes(ui.threadId) && ui.threadId) {
+    if (Object.values(ui.pending || {}).some(r => r && !r.failed)) throw new Error('Panes are still opening.');
+    const marker = Symbol();
+    const next = place(ui, marker, prefer);
+    const index = next.panes.indexOf(marker);
+    next.panes = next.panes.map(id => id === marker ? null : id);
+    const pending = reserve({ ...next, ...(next.layout !== ui.layout ? resetAxes(next.layout) : {}) }, [index], workspaceId);
+    return populate(index, pending[index], true);
   }
+  const previous = ui.panes[slot];
+  const token = ++operation;
+  if (slot !== null) setUi({ replacements: { ...ui.replacements, [slot]: token } });
   const thread = await call('thread:new', workspaceId);
-  set(s => ({ threads: { ...s.threads, [thread.id]: thread }, app: { ...s.app, threads: [thread, ...s.app.threads] } }));
+  set(s => ({ threads: { ...s.threads, [thread.id]: thread }, app: { ...s.app, threads: [thread, ...s.app.threads.filter(t => t.id !== thread.id)] } }));
+  if (slot !== null && (state.ui.replacements?.[slot] !== token || state.ui.panes[slot] !== previous || state.ui.layout !== ui.layout)) return thread;
   if (slot !== null && slot >= 0 && slot < state.ui.panes.length) {
     const panes = state.ui.panes.map((p, i) => (i === slot ? thread.id : p));
-    setUi({ panes, threadId: thread.id, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null });
+    setUi({ panes, pending: { ...state.ui.pending, [slot]: undefined }, workspaceId, threadId: thread.id, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null });
   } else {
     show(thread.id, split, prefer);
   }
@@ -227,14 +294,24 @@ export function start() {
     if (tasks.length) next[threadId] = tasks; else delete next[threadId];
     return { tasks: next };
   }));
-  api.on('run-update', ({ threadId, parts }) => set(s => ({ live: { ...s.live, [threadId]: parts } })));
-  api.on('run-state', ({ threadId, running, error, startedAt }) => {
+  const streams = new Map();
+  api.on('run-update', ({ threadId, parts }) => {
+    if (!streams.has(threadId)) streams.set(threadId, artifactStream(threadId));
+    set(s => ({ live: { ...s.live, [threadId]: parts }, ui: streams.get(threadId)(s.ui, parts) }));
+  });
+  api.on('run-state', ({ threadId, running, error, startedAt, messageId }) => {
+    if (running || !streams.has(threadId)) streams.set(threadId, artifactStream(threadId));
+    const stream = streams.get(threadId);
     if (running) set(s => ({ live: { ...s.live, [threadId]: s.live[threadId] || [] }, started: { ...s.started, [threadId]: startedAt || Date.now() } }));
     // Drop the live copy only after the saved reply has loaded, so the reply never flickers out.
     else loadThread(threadId).catch(toast).finally(() => set(s => {
+      if (streams.get(threadId) !== stream) return {};
+      streams.delete(threadId);
+      const saved = s.threads[threadId]?.messages.find(m => m.id === messageId);
+      const ui = stream(s.ui, saved?.parts || [], saved || { stopped: true });
       const live = { ...s.live };
       delete live[threadId];
-      return { live, approvals: s.approvals.filter(a => a.threadId !== threadId) };
+      return { live, ui, approvals: s.approvals.filter(a => a.threadId !== threadId) };
     }));
     if (error) toast(error);
   });

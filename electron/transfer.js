@@ -9,7 +9,8 @@ const { safeName, mediaType } = require('./files');
 const FORMAT = 'orin-conversation';
 const MAX_FILES = 50 * 1024 * 1024;
 const PART_TYPES = new Set(['text', 'thinking', 'tool', 'image', 'file']);
-const MESSAGE_FIELDS = ['role', 'at', 'parts', 'model', 'connectionId', 'compact', 'error', 'stopped', 'duration', 'prompt'];
+const { history } = require('./artifacts.mjs');
+const MESSAGE_FIELDS = ['artifactLabel', 'artifactActions', 'role', 'at', 'parts', 'model', 'connectionId', 'compact', 'error', 'stopped', 'duration', 'prompt'];
 
 function toJson(thread) {
   let budget = MAX_FILES;
@@ -31,6 +32,7 @@ function toMarkdown(thread) {
   const out = [`# ${thread.title}`, ''];
   for (const m of thread.messages) {
     out.push(m.role === 'user' ? '## User' : `## Assistant${m.model ? ` (${m.model})` : ''}`, '');
+    if (m.artifactLabel) out.push(m.artifactLabel, '');
     for (const p of m.parts || []) {
       if (p.type === 'text') out.push(p.text, '');
       else if (p.type === 'thinking') out.push('<details><summary>Thought process</summary>', '', p.text, '', '</details>', '');
@@ -55,7 +57,7 @@ const PART_FIELDS = {
   image: { mediaType: v => /^image\/(png|jpeg|gif|webp)$/.test(v), data: v => isString(v) && BASE64.test(v), name: optional(isString) },
   file: { name: isString, data: optional(v => isString(v) && BASE64.test(v)), missing: optional(v => typeof v === 'boolean'), mediaType: optional(isString), size: optional(Number.isFinite) }
 };
-const MESSAGE_TYPES = { at: optional(Number.isFinite), model: optional(isString), connectionId: optional(isString), error: optional(isString), stopped: optional(v => typeof v === 'boolean'), duration: optional(Number.isFinite), prompt: optional(isString) };
+const MESSAGE_TYPES = { artifactLabel: optional(v => typeof v === 'string' && /^Artifact [a-z0-9-]+ v[1-9]\d*$/.test(v)), at: optional(Number.isFinite), model: optional(isString), connectionId: optional(isString), error: optional(isString), stopped: optional(v => typeof v === 'boolean'), duration: optional(Number.isFinite), prompt: optional(isString) };
 const decoded = data => Math.floor((data?.length || 0) * 3 / 4);
 
 // Checks an export and returns { title, messages }. File parts keep their data until writeFiles places them.
@@ -80,6 +82,7 @@ function parse(text) {
     }
     return message;
   });
+  history(messages, true);
   if (bytes > MAX_FILES) throw new Error('The files in the export are larger than 50 MB.');
   if (!messages.length) throw new Error('The export has no messages.');
   return { title: String(data.title || 'Imported conversation').slice(0, 200), messages };

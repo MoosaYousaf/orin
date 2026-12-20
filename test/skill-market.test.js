@@ -217,7 +217,37 @@ test('market: the official list is exact', () => {
     'github/awesome-copilot',
     'microsoft/skills',
     'huggingface/skills',
-    'vercel-labs/agent-skills'
+    'vercel-labs/agent-skills',
+    'anthropics/knowledge-work-plugins',
+    'anthropics/claude-for-legal',
+    'anthropics/financial-services',
+    'anthropics/claude-tag-plugins',
+    'anthropics/commerce-agents',
+    'anthropics/healthcare',
+    'anthropics/claude-for-financial-advisors',
+    'anthropics/life-sciences',
+    'anthropics/k12-teacher-skills',
+    'anthropics/oncall-kit',
+    'datadog-labs/agent-skills',
+    'trailofbits/skills',
+    'stripe/ai',
+    'microsoft/GitHub-Copilot-for-Azure',
+    'elastic/agent-skills',
+    'twilio/ai',
+    'getsentry/skills',
+    'neondatabase/agent-skills',
+    'Shopify/agent-skills',
+    'mongodb/agent-skills',
+    'cloudflare/skills',
+    'expo/skills',
+    'figma/mcp-server-guide',
+    'hashicorp/agent-skills',
+    'firebase/agent-skills',
+    'remotion-dev/skills',
+    'callstackincubator/agent-skills',
+    'PostHog/skills',
+    'sanity-io/agent-toolkit',
+    'prisma/skills'
   ]);
 });
 
@@ -357,4 +387,32 @@ test('market files: lists the folder and refuses links', async t => {
   ]);
   tree = [...tree, { path: 'skills/foo/link', type: 'blob', mode: '120000', size: 5 }];
   await assert.rejects(market.files(listing), /links or submodules/);
+});
+
+test('market: repository roots allow nested groups, skip test data and distinguish partners', async t => {
+  const paths = ['note', 'data/skills/report', 'tests/sample', 'a/fixtures/demo', '.claude/skills/private', 'partner-built/acme/skills/docs'];
+  const { market } = setup(t, repoRoutes({
+    commit: sha('a'),
+    tree: paths.map((name, i) => ({ path: name + '/SKILL.md', type: 'blob', sha: sha(String(i)) })),
+    raw: () => response('---\nname: example\ndescription: Demo\n---\n')
+  }), { sources: [{ ...source[0], roots: [''] }] });
+  await market.refresh();
+  assert.deepEqual(market.items().map(i => i.source.subdir), [paths[1], paths[0], paths[5]]);
+  assert.equal(market.items()[0].group, 'data');
+  assert.equal(market.items()[2].official, false);
+  assert.match(market.items()[2].publisher, /acme/);
+});
+
+test('market: truncated trees retain the last complete index', async t => {
+  let truncated = false;
+  const { market } = setup(t, url => {
+    if (url.endsWith('commits/HEAD')) return response({ sha: sha(truncated ? 'b' : 'a') });
+    if (url.includes('/trees/')) return response({ truncated, tree: truncated ? [] : [{ type: 'blob', path: 'skills/pdf/SKILL.md', sha: sha('c') }] });
+    return response('---\nname: pdf\n---\n');
+  });
+  await market.refresh();
+  truncated = true;
+  const result = await market.refresh({ force: true });
+  assert.match(result.errors[0], /Incomplete/);
+  assert.equal(market.items()[0].name, 'pdf');
 });

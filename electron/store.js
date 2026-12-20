@@ -90,9 +90,17 @@ class Store {
     this.save();
     return thread;
   }
+  pruneProvisional(hasWork) {
+    const keep = this.data.threads.filter(t => !t.provisional || t.messages.length || t.sessionId ||
+      t.runId || t.task || t.pinned || t.title !== 'New conversation' || hasWork(t.id));
+    if (keep.length === this.data.threads.length) return;
+    this.data.threads = keep;
+    this.save();
+  }
   append(id, message) {
     const thread = this.thread(id);
     const value = { id: crypto.randomUUID(), at: Date.now(), ...message };
+    delete thread.provisional;
     thread.messages.push(value);
     if (thread.title === 'New conversation' && message.role === 'user') {
       const text = message.parts.find(p => p.type === 'text')?.text || '';

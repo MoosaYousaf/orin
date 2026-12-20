@@ -90,3 +90,60 @@ maybe('terminal: unknown directions and layouts are refused', async t => {
   await assert.rejects(terminal.split('left'), /Unknown direction/);
   await assert.rejects(terminal.layout('x'), /Unknown layout/);
 });
+
+for (const direction of ['right', 'down']) maybe('terminal: balanced concurrent splits ' + direction, async t => {
+  const { terminal, panes, run } = setup(t);
+  const active = () => run('display', '-pt', 'orin:', '#{pane_id} #{pane_current_path}');
+  const before = active();
+  await Promise.all(Array.from({ length: 3 }, () => terminal.split(direction)));
+  assert.notEqual(active(), before);
+  assert.equal(active().split(' ').slice(1).join(' '), before.split(' ').slice(1).join(' '));
+  const sizes = () => panes().map(p => direction === 'right' ? p.width : p.height);
+  assert.equal(sizes().length, 4);
+  assert.ok(Math.max(...sizes()) - Math.min(...sizes()) <= 1);
+  run('resize-pane', '-t', 'orin:', direction === 'right' ? '-x' : '-y', '6');
+  assert.ok(Math.max(...sizes()) - Math.min(...sizes()) > 1);
+  await terminal.equalize();
+  assert.ok(Math.max(...sizes()) - Math.min(...sizes()) <= 1);
+  const first = panes().slice(0, 3);
+  const cross = direction === 'right' ? 'down' : 'right';
+  await terminal.split(cross);
+  await terminal.split(cross);
+  assert.deepEqual(panes().slice(0, 3), first);
+  const nested = panes().slice(3).map(p => cross === 'right' ? p.width : p.height);
+  assert.ok(Math.max(...nested) - Math.min(...nested) <= 1);
+});
+
+maybe('terminal: borders follow theme and preserve other sessions, hooks and overrides', async t => {
+  const { terminal, run } = setup(t);
+  run('new-session', '-ds', 'other');
+  run('set-hook', '-t', SESSION, 'after-new-window[2]', 'set -w @custom yes');
+  const border = target => run('show-options', '-wv', '-t', target, 'pane-border-style');
+  await terminal.borders(true);
+  assert.equal(border('orin:'), 'fg=#202327');
+  run('new-window', '-t', 'orin:');
+  assert.equal(border('orin:'), 'fg=#202327');
+  assert.equal(run('show-options', '-wv', '-t', 'orin:', '@custom'), 'yes');
+  run('set', '-w', '-t', 'orin:', 'pane-border-style', 'fg=blue');
+  await terminal.borders(false);
+  assert.equal(border('orin:'), 'fg=blue');
+  assert.equal(border('orin:0'), 'fg=#eceff1');
+  assert.equal(border('other:'), '');
+});
+
+maybe('terminal: a tiny window refuses a split without losing the active pane or blocking the queue', async t => {
+  const { terminal, panes, run } = setup(t);
+  run('resize-window', '-t', 'orin:', '-x', '2', '-y', '30');
+  await assert.rejects(terminal.split('right'), /no space|too small|too narrow/i);
+  assert.equal(panes().length, 1);
+  await terminal.split('down');
+  assert.equal(panes().length, 2);
+});
+
+maybe('terminal: theming skips windows linked to another session', async t => {
+  const { terminal, run } = setup(t);
+  run('new-session', '-ds', 'other');
+  run('link-window', '-s', 'orin:', '-t', 'other:4');
+  await terminal.borders(true);
+  assert.equal(run('show-options', '-wv', '-t', 'other:4', 'pane-border-style'), '');
+});

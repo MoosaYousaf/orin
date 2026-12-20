@@ -1,3 +1,7 @@
+import { ReplyLink, transform } from './ReplyLink.jsx';
+import { linkReferences } from '../reply-links.mjs';
+import { blocksFor } from '../artifact-state.mjs';
+import { ReplyBlock } from './Artifacts.jsx';
 import { saveAsSkill } from './SkillReview.jsx';
 import { DetailsQuery } from './FindBar.jsx';
 import { review, reviewText } from '../review.mjs';
@@ -10,7 +14,7 @@ import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
 import { useStore, answerApproval, answerQuestion, guard, call, toast, copyText } from '../store.js';
 
-const plugins = [remarkGfm];
+const plugins = [remarkGfm, linkReferences];
 const ArtifactContext = createContext(false);
 
 // A fenced code block with its own bar: the language or file name, Preview for HTML, SVG, Markdown, and CSV,
@@ -46,16 +50,16 @@ function CodeBlock({ node, children, ...props }) {
         <button className="code-btn tip tip-end" onClick={download} aria-label={`Download ${name}`} data-tip={`Download ${name}`}><Download size={13} /></button>
         <button className="code-btn tip tip-end" onClick={copy} aria-label="Copy code" data-tip={copied ? 'Copied' : 'Copy code'}>{copied ? <Check size={13} /> : <Copy size={13} />}</button>
       </div>
-      {preview ? <SnippetPreview kind={kind} text={text} /> : <pre {...props}>{children}</pre>}
+      {preview ? <SnippetPreview interactive kind={kind} text={text} /> : <pre {...props}>{children}</pre>}
     </div>
     ) : null}
     </>
   );
 }
-const markdownComponents = { pre: CodeBlock, a: ({ node, ...props }) => <a {...props} target="_blank" rel="noreferrer" /> };
+const markdownComponents = { pre: CodeBlock, a: ReplyLink };
 
 const Prose = memo(function Prose({ text, artifacts = false }) {
-  return <ArtifactContext.Provider value={artifacts}><div className="prose"><Markdown remarkPlugins={plugins} components={markdownComponents}>{text}</Markdown></div></ArtifactContext.Provider>;
+  return <ArtifactContext.Provider value={artifacts}><div className="prose"><Markdown remarkPlugins={plugins} components={markdownComponents} urlTransform={transform}>{text}</Markdown></div></ArtifactContext.Provider>;
 });
 
 function Thinking({ text, live }) {
@@ -169,9 +173,34 @@ function Question({ request }) {
   );
 }
 
-function Parts({ parts, live, artifacts = false }) {
+function ReplyText({ part, index, messageIndex, live, interrupted, artifacts }) {
+  const blocks = blocksFor(part);
+  if (!blocks.length) return <Prose text={part.text} artifacts={artifacts} />;
+  const children = [];
+  let cursor = 0;
+  const prose = end => {
+    if (end > cursor) children.push(<Prose key={'text-' + cursor} text={part.text.slice(cursor, end)} artifacts={artifacts} />);
+  };
+  for (const block of blocks) {
+    prose(block.start);
+    if (interrupted || block.kind === 'invalid' || (!live && !block.complete)) {
+      children.push(<pre key={block.start} className="artifact-source">{part.text.slice(block.start, block.end)}</pre>);
+    } else {
+      children.push(<ReplyBlock key={block.start} block={block} part={index} messageIndex={messageIndex} live={live} />);
+    }
+    cursor = block.end;
+  }
+  prose(part.text.length);
+  return children;
+}
+
+function Parts({ parts, live, artifacts = false, messageIndex, interrupted }) {
   return parts.map((part, i) => {
-    if (part.type === 'text') return part.text ? <Prose key={i} text={part.text} artifacts={artifacts && !live} /> : null;
+    if (part.type === 'text') {
+      if (!part.text) return null;
+      if (!live && messageIndex == null) return <Prose key={i} text={part.text} artifacts={artifacts} />;
+      return <ReplyText key={i} part={part} index={i} messageIndex={messageIndex} live={live} interrupted={interrupted} artifacts={artifacts} />;
+    }
     if (part.type === 'thinking') return <Thinking key={i} text={part.text} live={live && i === parts.length - 1} />;
     if (part.type === 'tool') return <ToolCall key={part.id || i} part={part} live={live} />;
     if (part.type === 'file') return <FileCard key={part.path} file={part} />;
@@ -273,7 +302,7 @@ function SkillTrialResult({ trial, threadId, busy }) {
   </div>;
 }
 
-export const Message = memo(function Message({ message, thread, modelLabel, onBranch, onRewind, onEdit, onSignIn, busy }) {
+export const Message = memo(function Message({ message, messageIndex, thread, modelLabel, onBranch, onRewind, onEdit, onSignIn, busy }) {
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
   if (message.role === 'user') {
@@ -283,6 +312,7 @@ export const Message = memo(function Message({ message, thread, modelLabel, onBr
     if (editing) return <article className="msg user" data-message-id={message.id}><EditBox message={message} onCancel={() => setEditing(false)} onSave={(m, text) => { setEditing(false); onEdit(m, text); }} /></article>;
     return (
       <article className="msg user" data-message-id={message.id}>
+        {message.artifactLabel && <div className="msg-note">{message.artifactLabel}</div>}
         {tiles.length ? <Attachments files={tiles} /> : null}
         {rest.length ? <div className="user-bubble"><Parts parts={rest} /></div> : null}
         <div className="msg-actions">
@@ -301,7 +331,9 @@ export const Message = memo(function Message({ message, thread, modelLabel, onBr
       {message.woke ? <div className="msg-note">{message.woke.checkIn ? 'Check-in: background tasks still run after 30 quiet minutes.' : message.woke.notices?.length ? message.woke.notices.join(' · ') : 'A background task ended.'}</div> : null}
       <div className="msg-meta">{modelLabel}{message.route?.effort ? ` · ${message.route.effort}` : ''}{message.duration ? ` · ${elapsed(message.duration)}` : ''}{message.stopped ? ' · stopped' : ''}
         {message.route ? <span className="msg-route" title={ROUTE_BY[message.route.by]}> · Overseer: {message.route.reason}</span> : null}</div>
-      <Parts parts={message.parts} artifacts={!message.stopped && !message.error} />
+      <Parts parts={message.parts} artifacts={!message.stopped && !message.error}
+        messageIndex={message.role === 'assistant' && !message.compact ? messageIndex : null}
+        interrupted={message.stopped || message.error} />
       {message.error ? <div className="msg-error"><CircleAlert size={14} /><span>{message.error}</span>
         {message.signIn && onSignIn && !busy ? <SignInButton onSignIn={() => onSignIn(message)} /> : null}
         {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}

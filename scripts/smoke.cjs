@@ -58,6 +58,7 @@ fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.s
     { id: 'm4', at: now, role: 'assistant', connectionId: 'claude-code', model: 'claude-opus-5-5', parts: [
       { type: 'tool', id: 'w', name: 'Write', input: { file_path: path.join(folder, 'report.md'), content: '# Report' }, output: 'File created', status: 'done' },
       fileSeed('out', 'totals.csv', 'region,total\nNorth,12\n'),
+      text('```markdown visual "Note"\n**Preview note**\n```\n```markdown artifact sales "Revenue"\nFirst revision\n```\n```markdown artifact sales "Revenue"\nSecond revision\n```'),
       text('# Quarterly totals\n\n```csv totals.csv\nregion,total\nNorth,12\nSouth,9\n```\n\n```python\nprint("done")\n```\n\n```html\n<p id="out">waiting</p><script>document.getElementById("out").textContent = "ran " + (typeof require) + " " + (typeof window.orin)</script>\n```\n\n```mermaid\nflowchart LR\n  Plan --> Build --> Ship\n```\n\n```pinescript KeyLevels.pine\n' + pineSource + '\n```\n\n```text\n' + sessionsSource + '\n```')] }
   ] }]
 }));
@@ -170,6 +171,43 @@ async function shot(win, name) {
   nativeTheme.themeSource = 'system';
 }
 
+// Exercise exact CSS viewport sizes even on a smaller laptop display.
+async function reviewArtifacts(win) {
+  if (!process.env.SMOKE_SHOTS) return;
+  const client = win.webContents.debugger;
+  const send = (method, params) => client.sendCommand(method, params);
+  const original = nativeTheme.themeSource;
+  client.attach();
+  try {
+    for (const [width, height] of [[1440, 900], [860, 560]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await until(win, 'innerWidth === ' + width + ' && innerHeight === ' + height, 'review viewport');
+      for (const sidebar of [true, false]) {
+        for (const panel of [false, true]) {
+          if (panel) await click(win, '.artifact-pill');
+          await until(win, '!!document.querySelector(".artifact-panel") === ' + panel + ' && !!document.querySelector(".sidebar") === ' + sidebar, 'review panel state');
+          for (const theme of ['dark', 'light']) {
+            nativeTheme.themeSource = theme;
+            await sleep(450);
+            const name = ['review', width, sidebar ? 'sidebar' : 'wide', panel ? 'artifacts' : 'chat', theme].join('-');
+            const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
+            const bytes = Buffer.from(data, 'base64');
+            if (bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height) throw Error('Incorrect capture size for ' + name);
+            fs.writeFileSync(path.join(process.env.SMOKE_SHOTS, name + '.png'), bytes);
+          }
+          if (panel) await click(win, '[aria-label="Close artifacts"]');
+        }
+        win.webContents.send('menu', 'sidebar');
+        await until(win, '!!document.querySelector(".sidebar") !== ' + sidebar, 'toggle sidebar');
+      }
+    }
+  } finally {
+    nativeTheme.themeSource = original;
+    await send('Emulation.clearDeviceMetricsOverride');
+    client.detach();
+  }
+}
+
 const errors = [];
 app.whenReady().then(async () => {
   try {
@@ -272,6 +310,19 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.composer textarea').value === 'See @CHANGELOG.md ' && !document.querySelector('.cmd-menu')`, 'a picked file goes into the text');
     await setComposer('');
     win.webContents.send('run-state', { threadId: 't1', running: true, startedAt: Date.now() - 65000 });
+    const artifactStart = '```markdown artifact demo "Stream demo"\nHello';
+    const streamDemo = source => win.webContents.send('run-update', { threadId: 't1', parts: [text(source)] });
+    await win.webContents.executeJavaScript(`document.querySelector('.composer textarea').focus()`);
+    streamDemo(artifactStart);
+    await until(win, `document.querySelector('.artifact-panel pre')?.textContent === 'Hello' && document.activeElement.matches('.composer textarea')`, 'streaming Code retains composer focus');
+    streamDemo(artifactStart + ' world\n```');
+    await until(win, `document.querySelector('.artifact-panel .prose')?.textContent === 'Hello world'`, 'completed stream switches to Preview');
+    await clickText(win, '.artifact-panel button', 'Code');
+    streamDemo(artifactStart + ' world\n```\nMore');
+    await until(win, `document.querySelector('.artifact-panel pre')?.textContent === 'Hello world'`, 'explicit Code selection persists');
+    await click(win, '[aria-label="Close artifacts"]');
+    streamDemo(artifactStart + ' world\n```\nMore text');
+    await until(win, `!document.querySelector('.artifact-panel') && document.querySelector('.msg.live')?.textContent.includes('More text')`, 'dismissed artifacts stay closed');
     win.webContents.send('run-update', { threadId: 't1', parts: [text('Checking the docs connector.'), { type: 'tool', id: 'c', name: 'search', server: 'Notion', input: { query: 'release plan' }, status: 'pending' }] });
     win.webContents.send('approval', { id: 'p1', threadId: 't1', callId: 'c', server: 'Notion', tool: 'search', input: { query: 'release plan' } });
     win.webContents.send('question', { id: 'q1', threadId: 't1', callId: 'q', server: 'Claude Code', questions: [{ id: '0', header: 'Scope', question: 'Which releases should I cover?', multiSelect: false, options: [{ label: 'Only 2.x', description: 'The current major version.' }, { label: 'All releases', description: 'Includes 1.x.' }] }] });
@@ -312,6 +363,9 @@ app.whenReady().then(async () => {
         && Math.abs(ring.right - row.getBoundingClientRect().right) < 1; })()`, 'Prompt library sits after access, with the input jumps beside it');
     // The row never wraps: at every width its items share one line inside the row, + and the ring always show, and the
     // model and access buttons keep a usable width. While a level is left, no label is cut: an item hides instead.
+    // A hovered tooltip is absolutely positioned and contributes to scrollWidth.
+    // Park the pointer outside the composer before measuring the chips themselves.
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: 120, y: 80 });
     const rowFit = await win.webContents.executeJavaScript(`(async () => {
       const row = document.querySelector('.pane .composer-row') || document.querySelector('.composer-row'), out = [];
       const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -542,6 +596,10 @@ app.whenReady().then(async () => {
     await clickText(win, '.skills-nav button', 'Discover');
     await until(win, `[...document.querySelectorAll('.discover-card')].some(c => c.querySelector('.discover-title')?.textContent === 'pdf' && c.textContent.includes('Official'))`, 'Discover shows official skills');
     await shot(win, '1d-skill-discover');
+    for (const [family, name] of [['Claude', 'design-demo'], ['Copilot', 'azure-demo'], ['Other official', 'prisma-demo']]) {
+      await clickText(win, '.discover-chips button', family);
+      await until(win, `[...document.querySelectorAll('.discover-title')].some(el => el.textContent === ${JSON.stringify(name)})`, 'Discover includes ' + name);
+    }
     await clickText(win, '.discover-chips button', 'Codex');
     await until(win, `(() => { const t = [...document.querySelectorAll('.discover-card .discover-title')].map(e => e.textContent); return t.length === 1 && t[0] === 'figma-use'; })()`, 'From chips filter by family');
     await clickText(win, '.discover-chips button', 'All');
@@ -707,6 +765,48 @@ app.whenReady().then(async () => {
     await click(win, '.topbar [title="Skills"]');
     fs.writeFileSync(path.join(folder, 'report.md'), '# Report\n');
     await clickText(win, '.thread-row', 'Quarterly table');
+    await until(win, `document.querySelectorAll('.artifact-pill').length === 2 && !!document.querySelector('.inline-visual')`, 'saved artifacts and visual');
+    await reviewArtifacts(win);
+    await click(win, '.artifact-pill');
+    await until(win, `document.querySelector('.artifact-panel .prose')?.textContent === 'First revision'`, 'old pill opens the original version');
+    await until(win, 'document.querySelector("[aria-label=\\"Remove artifact reference\\"]")?.textContent.includes("sales v1")', 'visible version reference');
+    await clickText(win, '.artifact-panel button', 'Code');
+    await until(win, 'document.querySelector(".numbered [data-line]")?.textContent.includes("First revision")', 'numbered code');
+    await clickText(win, '.artifact-panel button', 'Preview');
+    const bar = await win.webContents.executeJavaScript(`(() => {
+      const r = document.querySelector('.artifact-divider').getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: 160 };
+    })()`);
+    win.webContents.sendInputEvent({ type: 'mouseDown', ...bar, button: 'left', clickCount: 1 });
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: bar.x + 40, y: bar.y, modifiers: ['leftButtonDown'] });
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: bar.x + 40, y: bar.y, button: 'left', clickCount: 1 });
+    await until(win, `document.querySelector('.artifact-divider').getBoundingClientRect().left > ${bar.x + 20}`, 'drag the artifact divider');
+    await clickText(win, '.artifact-panel button', 'Open separately');
+    let separate;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      separate = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('#artifact-preview'));
+      if (separate) break;
+      await sleep(100);
+    }
+    if (!separate) throw Error('Missing separate artifact window');
+    await until(separate, 'document.querySelector(".artifact-detached")?.textContent.includes("First revision")', 'detached snapshot');
+    if (!await separate.webContents.executeJavaScript("window.orin.invoke('state').then(()=>false,()=>true)")) throw Error('Preview exposed application data');
+    separate.close();
+    const beforeDrawer = win.getSize();
+    win.setSize(860, 560);
+    await until(win, '!!document.querySelector(".artifact-drawer .artifact-panel")', 'narrow artifact drawer');
+    await clickText(win, '.artifact-panel button', 'Use in chat');
+    await until(win, '!document.querySelector(".artifact-panel") && !!document.querySelector(".skill-chip[aria-label=\\"Remove artifact reference\\"]")', 'drawer preserves chosen reference');
+    await click(win, '[aria-label="Remove artifact reference"]');
+    win.setSize(...beforeDrawer);
+    await click(win, '.topbar [title="Artifacts"]');
+    await until(win, 'document.querySelector(".artifact-panel .prose")?.textContent === "First revision"', 'reopen last version');
+    await clickText(win, '.artifact-panel button', 'Restore');
+    await until(win, `document.querySelector('.artifact-panel [aria-label="Artifact version"]')?.value === '3' && document.querySelector('.artifact-panel .prose')?.textContent === 'First revision'`, 'restore appends a third revision');
+    await click(win, '[aria-label="Close artifacts"]');
+    await clickText(win, '.inline-visual button', 'Promote to artifact');
+    await until(win, `document.querySelector('.artifact-panel .prose')?.textContent === 'Preview note' && document.querySelector('.artifact-panel [aria-label="Artifact version"]')?.value === '1'`, 'promote a visual');
+    await click(win, '[aria-label="Close artifacts"]');
     // Named blocks become cards; unnamed blocks (Python, HTML, Mermaid here) stay open with their code bar.
     await until(win, `[...document.querySelectorAll('.file-card .file-name')].map(e => e.textContent).join() === 'report.md,totals.csv,totals.csv,KeyLevels.pine,Sessions.pine' && [...document.querySelectorAll('.code-block .code-lang')].map(e => e.textContent).join() === 'Python,HTML,Mermaid'`, 'existing replies get downloadable cards for named files, including two separate Pine scripts, and unnamed blocks stay open');
     await until(win, `document.querySelectorAll('.code-block').length === 3`, 'named script contents are collapsed; unnamed blocks and diagrams stay open');
@@ -1006,33 +1106,60 @@ app.whenReady().then(async () => {
     await click(win, '[title="New split pane (⌘D)"]');
     await until(win, `document.querySelectorAll('.pane').length === 2 && !!document.querySelector('.pane-divider') && !!document.querySelector('.pane.active')`, 'split pane opens');
     const before = await win.webContents.executeJavaScript(`document.querySelector('.pane').getBoundingClientRect().width`);
-    await win.webContents.executeJavaScript(`(() => {
-      const d = document.querySelector('.pane-divider').getBoundingClientRect();
-      const x = d.left + d.width / 2, y = d.top + 200;
-      document.querySelector('.pane-divider').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
-      window.dispatchEvent(new MouseEvent('mousemove', { clientX: x + 120, clientY: y }));
-      window.dispatchEvent(new MouseEvent('mouseup', { clientX: x + 120, clientY: y }));
-    })()`);
+    const dragHandle = async (axis, dx, dy) => {
+      const { x, y, thickness } = await win.webContents.executeJavaScript(`(() => {
+        const r = document.querySelector('.pane-divider[data-axis=${axis}]').getBoundingClientRect();
+        return { x: Math.round(r.left + (r.width === 7 ? 3 : 120)), y: Math.round(r.top + (r.height === 7 ? 3 : 22)), thickness: Math.min(r.width, r.height) };
+      })()`);
+      if (thickness !== 7) throw new Error('Incorrect divider thickness ' + thickness);
+      win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+      win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', x, y, clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseMove', modifiers: ['leftButtonDown'], x: x + dx, y: y + dy });
+      win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', x: x + dx, y: y + dy, clickCount: 1 });
+    };
+    await dragHandle('col', 120, 0);
     await until(win, `Math.abs(document.querySelector('.pane').getBoundingClientRect().width - ${before} - 120) < 4`, 'divider resizes panes');
     await shot(win, '8-split');
     await click(win, '.pane.active [aria-label="Pane layout"]');
     await until(win, `!!document.querySelector('.layout-grid [aria-label="2 stacked"]')`, 'layout picker opens');
     await shot(win, '8b-layout-picker');
     await click(win, '.layout-grid [aria-label="2 stacked"]');
-    await until(win, `(() => { const p = [...document.querySelectorAll('.pane')]; return p.length === 2 && p[1].getBoundingClientRect().top >= p[0].getBoundingClientRect().top + 100 && !!document.querySelector('.pane-divider.row'); })()`, '2 stacked layout');
+    await until(win, `(() => { const p = [...document.querySelectorAll('.pane')]; return p.length === 2 && p[1].getBoundingClientRect().top >= p[0].getBoundingClientRect().top + 100 && !!document.querySelector('.pane-divider[data-axis=row]'); })()`, '2 stacked layout');
+    await dragHandle('row', 0, 36);
+    await until(win, `document.querySelector('.pane').offsetHeight > document.querySelector('.panes').offsetHeight / 2 + 30 && !document.body.classList.contains('resizing-rows')`, 'row divider resizes panes');
     await click(win, '.pane.active [aria-label="Pane layout"]');
     await until(win, `!!document.querySelector('.layout-grid [aria-label="2 by 2"]')`, 'layout picker opens for 2 by 2');
     await click(win, '.layout-grid [aria-label="2 by 2"]');
-    await until(win, `document.querySelectorAll('.pane').length === 4 && document.querySelectorAll('.empty-pane').length === 2`, '2 by 2 layout shows empty panes');
+    await until(win, `document.querySelectorAll('.pane').length === 4 && document.querySelectorAll('.pane .composer textarea').length === 4 && new Set([...document.querySelectorAll('.pane .crumb-ws')].map(w => w.title)).size === 1`, '2 by 2 opens conversations in the same workspace');
+    await win.webContents.executeJavaScript(`(() => {
+      const el = document.querySelector('.pane.active .composer textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'Keep my pane draft');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await until(win, `window.orin.invoke('draft:all').then(d => Object.values(d).some(v => v.text === 'Keep my pane draft'))`, 'split draft persists before shrinking');
+    await click(win, '.pane .model-picker > button');
+    await until(win, `(() => { const r = document.querySelector('.picker-pop:popover-open')?.getBoundingClientRect(); return r && r.top >= 0 && r.bottom <= innerHeight; })()`, 'model picker fits above the pane');
+    await click(win, '.pane .model-picker > button');
+    await click(win, '.pane .crumb-ws');
+    await until(win, `!!document.querySelector('.pane-picker select')`, 'workspace routing menu');
+    await click(win, '.pane .crumb-ws');
     await click(win, '.pane.active [aria-label="Pane layout"]');
     await until(win, `!!document.querySelector('.layout-grid [aria-label="1 left, 2 right"]')`, 'layout picker opens for main-left');
     await click(win, '.layout-grid [aria-label="1 left, 2 right"]');
-    await until(win, `document.querySelectorAll('.pane').length === 3 && document.querySelectorAll('.empty-pane').length === 1`, '1 left, 2 right layout');
+    await until(win, `document.querySelectorAll('.pane').length === 3 && document.querySelectorAll('.pane .composer textarea').length === 3`, '1 left, 2 right layout');
     await shot(win, '8c-main-left');
+    for (const [label, cols, rows] of [['3 side by side', 3, 1], ['3 stacked', 1, 3], ['1 top, 2 bottom', 2, 2]]) {
+      await click(win, '.pane.active [aria-label="Pane layout"]');
+      const selector = '.layout-grid [aria-label="' + label + '"]';
+      await until(win, '!!document.querySelector(' + JSON.stringify(selector) + ')', label);
+      await click(win, selector);
+      await until(win, '(() => { const panes = [...document.querySelectorAll(".pane")]; return panes.length === 3 && new Set(panes.map(p => p.offsetLeft)).size === ' + cols + ' && new Set(panes.map(p => p.offsetTop)).size === ' + rows + ' && document.querySelector(".pane.active textarea")?.value === "Keep my pane draft"; })()', 'geometry and draft for ' + label);
+    }
     await click(win, '.pane.active [aria-label="Pane layout"]');
     await until(win, `!!document.querySelector('.layout-grid [aria-label="2 side by side"]')`, 'layout picker opens for 2 side by side');
     await click(win, '.layout-grid [aria-label="2 side by side"]');
     await until(win, `document.querySelectorAll('.pane').length === 2 && !document.querySelector('.empty-pane')`, 'back to 2 side by side');
+    await until(win, `document.querySelector('.pane.active .composer textarea')?.value === 'Keep my pane draft'`, 'active pane keeps draft through layout changes');
     const openThreadMenu = () => win.webContents.executeJavaScript(`${find('.thread-row', 'Parse the release notes')}.querySelector('.thread-more').click()`);
     await openThreadMenu();
     await until(win, `['Rename', 'Open in split pane', 'Pin to top', 'Move to workspace', 'Delete'].every(t => [...document.querySelectorAll('.menu .menu-item')].some(b => b.textContent === t))`, 'thread menu opens');
@@ -1153,6 +1280,10 @@ app.whenReady().then(async () => {
     win.webContents.send('menu', 'import');
     await until(win, `[...document.querySelectorAll('.thread-row .thread-title')].filter(e => e.textContent.startsWith('Quarterly table')).length === 2 && /Make a table of the totals/.test(document.querySelector('.pane .thread')?.textContent || '') && [...document.querySelectorAll('.pane .tile')].some(e => e.textContent.includes('brief.txt'))`, 'an imported conversation opens with the same messages and files');
     openTarget = null;
+    await until(win, `[...document.querySelectorAll('.inline-visual button')].some(button => button.textContent === 'Open artifact')`, 'imported visual retains promotion');
+    await click(win, '.artifact-pill');
+    await until(win, `document.querySelector('.artifact-panel [aria-label="Artifact version"]')?.options.length === 3`, 'imported artifact retains restore');
+    await click(win, '[aria-label="Close artifacts"]');
     const imported = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.title === 'Quarterly table' && t.replay)?.id)`);
     if (!imported) throw new Error('the imported conversation is not marked to replay its transcript');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(imported)})`);

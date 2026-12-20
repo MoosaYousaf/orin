@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, ChevronLeft, ChevronRight, Eye, Copy, Check, Download, ExternalLink, FolderOpen } from 'lucide-react';
 import { useStore, getState, set, call, toast } from '../store.js';
-import { fileIcon, formatSize, previewKind, SnippetPreview, KIND, ext } from './Files.jsx';
+import { ThreadContext, fileIcon, formatSize, previewKind, SnippetPreview, KIND, ext } from './Files.jsx';
 import { attachmentSize } from './Attachments.jsx';
 
 // The file viewer over the window. It shows images, PDFs (Chromium's viewer), Word, RTF, and ODT as HTML,
 // text and code, and a Quick Look picture of other files. ← and → move between the files of the message; Esc closes.
 export function Viewer() {
   const viewer = useStore(s => s.viewer);
-  return viewer ? <ViewerBody viewer={viewer} /> : null;
+  return viewer ? <ThreadContext.Provider value={viewer.threadId}><ViewerBody viewer={viewer} /></ThreadContext.Provider> : null;
 }
 
 // Focus goes back to the tile that opened the viewer.
@@ -70,6 +70,15 @@ function Actions({ threadId, path, name }) {
 // textutil's HTML has no page margin.
 const PAGE_MARGIN = '<style>body { margin: 32px 40px; }</style>';
 
+function Highlight({ text, line }) {
+  const mark = useRef(null);
+  useEffect(() => { mark.current?.scrollIntoView({ block: 'center' }); }, [line, text]);
+  const lines = text.split('\n');
+  if (line > lines.length) return <div className="viewer-note">Line {line} is outside this preview.</div>;
+  return <pre className="viewer-text">{lines.slice(0, line - 1).join('\n')}{line > 1 && '\n'}
+    <mark ref={mark} aria-label={'Line ' + line}>{lines[line - 1] || ' '}</mark>{line < lines.length && '\n'}{lines.slice(line).join('\n')}</pre>;
+}
+
 function Content({ view, file, threadId }) {
   const [zoom, setZoom] = useState(false);
   if (!view) return <div className="viewer-note muted">Loading…</div>;
@@ -82,6 +91,7 @@ function Content({ view, file, threadId }) {
   // Scripts stay off in documents. The page inherits Orin's policy, so it cannot load anything from outside.
   if (view.kind === 'html') return <div className="viewer-page"><iframe sandbox="" srcDoc={PAGE_MARGIN + view.html} title={file.name} /></div>;
   if (view.kind === 'text') {
+    if (file.line) return <div className="viewer-page text"><Highlight text={view.text} line={file.line} /></div>;
     const kind = previewKind(file.name);
     return <div className="viewer-page text">{kind ? <SnippetPreview kind={kind} text={view.text} /> : <pre className="viewer-text">{view.text}</pre>}</div>;
   }

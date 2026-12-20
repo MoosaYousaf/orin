@@ -1,3 +1,4 @@
+const { artifactContext } = require('./artifacts.mjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -37,7 +38,23 @@ function checkArguments(tool, input) {
 
 const UPDATE_MS = 60;
 const LOCAL_ID = 'orin-local';
-const FILE_OUTPUT = 'When the user asks you to create, split, edit, or convert scripts, indicators, documents, or other deliverable files, return each complete file in this reply without waiting for a separate download request. Preserve the appropriate extension (Pine Script uses .pine). Use a separate fenced code block for each text file, with its language and file name in the fence info, for example ```pinescript KeyLevels.pine. Orin displays these blocks as downloadable file cards. Text the user will copy and paste (an email, a message, a short note) is not a file: put it in a fenced text block with no file name, so Orin shows it open in the reply, and do not save it to disk. Include the complete contents, not placeholders or diffs, unless the user asks for an excerpt or patch. Short illustrative examples can stay inline.';
+const { manifest: visualLibraries } = require('./visuals');
+const FILE_OUTPUT = [
+  'Follow the user’s explicit format, including requests for named fences, plain text, excerpts or patches. Deliver each result once in this reply. Use normal prose for answers and ordinary code blocks for examples.',
+  'For a quick explanatory diagram, chart or interactive control, open a fenced code block with ```html visual "Title". For a standalone work the user will revisit or revise (typically over 15 lines), use ```html artifact sales-dashboard "Sales dashboard". Replace html with svg, mermaid, markdown, csv or a code language as appropriate. Put each opening fence at the start of a line, then the complete source, then a closing ``` on its own line. Use a double-quoted title and a stable lowercase hyphenated slug (letters and digits, starting with a letter). For revisions return a complete replacement under the same slug. Use a different slug for a different work. Orin assigns versions.',
+  'For interactive previews use self-contained HTML, CSS and JavaScript. React and JSX are source only. No network, local files or remote assets. For optional libraries use only these exact script tags.',
+  ...Array.from(visualLibraries.keys(), url => '<script src="' + url + '"></script>'),
+  'Use responsive sizes and labeled controls. A button can call sendPrompt("suggestion") to propose a draft for user review. Web links need user confirmation.',
+  'For ordinary file requests, including splitting scripts, deliver each complete file immediately with its original extension (.pine for Pine Script). For a named fence use one fenced code block per file, for example ```pinescript KeyLevels.pine. For pasteable messages or short notes use an unnamed text fence and do not save a file.'
+].join('\n');
+
+function outputInstructions({ cli, planner, writeFile, compact }) {
+  if (planner) return [PLANNER_PROMPT, cli === 'codex' && CODEX_PLANNER_RULE].filter(Boolean).join('\n\n');
+  if (compact) return '';
+  return FILE_OUTPUT + '\n' + (writeFile
+    ? 'Prefer orin__write_file for ordinary file downloads unless the user requests fences. After success describe the file briefly. Never repeat it or use this tool for visual or artifact fences.'
+    : 'Return ordinary downloadable text files as named fences so Orin can display file cards.');
+}
 
 const SKIPPED = 'The user skipped the questions. Continue with your best judgment, or ask in plain text.';
 // API and local models get this tool next to the MCP tools, so any model can ask structured questions.
@@ -53,7 +70,7 @@ const ASK_TOOL = {
 // API and local models make files with this tool. The user gets a file card with Preview, Open, and Save.
 const WRITE_TOOL = {
   qualified: 'orin__write_file', server: 'Orin', name: 'write_file',
-  description: 'Create a downloadable file for the user. Use this proactively for requested deliverables, including separate scripts when splitting an indicator. Text source and config files accept any text extension, including .pine (Pine Script), .py, .js, .csv, .json, .svg, and extensionless names such as Dockerfile. Supply complete file contents. Rich formats (.docx, .pdf, .rtf, .odt, .html) take HTML body content. Binary formats such as ZIP and XLSX cannot be made from text. Returns the saved file name. Do not also repeat the file contents in a code block.',
+  description: 'Create a downloadable file for the user. Use this for ordinary downloads, including separate scripts when splitting an indicator. Skip this tool for requested fenced output, inline visuals and artifacts. Text source and config files accept any text extension, including .pine (Pine Script), .py, .js, .csv, .json, .svg, and extensionless names such as Dockerfile. Supply complete file contents. Rich formats (.docx, .pdf, .rtf, .odt, .html) take HTML body content. Binary formats such as ZIP and XLSX cannot be made from text. Returns the saved file name. Do not also repeat the file contents in a code block.',
   inputSchema: { type: 'object', required: ['name', 'content'], properties: { name: { type: 'string', description: 'File name with extension, for example report.docx or data.csv.' }, content: { type: 'string' } } }
 };
 
@@ -239,7 +256,7 @@ class Runner {
   }
 
   // Validation throws synchronously so the caller sees it; the run itself continues in the background.
-  start(threadId, { text, images = [], files = [], editMessageId }, { selected = [], trial = null } = {}) {
+  start(threadId, { text, images = [], files = [], editMessageId, artifact }, { selected = [], trial = null } = {}) {
     text = String(text || '').trim();
     if (!text && !images.length && !files.length) throw new Error('Write a message first.');
     // Attachments must already be copied into this thread's folder (files:attach).
@@ -267,6 +284,8 @@ class Runner {
         compact = text.replace(COMPACT, '').trim();
       }
     }
+    if (artifact && (editMessageId || COMPACT.test(text))) throw Error('Remove the artifact reference before editing or compacting.');
+    const context = artifact ? artifactContext(thread, artifact) : null;
     // @path mentions of workspace files go with the message like attachments, read where they are.
     if (compact == null) for (const part of commands.mentions(text, workspace.path)) if (!attached.some(p => p.path === part.path)) attached.push(part);
 
@@ -281,17 +300,17 @@ class Runner {
     if (oneTurn && preset.kind === 'cli' && thread.sessionId && !thread.replay) {
       this.store.update(threadId, { catchUp: thread.catchUp ?? history.length });
     }
-    const user = this.store.append(threadId, { role: 'user', parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
+    const user = this.store.append(threadId, { role: 'user', ...(context && { artifactLabel: context.label }), parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
     const draft = new Draft();
     const controller = new AbortController();
     if (trial) trial.entry.state = 'running';
     this.runs.set(threadId, { controller, draft, startedAt: Date.now() });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: true, startedAt: this.runs.get(threadId).startedAt });
-    this.execute({ threadId, thread, workspace, connection, preset, history, text, attached, draft, controller, userId: user.id, compact, selected, trial, oneTurn });
+    this.execute({ threadId, thread, workspace, connection, preset, history, context, text, attached, draft, controller, userId: user.id, compact, selected, trial, oneTurn });
   }
 
-  async execute({ threadId, thread, workspace, connection, preset, history, text, attached = [], draft, controller, userId, compact = null, selected = [], trial, oneTurn }) {
+  async execute({ threadId, thread, workspace, connection, preset, history, context, text, attached = [], draft, controller, userId, compact = null, selected = [], trial, oneTurn }) {
     // A file checkpoint before the model acts makes "Rewind code" possible. Folders outside Git have none.
     // Chats and projects are not code folders, so they get no checkpoints.
     const chat = workspace.kind === 'chats' || workspace.kind === 'project';
@@ -324,6 +343,7 @@ class Runner {
     const isolatedId = oneTurn && preset.kind === 'cli' ? 'skill-turn-' + crypto.randomUUID() : null;
 
     try {
+      if (context) text = context.text + '\n\nUser request\n' + text;
       const skillText = selected.map(skill => {
         draft.skillUsage.note(skill);
         const reference = preset.kind === 'cli' ? '\nSupporting files are in ' + skill.path + '.'
@@ -333,7 +353,7 @@ class Runner {
       if (trial) skillText.push(`<skill name="${trial.entry.name}">\n${trial.body}\n</skill>`);
       if (skillText.length) text = ['Use these explicitly selected skill instructions for this request.', ...skillText, text].join('\n\n');
       const transcript = this.store.thread(threadId).messages;
-      const messages = oneTurn ? transcript.map(message => message.id === userId ? { ...message, prompt: text } : message) : transcript;
+      const messages = oneTurn || context ? transcript.map(message => message.id === userId ? { ...message, prompt: text } : message) : transcript;
       const common = { thread, history: messages, draft, signal: controller.signal };
       // CLI agents get this message's attachment text and paths in the prompt; API models get every attachment through the transcript.
       const attachments = this.files ? await this.files.promptTexts(preset.kind === 'cli' ? [{ parts: attached }] : messages) : new Map();
@@ -352,10 +372,10 @@ class Runner {
           plannerServer = await this.planner.connector(await this.planner.ensure(threadId), { codex: codexPlanner });
           common.thread = thread = claude ? { ...thread, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
-        const instructions = thread.planner ? [PLANNER_PROMPT, codexPlanner ? CODEX_PLANNER_RULE : ''].filter(Boolean).join('\n\n') : FILE_OUTPUT;
+        const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, compact: compact != null });
         const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};
         if (isolatedId) common.thread = { ...thread, id: isolatedId, ephemeral: true, sessionId: null, catchUp: null, replay: history.length > 0 };
-        result = await cli.run({ ...common, preset, history, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? [FILE_OUTPUT, thread.planner ? PLANNER_PROMPT : ''].filter(Boolean).join('\n\n') : '', cwd: workspace.path,
+        result = await cli.run({ ...common, preset, history, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? instructions : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (!isolatedId && id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
@@ -379,7 +399,8 @@ class Runner {
           ? await this.skills.api(workspace, { usage: draft.skillUsage, route: target.route, target, requested: options.requested, explicit: selected, automatic, window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
         const tools = compact != null ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
         const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
-        const system = (thread.planner ? [PLANNER_PROMPT, this.store.data.preferences.systemPrompt] : [FILE_OUTPUT, !local && this.files ? 'Prefer orin__write_file for deliverables; after creating a file, briefly describe it without repeating its contents in a code block.' : '', this.store.data.preferences.systemPrompt, project?.instructions, skillSet?.catalog]).filter(Boolean).join('\n\n');
+        const instructions = outputInstructions({ planner: thread.planner, writeFile: tools.includes(WRITE_TOOL), compact: compact != null });
+        const system = [instructions, this.store.data.preferences.systemPrompt, ...(thread.planner ? [] : [project?.instructions, skillSet?.catalog])].filter(Boolean).join('\n\n');
         const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, reference: project?.reference || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.
         const baseURL = local ? await this.local.engine.use(thread.model, { signal: controller.signal, onStatus: text => draft.write('thinking', `${text}\n`) }) : connection.baseURL || preset.baseURL;
@@ -425,7 +446,7 @@ class Runner {
     this.recordSkills(draft, message);
     const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage || draft.turn ? { usage: { ...(draft.usage ? { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } : {}), ...(draft.turn ? { turn: draft.turn } : {}) } } : {}), ...message });
     this.send('thread-changed', { threadId });
-    this.send('run-state', { threadId, running: false, error: message?.error });
+    this.send('run-state', { threadId, running: false, messageId: saved?.id, error: message?.error });
     for (const resolve of this.waiting.get(threadId) || []) resolve(saved || null);
     this.waiting.delete(threadId);
     return saved;
@@ -729,4 +750,4 @@ function mapMode(mode, preset, previous = preset) {
   return available[0].id;
 }
 
-module.exports = { Runner, mapMode, switchSessions, handoffNote, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };
+module.exports = { Runner, outputInstructions, mapMode, switchSessions, handoffNote, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };

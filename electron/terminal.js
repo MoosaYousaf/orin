@@ -39,6 +39,7 @@ async function tmuxCmd(...args) {
     const { stdout } = await runFile(tmux, [...socket, ...args], { env: terminalEnv(), timeout: 5000 });
     return stdout.trim();
   } catch (error) {
+    if (/^%\d+/m.test(error.stdout || '')) throw new Error('Pane created. Use Equalize to balance it.');
     const detail = String(error.stderr || error.message || '');
     if (/can't find session|no server running|failed to connect|No such file or directory/i.test(detail)) {
       throw new Error('Open the Terminal page first.');
@@ -64,13 +65,59 @@ function helperReady(pty) {
 }
 
 class Terminal {
-  constructor() { this.ptys = new Map(); } // id -> pty
+  constructor() {
+    this.ptys = new Map();
+    // Every attached client controls the same session, including its current window.
+    this.pending = Promise.resolve();
+  }
+
+  enqueue(action) {
+    const result = this.pending.then(action);
+    this.pending = result.catch(() => {});
+    return result;
+  }
+
+  borders(dark) {
+    return this.enqueue(async () => {
+      const defaults = {
+        'pane-border-style': 'default',
+        'pane-active-border-style': '#{?pane_in_mode,fg=yellow,#{?synchronize-panes,fg=red,fg=green}}',
+        'pane-border-indicators': 'colour'
+      };
+      const colors = {
+        'pane-border-style': dark ? 'fg=#202327' : 'fg=#eceff1',
+        'pane-active-border-style': dark ? 'fg=#2f3336' : 'fg=#cfd9de',
+        'pane-border-indicators': 'off'
+      };
+      const windows = await tmuxCmd('list-windows', '-t', SESSION, '-F', '#{window_id} #{window_linked}');
+      const hook = [];
+      for (const [key, value] of Object.entries(colors)) {
+        const global = await tmuxCmd('show-options', '-gwv', key).catch(() => null);
+        if (global !== defaults[key]) continue;
+        hook.push(`set -w ${key} ${value}`, `set -w @orin-${key} ${value}`);
+        for (const line of windows.split('\n')) {
+          const [id, linked] = line.split(' ');
+          if (linked !== '0') continue;
+          const current = await tmuxCmd('show-options', '-wv', '-t', id, key).catch(() => null);
+          const owned = await tmuxCmd('show-options', '-wqv', '-t', id, '@orin-' + key).catch(() => '');
+          if (current === null || (current && current !== owned)) continue;
+          await tmuxCmd('set', '-w', '-t', id, key, value, ';', 'set', '-w', '-t', id, '@orin-' + key, value).catch(() => {});
+        }
+      }
+      const slot = 'after-new-window[6746]';
+      const hooks = await tmuxCmd('show-hooks', '-t', SESSION);
+      const existing = hooks.split('\n').find(line => line.startsWith(slot + ' '));
+      if (existing && !existing.includes('@orin-')) return;
+      if (hook.length) await tmuxCmd('set-hook', '-t', SESSION, slot, hook.join(' ; '));
+      else if (existing) await tmuxCmd('set-hook', '-u', '-t', SESSION, slot);
+    });
+  }
 
   status() { return { tmux: tmuxPath() }; }
 
   // Starts a tmux client for the session, made in `cwd` when it does not exist yet. `emit` gets { id, data } and
   // { id, exit }. Returns the client id.
-  open({ cwd, cols = 80, rows = 24 } = {}, emit) {
+  open({ cwd, dark = true, cols = 80, rows = 24 } = {}, emit) {
     const tmux = tmuxPath();
     if (!tmux) throw new Error('tmux is not installed. Install it with Homebrew: brew install tmux');
     const pty = helperReady(require('node-pty'));
@@ -83,6 +130,7 @@ class Terminal {
     const theme = ['if', '-F', '-t', SESSION, '#{==:#{status-style},bg=green,fg=black}', `set -t ${SESSION} status-style bg=default,fg=colour244 ; set -t ${SESSION} window-status-current-style fg=default,bold`];
     const term = pty.spawn(tmux, [...socket, '-u', 'new-session', '-A', '-s', SESSION, '-c', folder, ';', ...theme, ';', 'set', '-t', SESSION, 'mouse', 'on'], { name: 'xterm-256color', cols: size(cols, 80), rows: size(rows, 24), cwd: folder, env });
     this.ptys.set(id, term);
+    const ready = term.onData(() => { ready.dispose(); this.borders(dark).catch(() => {}); });
     term.onData(data => emit({ id, data }));
     term.onExit(({ exitCode }) => { this.ptys.delete(id); emit({ id, exit: exitCode }); });
     return id;
@@ -90,36 +138,46 @@ class Terminal {
 
   async split(direction) {
     if (direction !== 'right' && direction !== 'down') throw new Error('Unknown direction.');
-    await tmuxCmd('split-window', '-t', `${SESSION}:`, direction === 'right' ? '-h' : '-v', '-c', '#{pane_current_path}');
+    return this.enqueue(async () => {
+      const [win, pane] = (await tmuxCmd('display', '-p', '-t', `${SESSION}:`, '#{window_id} #{pane_id}')).split(' ');
+      await tmuxCmd('split-window', '-P', '-F', '#{pane_id}', '-t', pane, direction === 'right' ? '-h' : '-v',
+        '-c', '#{pane_current_path}', ';', 'select-layout', '-t', win, '-E');
+    });
   }
 
-  async layout(id) {
+  equalize() {
+    return this.enqueue(() => tmuxCmd('select-layout', '-t', `${SESSION}:`, '-E'));
+  }
+
+  layout(id) { return this.enqueue(() => this.applyLayout(id)); }
+
+  async applyLayout(id) {
     if (!Object.hasOwn(TMUX_LAYOUTS, id)) throw new Error('Unknown layout.');
     const [need, name] = TMUX_LAYOUTS[id];
-    const [countText, zoomed] = (await tmuxCmd('display', '-p', '-t', `${SESSION}:`, '#{window_panes} #{window_zoomed_flag}')).split(' ');
+    let [countText, zoomed, target] = (await tmuxCmd('display', '-p', '-t', `${SESSION}:`, '#{window_panes} #{window_zoomed_flag} #{window_id}')).split(' ');
     let n = Number(countText);
     if (id === 'single') {
-      if (n > 1 && zoomed === '0') await tmuxCmd('resize-pane', '-Z', '-t', `${SESSION}:`);
+      if (n > 1 && zoomed === '0') await tmuxCmd('resize-pane', '-Z', '-t', target);
       return { window: 'same' };
     }
     let window = 'same';
     if (n > need) {
-      await tmuxCmd('new-window', '-t', `${SESSION}:`, '-c', '#{pane_current_path}');
+      target = await tmuxCmd('new-window', '-P', '-F', '#{window_id}', '-t', `${SESSION}:`, '-c', '#{pane_current_path}');
       n = 1;
       window = 'new';
     }
     while (n < need) {
-      await tmuxCmd('split-window', '-d', '-t', `${SESSION}:`, '-c', '#{pane_current_path}');
+      await tmuxCmd('split-window', '-d', '-t', target, '-c', '#{pane_current_path}');
       n++;
     }
-    if (name === 'main-vertical') await tmuxCmd('set-window-option', '-t', `${SESSION}:`, 'main-pane-width', '50%');
-    if (name === 'main-horizontal') await tmuxCmd('set-window-option', '-t', `${SESSION}:`, 'main-pane-height', '50%');
-    await tmuxCmd('select-layout', '-t', `${SESSION}:`, name);
+    if (name === 'main-vertical') await tmuxCmd('set-window-option', '-t', target, 'main-pane-width', '50%');
+    if (name === 'main-horizontal') await tmuxCmd('set-window-option', '-t', target, 'main-pane-height', '50%');
+    await tmuxCmd('select-layout', '-t', target, name);
     return { window };
   }
 
   async closePane() {
-    await tmuxCmd('kill-pane', '-t', `${SESSION}:`);
+    await this.enqueue(() => tmuxCmd('kill-pane', '-t', `${SESSION}:`));
   }
 
   async paneCommand() {

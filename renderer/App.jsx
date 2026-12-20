@@ -1,5 +1,6 @@
+import { panelSize } from './artifact-state.mjs';
 import { SkillDraft } from './components/SkillReview.jsx';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { FindBar, DetailsQuery } from './components/FindBar.jsx';
 import { useStore, getState, setUi, focusPane, toggleFocus, equal } from './store.js';
 import { LAYOUTS, gridStyle, dividers, dividerStyle, resize } from './layouts.mjs';
@@ -37,41 +38,104 @@ function Panes() {
   const activeCols = cols.length === spec.cols ? cols : equal(spec.cols);
   const activeRows = rows.length === spec.rows ? rows : equal(spec.rows);
   const filled = activePanes.filter(Boolean).length;
-  const drag = (d, startEvent) => {
-    const isCol = d.axis === 'col';
-    const rect = ref.current.getBoundingClientRect();
-    const total = isCol ? rect.width : rect.height;
-    const startFracs = isCol ? activeCols : activeRows;
-    const start = isCol ? startEvent.clientX : startEvent.clientY;
-    const min = Math.min((isCol ? MIN_PANE : MIN_ROW) / total, 0.6 / startFracs.length);
-    const move = e => {
-      const delta = ((isCol ? e.clientX : e.clientY) - start) / total;
-      const next = resize(startFracs, d.index, delta, min);
-      setUi(isCol ? { cols: next } : { rows: next });
+  const dragging = useRef(null);
+  const stop = () => {
+    if (!dragging.current) return;
+    dragging.current = null;
+    document.body.classList.remove('resizing', 'resizing-rows');
+  };
+  useEffect(() => {
+    window.addEventListener('blur', stop);
+    return () => { stop(); window.removeEventListener('blur', stop); };
+  }, [activeLayout]);
+  const adjust = (d, start, pixels) => {
+    const col = d.axis === 'col';
+    const size = col ? ref.current.offsetWidth : ref.current.offsetHeight;
+    if (!size) return;
+    const next = resize(start, d.index, pixels / size, (col ? MIN_PANE : MIN_ROW) / size);
+    setUi(col ? { cols: next } : { rows: next });
+  };
+  const handles = dividers(activeLayout);
+  const startDrag = e => {
+    if (e.button !== 0 || dragging.current) return;
+    e.preventDefault();
+    const hits = document.elementsFromPoint(e.clientX, e.clientY)
+      .filter(el => el.classList.contains('pane-divider') && el.parentElement === ref.current);
+    const distance = el => {
+      const r = el.getBoundingClientRect();
+      return Math.abs(el.dataset.axis === 'col' ? e.clientX - r.left - 3.5 : e.clientY - r.top - 3.5);
     };
-    const cls = isCol ? 'resizing' : 'resizing-rows';
-    const up = () => { document.body.classList.remove(cls); window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
-    document.body.classList.add(cls);
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
+    const handle = hits.sort((a,b) => distance(a) - distance(b))[0] || e.currentTarget;
+    const d = handles[handle.dataset.handle];
+    const col = d.axis === 'col';
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragging.current = { d, pointer: e.pointerId, start: col ? activeCols : activeRows, origin: col ? e.clientX : e.clientY };
+    document.body.classList.add(col ? 'resizing' : 'resizing-rows');
+  };
+  const move = e => {
+    const drag = dragging.current;
+    if (drag?.pointer !== e.pointerId) return;
+    adjust(drag.d, drag.start, (drag.d.axis === 'col' ? e.clientX : e.clientY) - drag.origin);
   };
   return (
-    <div className="panes" ref={ref} style={gridStyle(activeLayout, activeCols, activeRows)}>
+    <div className="pane-scroll">
+    <div className="panes" ref={ref} style={{ ...gridStyle(activeLayout, activeCols, activeRows),
+      minWidth: spec.cols > 1 ? MIN_PANE / Math.min(...activeCols) : 0,
+      minHeight: spec.rows > 1 ? MIN_ROW / Math.min(...activeRows) : 0 }}>
       {activePanes.map((id, i) => (
         <div key={id || `empty-${i}`} className={`pane ${activePanes.length > 1 && id === threadId ? 'active' : ''}`}
-          style={{ gridArea: `s${i}` }} onMouseDownCapture={() => id && focusPane(id)}>
+          data-top={spec.areas[0].includes(i)} style={{ gridArea: `s${i}` }} onMouseDownCapture={() => id && focusPane(id)}>
           {id ? <ThreadView threadId={id} slots={activePanes.length} filled={filled} index={i} /> : <EmptyPane index={i} />}
         </div>
       ))}
-      {dividers(activeLayout).map(d => (
-        <div key={`${d.axis}-${d.index}-${d.from}`} className={`pane-divider ${d.axis}`} role="separator"
+      {handles.map((d, i) => (
+        <div key={`${d.axis}-${d.index}-${d.from}`} className="pane-divider" data-axis={d.axis} data-handle={i} tabIndex={0} role="separator"
           aria-orientation={d.axis === 'col' ? 'vertical' : 'horizontal'} aria-label="Resize panes"
           title="Drag to resize. Double-click to make panes equal." style={dividerStyle(d, activeCols, activeRows)}
-          onMouseDown={e => { e.preventDefault(); drag(d, e); }}
+          aria-valuenow={Math.round(100 * (d.axis === 'col' ? activeCols : activeRows).slice(0, d.index + 1).reduce((a,b) => a+b, 0))}
+          onPointerDown={startDrag} onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}
+          onKeyDown={e => {
+            const col = d.axis === 'col';
+            const keys = col ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+            if (!keys.includes(e.key)) return;
+            e.preventDefault();
+            adjust(d, col ? activeCols : activeRows, e.key === keys[0] ? -12 : 12);
+          }}
           onDoubleClick={() => setUi(d.axis === 'col' ? { cols: equal(spec.cols) } : { rows: equal(spec.rows) })} />
       ))}
     </div>
+    </div>
   );
+}
+
+// Capture the reading position before the grid changes width. Restore it only
+// if the reader stayed put, so closing never undoes navigation in the chat.
+class PanelReturn extends Component {
+  getSnapshotBeforeUpdate(prev) {
+    if (prev.open || !this.props.open) return null;
+    const panel = document.querySelector('.panel-body');
+    const rows = [...document.querySelectorAll('.pane .scroller')].map(el => ({
+      el, top: el.scrollTop, bottom: el.scrollHeight - el.clientHeight - el.scrollTop < 8
+    }));
+    return { focus: document.activeElement, panelTop: panel?.scrollTop, rows };
+  }
+  componentDidUpdate(prev, _, snapshot) {
+    if (snapshot) {
+      this.saved = snapshot;
+      this.moved = false;
+    }
+    if (!prev.open || this.props.open || !this.saved) return;
+    const { focus, panelTop, rows } = this.saved;
+    this.saved = null;
+    if (prev.threadId !== this.props.threadId) return;
+    const panel = document.querySelector('.panel-body');
+    if (panel && panelTop != null) panel.scrollTop = panelTop;
+    if (focus?.isConnected && document.activeElement === document.body) focus.focus({ preventScroll: true });
+    if (!this.moved && !this.props.jumping) for (const { el, top, bottom } of rows) {
+      if (el.isConnected) el.scrollTop = bottom ? el.scrollHeight : top;
+    }
+  }
+  render() { return this.props.children; }
 }
 
 export function App() {
@@ -82,10 +146,23 @@ export function App() {
   const market = useStore(s => s.ui.market);
   const sidebar = useStore(s => s.ui.sidebar);
   const skillsPage = useStore(s => s.ui.skillsPage);
-  const panel = useStore(s => !s.ui.skillsPage && s.ui.panel);
+  const panel = useStore(s => !s.ui.skillsPage && (s.ui.panel !== 'artifacts' || s.ui.artifact?.threadId === s.ui.threadId) && s.ui.panel);
   const settings = useStore(s => s.ui.settings);
   const toast = useStore(s => s.toast);
   const focus = useStore(s => s.ui.focus);
+  const restore = useRef(null);
+  const jumping = useStore(s => !!s.ui.searchTarget);
+  const [width, setWidth] = useState(window.innerWidth);
+  const preferred = useStore(s => s.ui.artifactWidth);
+  const columns = useStore(s => s.ui.cols.length);
+  const size = panelSize(width, sidebar, columns, preferred);
+  const artifacts = panel === 'artifacts' && !focus;
+  const drawer = artifacts && size.drawer;
+  useEffect(() => {
+    const resize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
   const [details, setDetails] = useState('');
   const [finding, setFinding] = useState(false);
   // ⌘F, ⌘G, and ⇧⌘G come from the Edit menu as window events; the first ⌘F opens the bar.
@@ -106,10 +183,12 @@ export function App() {
   }, []);
   if (!ready) return <div className="boot" />;
   return (
-    <div className={`app ${sidebar && !focus ? '' : 'no-sidebar'} ${panel && !focus ? 'with-panel' : ''} ${focus && threadId ? 'focus' : ''}`}>
+    <PanelReturn ref={restore} open={artifacts} threadId={threadId} jumping={jumping}>
+    <div style={artifacts ? { '--artifact-width': size.width + 'px' } : undefined} className={`app ${artifacts ? drawer ? 'artifact-drawer' : 'artifact-split' : ''} ${sidebar && !focus ? '' : 'no-sidebar'} ${panel && !focus && !drawer ? 'with-panel' : ''} ${focus && threadId ? 'focus' : ''}`}>
       {sidebar && !focus ? <Sidebar /> : null}
-      <DetailsQuery.Provider value={details}><main className="main">{skillsPage ? <Suspense fallback={null}><SkillsPage /></Suspense> : market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
-      {panel && !focus ? <SidePanel /> : null}
+      <DetailsQuery.Provider value={details}><main className="main" inert={drawer} onWheelCapture={() => { if (restore.current) restore.current.moved = true; }}
+        onPointerDownCapture={() => { if (artifacts && restore.current) restore.current.moved = true; }}>{skillsPage ? <Suspense fallback={null}><SkillsPage /></Suspense> : market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
+      {panel && !focus ? <SidePanel size={size} /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
       <SkillDraft />
       <Viewer />
@@ -117,5 +196,6 @@ export function App() {
       {finding ? <FindBar onDetails={setDetails} onClose={() => setFinding(false)} /> : null}
       {toast ? <div className="toast" role="status">{toast}</div> : null}
     </div>
+    </PanelReturn>
   );
 }

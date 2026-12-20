@@ -542,3 +542,17 @@ test('connectors in Auto: Codex approves them, Claude Code allows them by name, 
   assert.deepEqual(cli.claudeAllowed({ mode: 'read' }, servers), []);
   assert.deepEqual(cli.claudeAllowed({ mode: 'auto', allowed: ['mcp__orin'] }, servers), ['mcp__orin', 'mcp__my_notes']);
 });
+
+test('store: reclaim only unused provisional panes at startup', t => {
+  const root = tmp('orin-provisional-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new Store(path.join(root, 'data.json'));
+  const workspace = store.addWorkspace(root);
+  const create = (provisional = true) => store.addThread(workspace.id, { provisional });
+  const ordinary = create(false), empty = create(), draft = create(), sent = create();
+  store.append(sent.id, { role: 'user', parts: [{ type: 'text', text: 'Hello' }] });
+  store.pruneProvisional(id => id === draft.id);
+  assert.deepEqual(store.data.threads.map(t => t.id), [sent.id, draft.id, ordinary.id]);
+  assert.ok(!store.data.threads.includes(empty));
+  store.flush();
+});

@@ -1,3 +1,4 @@
+import { useTopLayer } from './useTopLayer.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Folder, FileText, Sparkles, SquareSlash, TerminalSquare } from 'lucide-react';
 import { call } from '../store.js';
@@ -79,11 +80,12 @@ const SOURCE = { builtin: 'Orin', command: 'Command', skill: 'Skill' };
 
 export function CommandMenu({ open, items, index, onPick, onHover }) {
   const list = useRef(null);
+  useTopLayer(list, !!open, true);
   useLayoutEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [index]);
   if (!open) return null;
   const empty = open.kind === 'mention' ? 'No matching files in this workspace.' : 'No matching commands.';
   return (
-    <div className="popover cmd-menu" role="listbox" aria-label={open.kind === 'mention' ? 'Files' : 'Commands'} ref={list} onMouseDown={e => e.preventDefault()}>
+    <div popover="manual" className="popover cmd-menu" role="listbox" aria-label={open.kind === 'mention' ? 'Files' : 'Commands'} ref={list} onMouseDown={e => e.preventDefault()}>
       {!items.length ? <div className="cmd-empty">{empty}</div> : null}
       {items.map((item, i) => {
         const Icon = ICONS[item.kind];

@@ -25,10 +25,10 @@ export default function TerminalView() {
   const [error, setError] = useState('');
   const [ended, setEnded] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [chosen, setChosen] = useState('single');
+  const [chosen, setChosen] = useState(null);
 
   const split = guard(async direction => {
-    try { await call('terminal:split', direction); }
+    try { await call('terminal:split', direction); setChosen(null); }
     finally { termRef.current?.focus(); }
   });
   const applyLayout = guard(async id => {
@@ -50,7 +50,7 @@ export default function TerminalView() {
         });
         if (!ok) return;
       }
-      await call('terminal:close-pane');
+      await call('terminal:close-pane'); setChosen(null);
     } finally { termRef.current?.focus(); }
   });
 
@@ -108,11 +108,14 @@ export default function TerminalView() {
         <div className="top-actions no-drag">
           <button className="icon-btn no-drag" aria-label="Split right (⌘D)" title="Split right (⌘D)" onClick={() => split('right')}><Columns2 size={15} /></button>
           <button className="icon-btn no-drag" aria-label="Split down (⇧⌘D)" title="Split down (⇧⌘D)" onClick={() => split('down')}><Rows2 size={15} /></button>
+          <button className="icon-btn no-drag" aria-label="Equalize panes" title="Equalize panes" onClick={guard(async () => {
+            try { await call('terminal:equalize'); setChosen(null); } finally { termRef.current?.focus(); }
+          })}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M2 2v12M8 2v12M14 2v12M4 8h2m4 0h2" /></svg></button>
           <LayoutPicker value={chosen} onChange={applyLayout} label="tmux layout" />
           <button className="icon-btn no-drag" aria-label="Close pane" title="Close pane" onClick={closeActive}><X size={15} /></button>
         </div>
       </header>
-      <div className="terminal-wrap"><div className="terminal-box" ref={box} title="Option-drag selects text" /></div>
+      <div className="terminal-wrap"><div className="terminal-box" onPointerMove={e => { if (chosen && e.buttons === 1) setChosen(null); }} ref={box} title="Option-drag selects text" /></div>
       {error || ended ? (
         <div className="terminal-note" role="status">
           <span>{error || 'tmux closed. The session ended or you detached from it.'}</span>

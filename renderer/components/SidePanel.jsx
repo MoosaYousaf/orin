@@ -1,3 +1,4 @@
+import { ArtifactPanel } from './Artifacts.jsx';
 import './Skills.css';
 import { addSkillToDraft } from './Composer.jsx';
 import { useCallback, useEffect, useState } from 'react';
@@ -192,10 +193,11 @@ function QuickSkills({ workspaceId, threadId }) {
   </>;
 }
 
-export function SidePanel() {
+export function SidePanel({ size }) {
   const panel = useStore(s => s.ui.panel);
   const workspaceId = useStore(s => s.ui.workspaceId);
   const threadId = useStore(s => s.ui.threadId);
+  if (panel === 'artifacts') return <ArtifactPanel key={threadId} size={size} threadId={threadId} />;
   return (
     <aside className="panel">
       <div className="panel-head drag">

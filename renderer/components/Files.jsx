@@ -1,3 +1,6 @@
+import { VisualFrame } from './VisualFrame.jsx';
+import { ReplyLink, transform } from './ReplyLink.jsx';
+import { linkReferences } from '../reply-links.mjs';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -141,12 +144,13 @@ export function parseTable(text, separator = ',') {
   return rows;
 }
 
-export function SnippetPreview({ kind, text }) {
-  // Scripts stay off here, inside Orin's window. Run opens the page with scripts in its own window.
+export function SnippetPreview({ kind, text, interactive = false }) {
+  // Uploaded files and documents never opt into script execution.
+  if (interactive && kind === 'html') return <VisualFrame source={text} title="HTML preview" />;
   if (kind === 'html') return <iframe className="snippet-frame" sandbox="" srcDoc={text} title="HTML preview" />;
   if (kind === 'svg') return <div className="snippet-image"><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`} alt="SVG preview" /></div>;
   if (kind === 'mermaid') return <MermaidPreview text={text} />;
-  if (kind === 'md') return <div className="prose snippet-prose"><Markdown remarkPlugins={plugins}>{text}</Markdown></div>;
+  if (kind === 'md') return <div className="prose snippet-prose"><Markdown remarkPlugins={[remarkGfm, linkReferences]} components={{ a: ReplyLink }} urlTransform={transform}>{text}</Markdown></div>;
   const rows = parseTable(text.trim(), kind === 'tsv' ? '\t' : ',').slice(0, 201);
   const [head, ...body] = rows;
   return (

@@ -1,3 +1,5 @@
+import { selectedEntry } from '../artifact-state.mjs';
+import { reference } from '../../electron/artifacts.mjs';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2, X } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
@@ -220,7 +222,7 @@ function persist(threadId) {
   saveTimers.set(threadId, setTimeout(() => {
     saveTimers.delete(threadId);
     call('draft:set', threadId, { text: drafts.get(threadId) ?? '', files: attachmentDrafts.get(threadId) || [], skills: skillDrafts.get(threadId) || [] }).catch(() => {});
-  }, 300));
+  }, getState().app?.threads.find(t => t.id === threadId)?.provisional ? 0 : 300));
 }
 export async function loadDrafts() {
   const saved = await call('draft:all');
@@ -305,6 +307,15 @@ function CompareStrip({ thread, running }) {
 }
 
 export function Composer({ thread, workspace, modelLabel, navigation }) {
+  const view = useStore(s => s.ui.panel === 'artifacts' && s.ui.artifact?.threadId === thread.id ? s.ui.artifact : null);
+  const pinned = useStore(s => s.ui.artifactDrafts?.[thread.id]);
+  const selectedArtifact = view ? selectedEntry(thread.messages, view) : null;
+  const artifact = view ? view.block && !view.removed && !view.live && reference(thread.id, selectedArtifact || view.block) : pinned;
+  const removeArtifact = () => {
+    const ui = getState().ui;
+    setUi({ artifactDrafts: { ...ui.artifactDrafts, [thread.id]: null },
+      ...(view && ui.artifact === view ? { artifact: { ...view, removed: true } } : {}) });
+  };
   const row = useFitRow();
   const running = useStore(s => !!s.live[thread.id]);
   const tasks = useStore(s => s.tasks[thread.id]) || NO_TASKS;
@@ -469,11 +480,12 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
     const sentSkills = skillDrafts.get(thread.id) || [];
     const sentTrial = skillTrialDrafts.get(thread.id);
     await call('run:send', thread.id, {
-      text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })),
+      artifact: artifact || undefined, text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })),
       skills: sentSkills.map(skill => skill.key), trialId: sentTrial?.id
     });
     if (sentSkills.length) updateSkillDraft(thread.id, (skillDrafts.get(thread.id) || []).filter(skill => !sentSkills.includes(skill)));
     if (sentTrial && skillTrialDrafts.get(thread.id) === sentTrial) setTrialDraft(thread.id, null);
+    if (pinned && pinned === getState().ui.artifactDrafts?.[thread.id]) removeArtifact();
     if (getDraft(thread.id) === sent) update('');
     setFiles(list => list.filter(f => !sentFiles.includes(f)));
   });
@@ -487,7 +499,8 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
     if (!await askConfirm({ title: `Compare with ${model || other?.name || 'that model'}?`, confirmLabel: 'Send to both',
       message: `Your message goes to this conversation and to a copy on ${other?.name || 'the other model'}. The copy is one more reply on that plan or key.${code ? ' In git, the copy edits its own worktree; your folder changes only when you apply its changes. Without git, the copy is read only.' : ''}` })) return;
     const sent = getDraft(thread.id), sentFiles = files;
-    const { copyId } = await call('compare:start', thread.id, { connectionId, model, text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })) });
+    const { copyId } = await call('compare:start', thread.id, { connectionId, model, artifact: artifact || undefined, text: sent, files: sentFiles.map(({ path, name }) => ({ path, name })) });
+    if (pinned && pinned === getState().ui.artifactDrafts?.[thread.id]) removeArtifact();
     if (getDraft(thread.id) === sent) update('');
     setFiles(list => list.filter(f => !sentFiles.includes(f)));
     await openInSplit(copyId).catch(() => toast('The copy is in the sidebar. Close a pane to show it here.'));
@@ -507,6 +520,8 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
         <SuggestionRow suggestions={suggestions} onPick={s => { update(s); input.current?.focus(); }} />
       ) : null}
       <div className="composer" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); attach(e.dataTransfer.files); }}>
+        {artifact && <div className="composer-skills"><button className="skill-chip" onClick={removeArtifact}
+          aria-label="Remove artifact reference">Artifact {artifact.slug} v{artifact.version || '?'}<X size={12} /></button></div>}
         {files.length ? <Attachments files={files} size="sm" onRemove={i => setFiles(list => list.filter((_, j) => j !== i))} /> : null}
         {(selection.length > 0 || trial) && <div className="composer-skills" aria-label="Skills for next message">
           {selection.map(skill => {
@@ -530,7 +545,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
           {/* The mirror repeats the typed text behind the box: it shows the rest of a completion, and ⌘F finds typed words in it. */}
           <div className="ghost-mirror" ref={mirror} aria-hidden="true"><span>{text}</span>{rest ? <span className="ghost-rest">{rest}</span> : null}</div>
           <textarea
-            ref={input} autoFocus rows={1} value={text} className={ghost ? 'ghost' : ''}
+            ref={input} autoFocus={getState().ui.threadId === thread.id} rows={1} value={text} className={ghost ? 'ghost' : ''}
             placeholder={ghost || `Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}… (/ for commands, @ for files)`}
             aria-autocomplete="list" aria-expanded={!!menu}
             onChange={e => { update(e.target.value); follow(e.target.value, e.target.selectionStart); }}

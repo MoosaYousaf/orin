@@ -10,7 +10,7 @@ class Compare {
     Object.assign(this, { store, runner, files, dir });
   }
 
-  async start(id, { connectionId, model = '', text = '', files = [] } = {}) {
+  async start(id, { connectionId, model = '', text = '', files = [], artifact } = {}) {
     const original = this.store.thread(id);
     if (this.runner.runs.has(id)) throw new Error('Wait for the current reply to finish.');
     if (original.planner || original.task != null) throw new Error('Compare works in normal conversations, not in Overseer runs.');
@@ -35,8 +35,8 @@ class Compare {
       const readOnly = workspace.kind === 'code' && !compare.worktree;
       this.runner.setThreadSettings(copy.id, { connectionId, model, ...(readOnly ? { mode: 'read' } : {}) });
       const attached = sources.length ? await this.files.attach(copy.id, sources) : [];
-      this.runner.start(id, { text, files: (files || []).map(({ path: p, name }) => ({ path: p, name })) });
-      try { this.runner.start(copy.id, { text, files: attached.map(({ path: p, name }) => ({ path: p, name })) }); }
+      this.runner.start(id, { text, artifact, files: (files || []).map(({ path: p, name }) => ({ path: p, name })) });
+      try { this.runner.start(copy.id, { text, artifact: artifact && { ...artifact, threadId: copy.id }, files: attached.map(({ path: p, name }) => ({ path: p, name })) }); }
       catch (error) { error.started = true; throw error; }
       return { copyId: copy.id, isolated: !!compare.worktree, readOnly };
     } catch (error) {
