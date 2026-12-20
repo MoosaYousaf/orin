@@ -490,7 +490,6 @@ const handlers = {
   },
   'thread:rewind': async (id, messageId, options) => { const result = await runner.rewind(id, messageId, options); changed(); send('thread-changed', { threadId: id }); if (options?.code) send('git-changed', store.thread(id).workspaceId); return result; },
   'thread:fork': (id, messageId) => { const branch = store.fork(id, messageId); changed(); return branch.id; },
-  'thread:handoffs': id => runner.handoffs(id),
   // Side-by-side comparison (electron/compare.js): the copy opens in a split pane; Apply moves its changes.
   'compare:start': async (id, input) => { const result = await compare.start(id, input || {}); changed(); send('thread-changed', { threadId: id }); return result; },
   'compare:changes': id => compare.changes(id),

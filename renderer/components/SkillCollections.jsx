@@ -190,14 +190,14 @@ export function SkillCollections({ workspaceId }) {
             </div>
             {collection.description && <p>{collection.description}</p>}
             <details>
-              <summary>View skills</summary>
+              <summary><span className="when-closed">View skills</span><span className="when-open">Hide skills</span></summary>
               <ul>{collection.items.map(item => <li key={memberKey(item.ref)}>
                 <div><strong>{item.title}</strong>{item.description && <div className="muted">{item.description}</div>}</div>
-                <span className="muted">{item.installation ? 'Installed' : item.catalog ? 'Available' : 'Unavailable'}</span>
+                {(item.installation || !item.catalog) && <span className="muted">{item.installation ? 'Installed' : 'Unavailable'}</span>}
               </li>)}</ul>
             </details>
             <div className="collection-actions">
-              {missing > 0 && <button className="btn sm" disabled={!!batch} onClick={() => begin(collection, collection.items)}><PackagePlus size={14} />Review {missing} to install</button>}
+              {missing > 0 && <button className="btn sm" disabled={!!batch} onClick={() => begin(collection, collection.items)}><PackagePlus size={14} />Review and install {missing}</button>}
               {!collection.curated && <><button className="btn sm" onClick={() => { setVariant(null); setEditor(collection); }}>Edit</button>
                 <button className="btn sm" disabled={!!batch} onClick={() => remove(collection, false)}>Delete</button></>}
             </div>

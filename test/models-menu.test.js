@@ -37,3 +37,16 @@ test('a saved NEW flag expires: the menu computes it again from the catalog on e
     assert.deepEqual(read(), [['gpt-6.3-astra', false, false], ['gpt-6-astra', false, true]]);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('the Claude Code menu comes from the current catalog, not a list saved by an older Orin', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-claude-menu-'));
+  try {
+    const store = new Store(path.join(root, 'data.json'));
+    const list = [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-opus-5', label: 'Opus 5' }, { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }];
+    const catalog = { isNew: () => false, release: () => '', find: () => null, tier: () => null, price: () => null, claudeModels: () => list };
+    const runner = new Runner({ store, secrets: {}, mcp: {}, send() {}, catalog });
+    store.data.modelCache['claude-code'] = { at: Date.now(), models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }] };
+    assert.deepEqual(runner.models('claude-code').map(m => [m.id, !!m.older]),
+      [['', false], ['claude-opus-5-5', false], ['claude-sonnet-5-5', false], ['claude-opus-5', true]]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

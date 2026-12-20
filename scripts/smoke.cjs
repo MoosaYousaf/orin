@@ -648,7 +648,7 @@ app.whenReady().then(async () => {
     await clickText(win, '.skills-nav button', 'Collections');
     await until(win, `!!${find('.collection-card h2', 'Build and Ship')}`, 'Skills shows curated collections');
     await shot(win, '1e-skill-collections');
-    await clickText(win, '.collections-page button', 'Review 4 to install');
+    await clickText(win, '.collections-page button', 'Review and install 4');
     await clickText(win, '.collection-batch button', 'Review skill');
     await until(win, `document.querySelector('.skill-review[open] article h1')?.textContent === 'Project Plan'`, 'batch opens standard skill review');
     await click(win, '.skill-review .primary');
@@ -941,12 +941,6 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.icon-btn.mic.live') && !document.querySelector('.voice-status') && document.querySelector('.composer textarea').value === 'Note: Hello from en-US.'`, 'the final text replaces the partial text');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await clickText(win, '.thread-row', 'Parse the release notes');
-    // The model menu says what each family gets from this conversation before the switch.
-    await click(win, '.chip[title="Choose a model"]');
-    await until(win, `[...document.querySelectorAll('.picker-pop .pick-group-note')].some(n => /^New session with all \\d+ messages as a transcript$/.test(n.textContent))`, 'the model menu shows what a switch hands over');
-    await shot(win, '2a-handoff');
-    await click(win, '.chip[title="Choose a model"]');
-    await until(win, `!document.querySelector('.picker-pop')`, 'the model menu closes');
     // A reply that used tools ends with a closed review line; a click lists its commands.
     await until(win, `[...document.querySelectorAll('.run-review')].some(r => r.textContent === '1 command, 1 failed' && !r.querySelector('.run-review-body'))`, 'a reply shows its review line, closed');
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('.run-review')].find(r => r.textContent === '1 command, 1 failed').querySelector('button').click()`);
@@ -1371,7 +1365,7 @@ app.whenReady().then(async () => {
     if (!copyId) throw new Error('the comparison copy is not saved with its original');
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);
     fakeApi.close();
-    process.stdout.write('Smoke passed: prompt market, compare, run review, model switch preview, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, skills library, Terminal (tmux).\n');
+    process.stdout.write('Smoke passed: prompt market, compare, run review, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, skills library, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

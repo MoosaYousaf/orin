@@ -19,7 +19,7 @@ const openai = require('./providers/openai');
 const { contextWindow } = require('./providers/usage');
 const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
-const { replayLimit, keptCount, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
+const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
 const { PLANNER_PROMPT, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
 const codexServer = require('./providers/codex-server');
 // CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
@@ -139,7 +139,9 @@ class Runner {
   models(connectionId) {
     const { preset } = this.resolve(connectionId);
     if (connectionId === LOCAL_ID) return this.localModels();
-    const cached = this.store.data.modelCache[connectionId]?.models;
+    // Claude Code's list is built from the local catalog on each read, so a list saved by an older Orin cannot hide models.
+    const fromCatalog = preset.cli === 'claude' ? this.catalog?.claudeModels?.() : null;
+    const cached = fromCatalog?.length ? fromCatalog : this.store.data.modelCache[connectionId]?.models;
     const list = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
     const now = Date.now();
     const marked = list.map(({ isNew: _, ...m }) => (m.id && this.catalog?.isNew(m.id, now) ? { ...m, isNew: true } : m));
@@ -212,20 +214,6 @@ class Runner {
       ...(switched ? switchSessions(thread, connectionId, thread.messages.length) : {}) });
     this.store.data.preferences.lastModel = { connectionId, ...settings };
     return this.store.thread(threadId);
-  }
-
-  // For the model menu: what the next reply of each ready connection gets from this conversation (handoffNote).
-  handoffs(threadId) {
-    const thread = this.store.thread(threadId);
-    const notes = {};
-    for (const c of this.connections()) {
-      if (!c.ready) continue;
-      const { preset } = this.resolve(c.id);
-      // The model of another connection is chosen in the same click, so its window is unknown here (128k is assumed).
-      const model = c.id === thread.connectionId ? thread.model : '';
-      notes[c.id] = handoffNote(thread, c.id, preset.kind === 'cli', replayLimit(this.catalog?.find(model)?.context || contextWindow(model)));
-    }
-    return notes;
   }
 
   // The models the Overseer may give tasks to, with the user's exclusions applied (or all, for the settings list).
@@ -723,26 +711,6 @@ function switchSessions(thread, connectionId, seen) {
   delete parked[connectionId];
   return back ? { parked, sessionId: back.sessionId, replay: false, catchUp: back.seen } : { parked, sessionId: null, replay: seen > 0, catchUp: null };
 }
-// One line on what a reply on connectionId gets: the resumed CLI session (with missed turns), a transcript for a new
-// CLI session (limit: replayLimit characters), or the API history (from the last /compact summary on).
-function handoffNote(thread, connectionId, cli, limit) {
-  const messages = thread.messages, count = messages.length;
-  if (!count) return '';
-  const plural = n => `${n} message${n === 1 ? '' : 's'}`;
-  if (!cli) {
-    const start = messages.findLastIndex(m => m.compact);
-    return start >= 0 ? `Gets the /compact summary and the ${plural(count - start - 1)} after it` : `Gets all ${plural(count)} of this conversation`;
-  }
-  const state = connectionId === thread.connectionId ? thread : { ...thread, ...switchSessions(thread, connectionId, count) };
-  if (!state.replay && state.sessionId) {
-    const missed = state.catchUp != null && state.catchUp < count ? messages.slice(state.catchUp) : [];
-    if (!missed.length) return 'Resumes its session';
-    const kept = keptCount(missed, limit);
-    return `Resumes its session and catches up on ${kept < missed.length ? `the last ${kept} of ` : ''}${plural(missed.length)}`;
-  }
-  const kept = keptCount(messages, limit);
-  return `New session with ${kept < count ? `the last ${kept} of ${count}` : `all ${count}`} messages as a transcript`;
-}
 const dropSessions = count => ({ sessionId: null, replay: count > 0, parked: {}, catchUp: null });
 
 function mapMode(mode, preset, previous = preset) {
@@ -754,4 +722,4 @@ function mapMode(mode, preset, previous = preset) {
   return available[0].id;
 }
 
-module.exports = { Runner, outputInstructions, mapMode, switchSessions, handoffNote, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };
+module.exports = { Runner, outputInstructions, mapMode, switchSessions, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };

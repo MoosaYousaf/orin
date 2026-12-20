@@ -153,7 +153,8 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .crumb-title:hover { background: var(--hover); }
 .top-actions { display: flex; align-items: center; gap: 2px; }
 .divider { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
-.scroller { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+/* Equal gutters on both sides when macOS shows classic scroll bars, so the thread stays centered under the composer. */
+.scroller { flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; }
 .column { max-width: 760px; margin: 0 auto; padding: 28px 28px 24px; }
 .load-more { display: block; margin: 0 auto 24px; color: var(--text-3); font-size: 12px; }
 .load-more:hover { color: var(--text); }
@@ -419,7 +420,6 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .pick-route + .pick-route { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
 .pick-route-label { font-size: 10.5px; font-weight: 650; color: var(--text-3); text-transform: uppercase; letter-spacing: .07em; padding: 6px 8px 2px; }
 .pick-group-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 3px; font-size: 12px; font-weight: 600; color: var(--text-2); }
-.pick-group-note { padding: 0 8px 4px 25px; font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
 .pick-item { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px 4px 16px; border-radius: 7px; text-align: left; }
 .pick-item:hover:not(:disabled) { background: var(--hover); }
 .pick-item.selected { color: var(--accent); }
@@ -547,7 +547,8 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .segmented button + button { border-left: 1px solid var(--border-strong); }
 .segmented button.on { background: var(--selected); color: var(--text); font-weight: 550; }
 
-.toast { position: fixed; z-index: 60; top: 58px; left: 50%; transform: translateX(-50%); max-width: min(620px, 80vw); background: var(--raised); color: var(--text); border: 1px solid var(--border-strong); padding: 10px 16px; border-radius: 10px; box-shadow: var(--pop-shadow); font-size: 13px; animation: rise .16s ease-out; white-space: pre-wrap; }
+/* Top right, under the top bar: the top center covered page tabs (Skills, Model Library) and the start of the thread. */
+.toast { position: fixed; z-index: 60; top: 58px; right: 16px; max-width: min(420px, calc(100vw - 32px)); background: var(--raised); color: var(--text); border: 1px solid var(--border-strong); padding: 10px 16px; border-radius: 10px; box-shadow: var(--pop-shadow); font-size: 13px; animation: rise .16s ease-out; white-space: pre-wrap; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 50% { opacity: .45; } }
@@ -772,7 +773,7 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 ::selection { background: var(--accent); color: var(--on-accent); }
 @keyframes msg-in { from { opacity: 0; transform: translateY(8px); } }
 @keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 var(--glow); opacity: 1; } 50% { box-shadow: 0 0 0 5px transparent; opacity: .6; } }
-@keyframes toast-in { from { opacity: 0; transform: translate(-50%, -10px) scale(.96); } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-10px) scale(.96); } }
 @media (prefers-reduced-motion: reduce) { .btn, .icon-btn, .send, .thread-row { transform: none !important; } }
 
 /* Overseer */

@@ -37,7 +37,7 @@ export function useOpenOn(key, open) {
 const COLLAPSED = 'orin.collapsedModelGroups';
 const readCollapsed = () => { try { return new Set(JSON.parse(localStorage.getItem(COLLAPSED)) || []); } catch { return new Set(); } };
 
-function ConnectionGroup({ connection, query, current, onPick, note }) {
+function ConnectionGroup({ connection, query, current, onPick }) {
   const preset = useStore(s => s.app.presets[connection.preset]);
   const [models, setModels] = useState(preset.models || null);
   const [loading, setLoading] = useState(false);
@@ -94,7 +94,6 @@ function ConnectionGroup({ connection, query, current, onPick, note }) {
           {current.connectionId !== connection.id ? <button className="icon-btn sm pick-remove" title="Remove this family from the menu" aria-label={`Remove ${connection.name} from the menu`} onClick={remove}><X size={12} /></button> : null}
         </span>
       </div>
-      {note && !q ? <div className="pick-group-note" title="What the next reply on this model gets from this conversation">{note}</div> : null}
       {open ? <>
         {!connection.ready ? <div className="pick-note">{connection.detail}</div> : null}
         {connection.ready && models && !models.length && !q ? <button className="pick-item muted" onClick={load}>Load available models</button> : null}
@@ -119,7 +118,7 @@ const chipLabel = label => {
 };
 
 // onChoose turns the menu into a chooser (Compare): it opens at once, a pick calls onChoose instead of changing the
-// conversation's model, and closing without a pick calls onDismiss. The Overseer row and switch notes are left out.
+// conversation's model, and closing without a pick calls onDismiss. The Overseer row is left out.
 export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDismiss }) {
   const [open, setOpen] = useState(!!onChoose);
   useOpenOn(disabled ? null : openKey, useCallback(() => setOpen(true), []));
@@ -139,9 +138,6 @@ export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDism
     if (onChoose) { setOpen(false); setQuery(''); onChoose(connectionId, model); return; }
     close(); await call('thread:settings', thread.id, { connectionId, model });
   });
-  // One line per family: the session it resumes or the transcript it gets. Read when the menu opens.
-  const [notes, setNotes] = useState({});
-  useEffect(() => { if (open && !onChoose) call('thread:handoffs', thread.id).then(setNotes, () => setNotes({})); }, [open, thread.id, onChoose]);
   return (
     <div className="picker model-picker" ref={ref}>
       <button className="chip" disabled={disabled} onClick={() => (open ? close() : setOpen(true))} title={disabled ? 'Wait for the reply to finish' : onChoose ? 'Choose the model to compare with' : 'Choose a model'}>
@@ -164,7 +160,7 @@ export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDism
               return (
                 <div key={route} className="pick-route">
                   <div className="pick-route-label">{routeLabel[route]}</div>
-                  {list.map(c => <ConnectionGroup key={c.id} connection={c} query={query} current={thread} onPick={pick} note={notes[c.id]} />)}
+                  {list.map(c => <ConnectionGroup key={c.id} connection={c} query={query} current={thread} onPick={pick} />)}
                 </div>
               );
             })}

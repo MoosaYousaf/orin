@@ -72,6 +72,7 @@ Every known kink, fixed one by one before the next install. Status: `todo`, `don
 | B15 | Overseer phase 2: a planner (Opus or Fable) that cannot edit files and engineers of any model family in their own git worktrees. Design: `docs/superpowers/specs/2026-12-07-overseer-planner-design.md`. | v1 as in the design: one engineer at a time, budgets, run page, Apply and Discard. | L | done v1 (b944d6a, b1a4f4d; live run passed) |
 | B22 | Planner v2: up to 3 engineers at once, a reviewer from a different model family for each diff, and engineer conversations grouped under their run in the sidebar. | Two tasks run in parallel in a fake-CLI test; the reviewer's verdict appears in the result packet. | L | ready |
 | B16 | Release v0.7.0. A `v*` tag publishes a public DMG. | — | S | waiting: approved by the user for after the open kinks are fixed and the build has a few days of daily use |
+| B23 | Low priority. `/compact` overflow recovery for API and local models. When the history since the last summary exceeds the context window, the summary call also fails, so the thread cannot recover. `/compact` sends only the newest turns that fit in the window, with the same trimming as CLI transcript replays (`replayLimit` and `lastLines` in `electron/providers/transcript.js`). The summary says how many older turns it left out. An automatic compact setting was considered and left out on 2026-12-20: Claude Code and Codex compact by themselves, and the user does not use API or local models now. | A fake-server test: a thread larger than the window compacts, the summary request fits the window, and the next turn succeeds. | S | ready |
 
 ## Workflow plan queue (2026-12-14)
 
@@ -82,7 +83,7 @@ From [WORKFLOW.md](WORKFLOW.md), re-ranked with measurements of the real data fi
 | W0 | Prompt library (book), Find keeps tool and thinking blocks closed (Details box), input jumps (⌥⌘↑/↓). | done (19ea6c0) |
 | W1 | Draft recovery: unsent text and attachments in `orin-drafts.json`; a send clears only the sent text. | done (19ea6c0) |
 | W2 | Prompt library in main (`orin-prompts.json`, the renderer keeps no data), `{{name}}` blanks, Save as prompt on a user message. | done (19ea6c0) |
-| W3 | Model switch preview: the model picker says what the next model gets (resume, catch-up of N turns, or a transcript replay with N omitted turns). | done (this commit) |
+| W3 | Model switch preview: the model picker says what the next model gets (resume, catch-up of N turns, or a transcript replay with N omitted turns). | removed 2026-12-20 at the user's request (the notes in the model menu) |
 | W4 | Run review: each reply shows the files it changed and the test commands it ran, with pass or fail. | done (43e0a7b) |
 | W5 | Indexed Find and windowed rendering for long conversations. | deferred: no conversation is over the 80-message page; revisit when one passes 500 messages |
 | W6 | Storage change (database or split files). | no fix: a full save takes 16 ms on a 1.9 MB file |
