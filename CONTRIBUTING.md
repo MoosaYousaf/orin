@@ -60,4 +60,4 @@ Report a security problem privately through GitHub's **Report a vulnerability** 
 
 ## License
 
-You agree that your contributions are licensed under the [MIT License](LICENSE).
+You agree that your contributions are licensed under the same terms as Orin: the [Functional Source License 1.1, MIT Future License (FSL-1.1-MIT)](LICENSE).

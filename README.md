@@ -185,4 +185,6 @@ Read the [contribution guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CON
 
 ## License
 
-[MIT](LICENSE)
+[FSL-1.1-MIT](LICENSE): the Functional Source License 1.1 with the MIT Future License. You can use, copy, change, and share Orin for any purpose except a competing commercial product or service. Each version becomes available under the MIT license two years after its release.
+
+Commits up to and including `2443447` were published under the MIT license. Those versions stay available under the MIT license.
