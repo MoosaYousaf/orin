@@ -42,9 +42,10 @@ class Draft {
   setStatus(id, status) { const part = this.parts.find(p => p.type === 'tool' && p.id === id); if (part) { part.status = status; this.version++; } }
   file(part) { this.parts.push(part); this.version++; }
   hasText() { return this.parts.some(p => p.type === 'text' && p.text.trim()); }
-  // Finished tools that never reported a result are marked done, not left spinning.
+  // Finished tools that never reported a result are marked done, not left spinning. unconfirmed keeps the fact
+  // that no result came, so the review line does not count such a test run as passed.
   final() {
-    return this.parts.map(p => (p.type === 'tool' && p.status === 'running' ? { ...p, status: 'done' } : p));
+    return this.parts.map(p => (p.type === 'tool' && p.status === 'running' ? { ...p, status: 'done', unconfirmed: true } : p));
   }
 }
 

@@ -294,6 +294,7 @@ class Runner {
     }
     const user = this.store.append(threadId, { role: 'user', ...(context && { artifactLabel: context.label }), parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
     const draft = new Draft();
+    if (preset.cli === 'claude') draft.onClaudeLimit = info => this.limits?.observeClaude?.(info);
     const controller = new AbortController();
     if (trial) trial.entry.state = 'running';
     this.runs.set(threadId, { controller, draft, startedAt: Date.now() });
@@ -466,6 +467,7 @@ class Runner {
     const thread = this.store.thread(threadId);
     const { connection, preset } = this.resolve(thread.connectionId);
     const draft = new Draft();
+    if (preset.cli === 'claude') draft.onClaudeLimit = info => this.limits?.observeClaude?.(info);
     draft.skillUsage = usage?.background();
     const woke = { notices: notices.slice(0, 5), ...(checkIn ? { checkIn: true } : {}) };
     // The user's next message is being prepared (its run exists, the CLI has not received it): this reply is saved

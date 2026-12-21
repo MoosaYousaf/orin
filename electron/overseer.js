@@ -19,9 +19,14 @@ function tierOf(model, route) {
 
 // Highest use of the plan windows that apply to a model. Claude also has weekly windows per model family.
 function planUse(reading, model = '') {
-  if (!reading?.windows?.length) return 0;
+  if (reading?.status === 'exhausted') return 100;
+  if (!reading?.windows?.length || reading.error || reading.expiresAt <= Date.now() ||
+      (reading.status && reading.status !== 'available')) return null;
   const family = /opus/.test(model) ? 'opus' : /sonnet/.test(model) ? 'sonnet' : '';
-  return Math.max(0, ...reading.windows.filter(w => !/_(opus|sonnet)$/.test(w.id) || w.id.endsWith(`_${family}`)).map(w => w.used || 0));
+  const windows = reading.windows.filter(w => !/_(opus|sonnet)$/.test(w.id) || w.id.endsWith(`_${family}`));
+  if (!windows.length || windows.some(w => !Number.isFinite(w.used) || w.used < 0 || w.used > 100 ||
+      (w.resetsAt != null && w.resetsAt <= Date.now()))) return null;
+  return Math.max(...windows.map(w => w.used));
 }
 
 // Every model the Overseer may use: ready connections, listed or loaded models, no paid keys unless allowed.

@@ -43,7 +43,13 @@ const TOOL_MS = 45 * 60 * 1000; // a dispatch waits for a whole engineer run
 // A changed file is allowed when it is a listed file or inside a listed folder ("src/" or "src").
 const allowed = (list, file) => list.some(entry => { const e = entry.replace(/^\.\//, '').replace(/\/+$/, ''); return file === e || file.startsWith(`${e}/`); });
 const save = run => { const { token, ...rest } = run; writeJson(path.join(run.dir, 'run.json'), rest); };
-const weekUse = reading => Math.max(0, ...(reading?.windows || []).filter(w => /week|seven_day|secondary/i.test(`${w.id} ${w.label}`)).map(w => w.used || 0));
+function weekUse(reading) {
+  if (!reading?.windows?.length) return null;
+  const windows = reading.windows.filter(w => /week|seven_day/i.test(`${w.id} ${w.label}`) || (w.id === 'secondary' && !w.label));
+  if (!windows.length) return null;
+  return overseer.planUse({ ...reading, windows: windows.map(w => ({ ...w, id: 'week' })),
+    status: reading.status === 'exhausted' ? 'available' : reading.status });
+}
 
 class Planner {
   constructor({ store, runner, limits, dir, send = () => {}, removeThread = () => {} }) {
@@ -153,12 +159,24 @@ class Planner {
   ledger(run) {
     const plans = Object.entries(run.start).map(([cli, start]) => {
       const now = weekUse(this.limits?.cache?.get(cli));
-      return `${cli} week ${now}% (run +${Math.max(0, now - start)})`;
+      if (now == null) return `${cli} week unknown`;
+      return `${cli} week ${now}% (${start == null ? 'start unknown' : 'run +' + Math.max(0, now - start)})`;
     });
     const share = Math.round((run.used.plannerRead / run.limits.plannerRead) * 100);
     return `Ledger: planner reading ${share}% of its budget; top tasks ${run.used.top}/${run.limits.top}; dispatches ${run.tasks.length}/${run.limits.dispatches}; ${plans.join(', ') || 'no plan readings'}.`;
   }
-  runGrowth(run) { return Math.max(0, ...Object.entries(run.start).map(([cli, start]) => weekUse(this.limits?.cache?.get(cli)) - start)); }
+  runGrowth(run, readings = this.limits?.cache) {
+    // Keep the largest observed increase across refresh failures, resets and pause/resume.
+    let growth = run.used.week ?? null;
+    for (const [cli, start] of Object.entries(run.start)) {
+      const now = weekUse(readings?.get(cli));
+      if (now == null) continue;
+      if (start == null) { run.start[cli] = now; continue; }
+      growth = Math.max(growth ?? 0, now - start);
+    }
+    if (growth != null) run.used.week = growth;
+    return growth;
+  }
   text(run, value) { return { content: [{ type: 'text', text: `${value}\n\n${this.ledger(run)}` }] }; }
   fail(run, message) { return { isError: true, content: [{ type: 'text', text: `${message}\n\n${this.ledger(run)}` }] }; }
 
@@ -214,20 +232,32 @@ class Planner {
     return this.text(run, text + warn);
   }
 
-  // The engineer for a strength: the given tier (or the next stronger one), plans under 90%, a plan other than the
-  // planner's first, then the least used plan, then the lower price.
-  async pick(strength, plannerCli) {
+  // Recheck policy and plan room on follow-ups as well as new tasks. Unknown usage
+  // is opt-in and ranks after every eligible measured or non-subscription model.
+  async pick(strength, plannerCli, run, follow) {
     const list = this.runner.overseerCandidates();
     const readings = new Map();
-    for (const cli of new Set(list.map(c => c.cli).filter(Boolean))) readings.set(cli, this.limits?.supports(cli) ? await this.limits.get(cli).catch(() => null) : null);
-    const use = c => (c.cli ? overseer.planUse(readings.get(c.cli), c.model) : 0);
-    const open = list.filter(c => use(c) < 90);
-    for (let rank = RANK[strength]; rank <= 2; rank++) {
-      const tier = Object.keys(RANK).find(k => RANK[k] === rank);
-      const fit = open.filter(c => c.tier === tier).sort((a, b) => (a.cli === plannerCli) - (b.cli === plannerCli) || use(a) - use(b) || (a.price ?? 0) - (b.price ?? 0));
-      if (fit.length) return fit[0];
+    const clis = new Set([...Object.keys(run?.start || {}), ...list.map(c => c.cli).filter(Boolean)]);
+    await Promise.all([...clis].map(async cli => {
+      readings.set(cli, this.limits?.supports(cli) ? await this.limits.get(cli).catch(() => null) : null);
+    }));
+    if (run && this.runGrowth(run, readings) >= run.limits.week) {
+      this.changed(run);
+      throw new Error(`The run used ${run.limits.week}% of a weekly plan. Finish now.`);
     }
-    return null;
+    const allowUnknown = this.store?.data.preferences.overseer?.allowUnknownUsage === true;
+    const eligible = [];
+    for (const c of list) {
+      if (follow && (c.model !== follow.model || c.connectionId !== follow.connectionId)) continue;
+      if (!follow && RANK[c.tier] < RANK[strength]) continue;
+      const reading = readings.get(c.cli);
+      const use = c.cli ? overseer.planUse(reading, c.model) : 0;
+      if (use == null ? !allowUnknown || reading?.blocked : use >= 90) continue;
+      eligible.push({ c, use });
+    }
+    eligible.sort((a, b) => (a.use == null) - (b.use == null) || RANK[a.c.tier] - RANK[b.c.tier]
+      || (a.c.cli === plannerCli) - (b.c.cli === plannerCli) || a.use - b.use || (a.c.price ?? 0) - (b.c.price ?? 0));
+    return eligible[0]?.c ?? null;
   }
 
   // One task at a time per run. The slot is taken before the first await, so two calls at once cannot both start.
@@ -248,10 +278,10 @@ class Planner {
     }
     const planner = this.store.thread(run.threadId);
     const plannerCli = this.runner.resolve(planner.connectionId).preset.cli;
+    const engineer = await this.pick(args.strength, plannerCli, run, follow?.engineer);
+    if (!engineer) throw new Error('No eligible engineer has confirmed plan room. Check model access and plan usage in Overseer settings.');
     let task = follow;
     if (!task) {
-      const engineer = await this.pick(args.strength, plannerCli);
-      if (!engineer) throw new Error(`No ready model of strength "${args.strength}" or stronger has plan room.`);
       const n = run.tasks.length + 1;
       const branch = await worktree.startTask(run, n);
       const mode = planner.baseMode ?? planner.mode;

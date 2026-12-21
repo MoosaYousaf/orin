@@ -115,11 +115,11 @@ const VENDOR = { claude: 'Anthropic', codex: 'OpenAI', copilot: 'GitHub', agy: '
 const SIGN_IN = ['claude', 'codex'];
 function PlanUsage({ connection, cli }) {
   const reading = useLimits(connection.id, cli);
-  if (!reading) return <span className="plan-note">{connection.name} has no free source of plan usage that Orin can read.</span>;
-  if (reading.error && !reading.windows?.length) return <span className="plan-note">{reading.error}</span>;
+  if (!reading) return <span className="plan-note">Reading plan usage…</span>;
   return (
     <div className="plan-windows">
       {reading.plan ? <span className="plan-name">{reading.plan}</span> : null}
+      {reading.note && <span className="plan-note">{reading.note}</span>}
       {(reading.windows || []).map(w => (
         <div key={w.id} className={`plan-window ${level(w.used)}`}>
           <span className="plan-label">{w.label}</span>
@@ -353,9 +353,11 @@ function OverseerSection() {
   return (
     <>
       <h3>Overseer</h3>
-      <p className="hint">Turn on Overseer in the model menu of a code conversation in git, then choose the model that plans. Claude Code, Codex, API, and local models can plan; a strong model plans best. The Overseer writes a plan and gives each task to an engineer, in its own git worktree. For each task, Orin picks the cheapest engineer of the strength the task needs, avoids plans at 90% of their limit, and prefers a plan other than the Overseer's. You apply or discard the result.</p>
+      <p className="hint">Turn on Overseer in the model menu of a code conversation in git, then choose the model that plans. Claude Code, Codex, API, and local models can plan; a strong model plans best. The Overseer writes a plan and gives each task to an engineer, in its own git worktree. For each task, Orin skips plans at 90% usage or higher and prefers a different plan from the Overseer's. You apply or discard the result.</p>
       <h3>Engineers</h3>
       <p className="hint">The models the Overseer may give tasks to. An installed CLI is on only after it answered in one of your conversations, because it may not be signed in.</p>
+      <label className="check"><input type="checkbox" checked={!!prefs.allowUnknownUsage} onChange={e => setOverseer({ allowUnknownUsage: e.target.checked })} /> Allow CLI engineers when plan usage is unknown</label>
+      <p className="hint">These engineers are a fallback. Orin can only enforce plan budgets for reported windows. You can always select a model yourself.</p>
       <label className="check"><input type="checkbox" checked={!!prefs.allowPaid} onChange={e => setOverseer({ allowPaid: e.target.checked })} /> Allow models that use paid API keys</label>
       {list?.length ? (
         <div className="overseer-models">

@@ -1,138 +1,153 @@
-const fs = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
-const { tail, lastMatch } = require('./providers/usage');
 const codexServer = require('./providers/codex-server');
+const copilotServer = require('./providers/copilot-quota');
 
-// Plan limits of the CLI subscriptions: how much of each usage window is used, and when it resets.
-// Shape: { plan, windows: [{ id, label, used (percent), left?, total?, resetsAt (ms) }], note?, at, error? }.
-// The first window is the shortest one, the "session". Every source is free: no model call, no quota.
+const FRESH_MS = 60000;
+const EVENT_MS = 5 * FRESH_MS;
+const valid = (n, max = 100) => Number.isFinite(n) && n >= 0 && n <= max;
+const seconds = n => Number.isFinite(n) && n > 0 ? n * 1000 : null;
+const span = minutes => minutes === 300 ? 'Session (5 hours)' : minutes === 10080 ? 'Week'
+  : minutes % 1440 === 0 ? `${minutes / 1440} days` : `${Math.round(minutes / 60)} hours`;
+const unavailable = (status, note) => ({ status, windows: [], note });
 
-const run = (file, args, timeout = 15000) => new Promise((resolve, reject) => {
-  execFile(file, args, { encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } },
-    (error, stdout, stderr) => (error ? reject(new Error((stderr || error.message).trim())) : resolve(stdout)));
-});
-const percent = n => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
-const span = minutes => (minutes === 300 ? 'Session (5 hours)' : minutes === 10080 ? 'Week' : minutes % 1440 === 0 ? `${minutes / 1440} days` : `${Math.round(minutes / 60)} hours`);
-
-// Claude Code keeps its sign-in in the Keychain item "Claude Code-credentials". Orin only reads the access token and
-// never refreshes it: a refresh would replace the CLI's refresh token. The token stays in main.
-async function claudeToken() {
-  const raw = await run('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w']).catch(() => '');
-  try { return JSON.parse(raw).claudeAiOauth || null; } catch { return null; }
-}
-const CLAUDE_WINDOWS = [['five_hour', 'Session (5 hours)'], ['seven_day', 'Week'], ['seven_day_opus', 'Week, Opus'], ['seven_day_sonnet', 'Week, Sonnet']];
-async function claude({ token = claudeToken, fetch = globalThis.fetch } = {}) {
-  const auth = await token();
-  if (!auth?.accessToken) throw new Error('Sign in to Claude Code to see plan usage.');
-  if (auth.expiresAt && auth.expiresAt < Date.now()) throw new Error('The Claude Code sign-in expired. Send a message with Claude Code to renew it.');
-  const response = await fetch('https://api.anthropic.com/api/oauth/usage', { headers: { Authorization: `Bearer ${auth.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20' }, signal: AbortSignal.timeout(15000) });
-  if (response.status === 401) throw new Error('The Claude Code sign-in expired. Send a message with Claude Code to renew it.');
-  if (!response.ok) throw new Error(`Claude usage is unavailable (HTTP ${response.status}).`);
-  const data = await response.json();
-  const windows = CLAUDE_WINDOWS.filter(([key]) => data[key]).map(([id, label]) => ({ id, label, used: percent(data[id].utilization), resetsAt: Date.parse(data[id].resets_at) || null }));
-  const extra = data.extra_usage?.is_enabled && data.extra_usage.utilization != null ? `Extra usage: ${percent(data.extra_usage.utilization)}% of the monthly limit` : '';
-  return { plan: auth.subscriptionType ? `Claude ${auth.subscriptionType[0].toUpperCase()}${auth.subscriptionType.slice(1)}` : 'Claude', windows, note: extra };
-}
-
-// A Codex reading from either source. Windows that reset already read 0. Times are Unix seconds.
-function codexReading({ plan, windows, credits }, now) {
-  return {
-    plan: plan ? `ChatGPT ${plan[0].toUpperCase()}${plan.slice(1)}` : 'Codex',
-    windows: windows.filter(w => w.window).map(({ id, window: w }) => {
-      const resetsAt = w.resetsAt ? w.resetsAt * 1000 : null, reset = resetsAt && resetsAt < now;
-      return { id, label: span(w.minutes), used: reset ? 0 : percent(w.used), resetsAt: reset ? null : resetsAt };
-    }),
-    note: credits?.has && !credits.unlimited && Number(credits.balance) ? `Credits: ${Math.floor(Number(credits.balance))}` : ''
-  };
-}
-
-// Codex writes rate_limits with every token_count event of its session logs. The newest log has the newest numbers.
-function codexLogs(home, now) {
-  const root = path.join(home, 'sessions');
-  const newest = dir => { try { return fs.readdirSync(dir).sort().reverse(); } catch { return []; } };
-  const logs = [];
-  scan: for (const y of newest(root)) for (const m of newest(path.join(root, y))) for (const d of newest(path.join(root, y, m))) {
-    for (const f of newest(path.join(root, y, m, d))) if (f.endsWith('.jsonl')) logs.push(path.join(root, y, m, d, f));
-    if (logs.length >= 20) break scan;
+// Claude Code plan usage comes only from the rate_limit_event messages of a Claude Code process that Orin runs
+// (stream-json). Orin reads no Claude credential. The CLI sends the event when its rate limit info changes, so a
+// reading expires after EVENT_MS: usage in other apps is not visible. utilization is a fraction of the window and
+// can be above 1 past the cap. unifiedWindows is an internal field; it is used only when it passes validation.
+const CLAUDE_WINDOWS = new Map([['five_hour', 'Session (5 hours)'], ['seven_day', 'Week'], ['seven_day_opus', 'Week, Opus'], ['seven_day_sonnet', 'Week, Sonnet']]);
+const ALLOWED = ['allowed', 'allowed_warning'];
+const fraction = n => Number.isFinite(n) && n >= 0;
+function claude(info, previous, now) {
+  const plan = 'Claude Code';
+  if (!info) return { plan, ...unavailable('unknown', 'Plan usage shows after a Claude Code reply in Orin.') };
+  const expiry = resetsAt => Math.min(now + EVENT_MS, resetsAt ?? Infinity);
+  if (info.status === 'rejected') return { plan, ...unavailable('exhausted', 'Claude Code reported a usage limit.'), expiresAt: expiry(seconds(info.resetsAt)) };
+  const reported = [];
+  if (ALLOWED.includes(info.status) && CLAUDE_WINDOWS.has(info.rateLimitType) && fraction(info.utilization)) {
+    reported.push({ id: info.rateLimitType, utilization: info.utilization, resetsAt: info.resetsAt });
   }
-  logs.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-  for (const file of logs.slice(0, 20)) {
-    const limits = lastMatch(tail(file), e => e.type === 'event_msg' && e.payload?.type === 'token_count' && e.payload.rate_limits?.primary && e.payload.rate_limits);
-    if (!limits) continue;
-    const win = w => w && { used: w.used_percent, minutes: w.window_minutes, resetsAt: w.resets_at };
-    return codexReading({ plan: limits.plan_type, windows: [{ id: 'primary', window: win(limits.primary) }, { id: 'secondary', window: win(limits.secondary) }],
-      credits: limits.credits && { has: limits.credits.has_credits, unlimited: limits.credits.unlimited, balance: limits.credits.balance } }, now);
+  for (const id of ['five_hour', 'seven_day']) {
+    const w = info.unifiedWindows?.[id];
+    if (w && fraction(w.utilization) && seconds(w.resetsAt) && (w.status === undefined || ALLOWED.includes(w.status)) && !reported.some(r => r.id === id)) {
+      reported.push({ id, utilization: w.utilization, resetsAt: w.resetsAt });
+    }
   }
-  return null;
-}
-
-// First the account itself through `codex app-server` (account/rateLimits/read: no model call, works before any reply).
-// When that fails (an older Codex, offline), the newest session log.
-async function codex({ home = process.env.CODEX_HOME || path.join(process.env.HOME || '', '.codex'), now = Date.now(), live = null } = {}) {
-  let failure = null;
-  if (live) {
-    try {
-      const limits = await live();
-      if (limits?.primary) {
-        const win = w => w && { used: w.usedPercent, minutes: w.windowDurationMins, resetsAt: w.resetsAt };
-        return codexReading({ plan: limits.planType, windows: [{ id: 'primary', window: win(limits.primary) }, { id: 'secondary', window: win(limits.secondary) }],
-          credits: limits.credits && { has: limits.credits.hasCredits, unlimited: limits.credits.unlimited, balance: limits.credits.balance } }, now);
-      }
-      failure = 'Codex returned no usage windows for this account';
-    } catch (error) { failure = `Codex could not read the plan usage (${String(error.message || error).split('\n')[0]})`; }
+  const windows = new Map((previous?.windows || []).filter(w => w.expiresAt > now).map(w => [w.id, w]));
+  for (const r of reported) {
+    const resetsAt = seconds(r.resetsAt);
+    windows.set(r.id, { id: r.id, label: CLAUDE_WINDOWS.get(r.id), used: Math.min(100, Math.round(r.utilization * 100)), resetsAt, expiresAt: expiry(resetsAt) });
   }
-  const logged = codexLogs(home, now);
-  if (logged) return logged;
-  throw new Error(`${failure ? `${failure}, and` : 'Codex is not installed where Orin can run it, and'} no Codex session log has usage yet. Orin reads it again each time Settings opens and after each Codex reply.`);
+  // A warning with no percentage means a window is near its cap: keep CLI engineers off this plan.
+  if (info.status === 'allowed_warning' && !reported.length) {
+    return { plan, ...unavailable('unknown', 'Claude Code warned of a usage limit.'), expiresAt: expiry(seconds(info.resetsAt)), blocked: true };
+  }
+  // An event with no percentage confirms nothing new. The known windows stay until they expire.
+  if (!windows.size) return { plan, ...unavailable('unknown', 'Claude Code did not report a usage percentage.'), expiresAt: expiry(null) };
+  const order = [...CLAUDE_WINDOWS.keys()];
+  return { plan, windows: [...windows.values()].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)), note: 'Only windows reported by Claude Code are shown.' };
 }
 
-// GitHub's Copilot account endpoint, through the gh sign-in. Quotas are monthly.
-const COPILOT_QUOTAS = [['premium_interactions', 'Premium requests (month)'], ['chat', 'Chat (month)']];
-const SKUS = { free_limited_copilot: 'Copilot Free', copilot_pro: 'Copilot Pro', copilot_pro_plus: 'Copilot Pro+' };
-async function copilot({ gh }) {
-  if (!gh) throw new Error('Install the GitHub CLI (gh) and run "gh auth login" to see Copilot usage.');
-  const data = JSON.parse(await run(gh, ['api', '/copilot_internal/user']));
-  const resetsAt = Date.parse(data.quota_reset_date_utc || data.quota_reset_date) || null;
-  const windows = COPILOT_QUOTAS.map(([id, label]) => [id, label, data.quota_snapshots?.[id]]).filter(([, , q]) => q && !q.unlimited && q.entitlement > 0)
-    .map(([id, label, q]) => ({ id, label, used: percent(100 - q.percent_remaining), left: Math.max(0, Math.floor(q.remaining)), total: q.entitlement, resetsAt }));
-  const unlimited = COPILOT_QUOTAS.filter(([id]) => data.quota_snapshots?.[id]?.unlimited).map(([, label]) => label.replace(' (month)', ''));
-  return { plan: SKUS[data.access_type_sku] || 'GitHub Copilot', windows, note: unlimited.length ? `Unlimited: ${unlimited.join(', ')}` : '' };
+// The live account read avoids attributing another account's historical session logs to this one.
+// A window that already reset has no use yet.
+async function codex({ live, now = Date.now() }) {
+  if (!live) return unavailable('unsupported', 'Codex plan usage requires the Codex CLI.');
+  const data = await live();
+  const plan = typeof data?.planType === 'string' && /^[a-z0-9_-]{1,32}$/i.test(data.planType)
+    ? `ChatGPT ${data.planType[0].toUpperCase()}${data.planType.slice(1)}` : 'Codex';
+  const windows = [];
+  for (const id of ['primary', 'secondary']) {
+    const w = data?.[id];
+    if (!w) continue;
+    if (!valid(w.usedPercent) || (w.resetsAt != null && !seconds(w.resetsAt))) return unavailable('unknown', 'Codex reported incomplete usage.');
+    const resetsAt = seconds(w.resetsAt), reset = resetsAt != null && resetsAt <= now;
+    windows.push({ id, label: Number.isFinite(w.windowDurationMins) && w.windowDurationMins > 0 ? span(w.windowDurationMins) : 'Plan',
+      used: reset ? 0 : Math.round(w.usedPercent), resetsAt: reset ? null : resetsAt });
+  }
+  const credits = data?.credits;
+  const note = credits?.hasCredits && !credits.unlimited && Number(credits.balance) ? `Credits: ${Math.floor(Number(credits.balance))}` : '';
+  return { plan, windows, note };
 }
 
-const SOURCES = { claude, codex, copilot };
-const FRESH_MS = 60 * 1000;
+async function copilot({ live }) {
+  if (!live) return unavailable('unsupported', 'Plan usage requires a Copilot CLI with account quota support.');
+  const { quotaSnapshots } = await live();
+  const windows = [];
+  for (const [id, label] of [['premium_interactions', 'Premium requests (month)'], ['chat', 'Chat (month)']]) {
+    const q = quotaSnapshots?.[id];
+    if (!q || q.entitlementRequests === -1 || q.entitlementRequests === 0) continue;
+    const resetsAt = q.resetDate == null ? null : Date.parse(q.resetDate);
+    if (!Number.isFinite(q.entitlementRequests) || q.entitlementRequests < 0 || !valid(q.remainingPercentage) || Number.isNaN(resetsAt)) {
+      return unavailable('unknown', 'Copilot reported incomplete usage.');
+    }
+    const counts = Number.isFinite(q.usedRequests) && q.usedRequests >= 0
+      ? { left: Math.max(0, q.entitlementRequests - q.usedRequests), total: q.entitlementRequests } : {};
+    windows.push({ id, label, used: Math.round(100 - q.remainingPercentage), ...counts, resetsAt });
+  }
+  return { plan: 'GitHub Copilot', windows };
+}
 
-// One cached reading per CLI. get() returns the cache when it is fresh; a refresh that is already running is shared.
+const SOURCES = { claude: () => claude(), codex, copilot, agy: () => unavailable('unsupported', 'Antigravity does not report plan usage to Orin.') };
+
+function normalize(data, now) {
+  const windows = data?.windows || [];
+  const expiresAt = Math.min(data?.expiresAt ?? Infinity, ...windows.map(w => w.expiresAt ?? w.resetsAt ?? Infinity));
+  if (expiresAt <= now) return unavailable('stale', 'Plan reading expired. Waiting for a new reading.');
+  if (data?.status && !['available', 'exhausted'].includes(data.status)) return { ...data, windows: [] };
+  if (data?.status === 'exhausted' && !windows.length) return data;
+  if (!windows.length || windows.some(w => !valid(w.used))) return unavailable('unknown', 'Plan usage is unavailable.');
+  return { ...data, windows, status: windows.some(w => w.used >= 100) ? 'exhausted' : 'available',
+    ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) };
+}
+
 class Limits {
-  constructor({ cliPath, sources = SOURCES, onChange = () => {} }) {
-    Object.assign(this, { cliPath, sources, onChange });
-    this.cache = new Map(); // cli -> reading
-    this.loading = new Map(); // cli -> promise
+  constructor({ cliPath, sources = SOURCES, onChange = () => {}, now = Date.now }) {
+    Object.assign(this, { cliPath, sources, onChange, now });
+    this.cache = new Map();
+    this.loading = new Map();
   }
-  supports(cli) { return !!this.sources[cli]; }
-  // A free account read through the CLI itself, where the CLI has one.
+  supports(cli) { return Object.hasOwn(this.sources, cli); }
   live(cli) {
-    const executable = cli === 'codex' && this.cliPath('codex');
-    return executable ? () => codexServer.rateLimits({ executable, env: { ...process.env, PATH: require('./providers/cli').searchPath().join(path.delimiter) } }) : null;
+    if (this.sources !== SOURCES || !['codex', 'copilot'].includes(cli)) return null;
+    const executable = this.cliPath(cli);
+    if (!executable) return null;
+    const env = { ...process.env, PATH: require('./providers/cli').searchPath().join(path.delimiter) };
+    return () => (cli === 'codex' ? codexServer.rateLimits : copilotServer.quota)({ executable, env });
+  }
+  publish(cli, data) {
+    const at = this.now();
+    const reading = { ...normalize(data, at), at: data.at ?? at };
+    const previous = this.cache.get(cli);
+    if (!reading.windows.length && (previous?.blocked || previous?.status === 'exhausted' || previous?.windows.some(w => w.used >= 90))) {
+      reading.blocked = true;
+    }
+    this.cache.set(cli, reading);
+    this.onChange(cli, reading);
+    return reading;
+  }
+  observeClaude(info) {
+    if (this.sources === SOURCES && info) this.publish('claude', claude(info, this.cache.get('claude'), this.now()));
   }
   async get(cli, { force = false } = {}) {
-    if (!this.supports(cli)) return null;
+    if (!this.supports(cli)) return unavailable('unsupported', 'Plan usage is unsupported.');
+    if (this.loading.has(cli)) return this.loading.get(cli);
     const cached = this.cache.get(cli);
-    if (!force && cached && Date.now() - cached.at < FRESH_MS) return cached;
-    if (!this.loading.has(cli)) {
-      const job = (async () => {
-        let reading;
-        try { reading = { ...await this.sources[cli]({ gh: this.cliPath('gh'), live: this.live(cli) }), at: Date.now() }; }
-        catch (error) { reading = { ...(cached && !cached.error ? cached : { windows: [] }), error: error.message || String(error), at: Date.now() }; }
-        this.cache.set(cli, reading);
-        this.onChange(cli, reading);
-        return reading;
-      })().finally(() => this.loading.delete(cli));
-      this.loading.set(cli, job);
+    if (cached && cli === 'claude' && this.sources === SOURCES) {
+      return cached.expiresAt <= this.now() ? this.publish(cli, normalize(cached, this.now())) : cached;
     }
-    return this.loading.get(cli);
+    if (!force && cached && this.now() - cached.at < FRESH_MS && !(cached.expiresAt <= this.now())) return cached;
+    const job = Promise.resolve().then(async () => {
+      if (cli === 'claude' && this.sources === SOURCES) return this.cache.get(cli) || this.publish(cli, claude());
+      try { return this.publish(cli, await this.sources[cli]({ live: this.live(cli), now: this.now() })); }
+      catch {
+        // Provider stderr may contain private details. Never forward it or refresh the timestamp of old numbers.
+        return this.publish(cli, cached?.windows.length
+          ? unavailable('stale', 'Refresh failed. Previous usage is out of date.')
+          : unavailable('error', 'Could not read plan usage. Check your CLI version and sign-in.'));
+      }
+    }).finally(() => this.loading.delete(cli));
+    this.loading.set(cli, job);
+    return job;
   }
 }
 
-module.exports = { Limits, claude, codex, copilot, span };
+module.exports = { Limits, codex, copilot, span };

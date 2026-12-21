@@ -4,7 +4,7 @@ import { blocksFor } from '../artifact-state.mjs';
 import { ReplyBlock } from './Artifacts.jsx';
 import { saveAsSkill } from './SkillReview.jsx';
 import { DetailsQuery } from './FindBar.jsx';
-import { review, reviewText } from '../review.mjs';
+import { review, reviewText, TEST_LABEL } from '../review.mjs';
 import { createContext, useContext, memo, useState, useRef, useLayoutEffect, useEffect } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -360,7 +360,7 @@ function RunReview({ parts }) {
     <div className={`run-review ${open ? 'open' : ''}`}>
       <button className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}><ChevronRight size={13} />
         <span>{base}</span>
-        {result.testState ? <span className={`run-tests ${result.testState.replace(' ', '-')}`}>{base ? '· ' : ''}Tests: {result.testState}</span> : null}
+        {result.testState ? <span className={`run-tests ${result.testState.replace(' ', '-')}`}>{base ? '· ' : ''}Tests: {TEST_LABEL[result.testState]}</span> : null}
       </button>
       {open ? <div className="run-review-body">
         {result.files.map(f => <div key={f} className="run-file">{f}</div>)}

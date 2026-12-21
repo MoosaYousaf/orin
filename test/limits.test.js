@@ -3,87 +3,147 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Limits, claude, codex, copilot, span } = require('../electron/limits');
+const { Limits, codex, copilot, span } = require('../electron/limits');
+const { apply } = require('../electron/providers/cli');
+const { Draft } = require('../electron/draft');
 
 const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+const script = (name, body) => { const file = path.join(tmp('orin-limits-bin-'), name); fs.writeFileSync(file, `#!/usr/bin/env node\n${body}`, { mode: 0o755 }); return file; };
 
-test('limits: Claude windows come from the OAuth usage endpoint; the token is never refreshed', async () => {
-  const asked = [];
-  const fetch = async (url, options) => {
-    asked.push({ url, auth: options.headers.Authorization });
-    return new Response(JSON.stringify({ five_hour: { utilization: 54.4, resets_at: '2026-10-29T20:40:00Z' }, seven_day: { utilization: 81, resets_at: '2026-11-01T02:00:00Z' }, seven_day_opus: null, extra_usage: { is_enabled: false } }));
-  };
-  const reading = await claude({ token: async () => ({ accessToken: 'tok', expiresAt: Date.now() + 60000, subscriptionType: 'pro' }), fetch });
-  assert.deepEqual(asked, [{ url: 'https://api.anthropic.com/api/oauth/usage', auth: 'Bearer tok' }]);
-  assert.equal(reading.plan, 'Claude Pro');
-  assert.deepEqual(reading.windows.map(w => [w.id, w.label, w.used]), [['five_hour', 'Session (5 hours)', 54], ['seven_day', 'Week', 81]]);
-  assert.equal(reading.windows[1].resetsAt, Date.parse('2026-11-01T02:00:00Z'));
-  await assert.rejects(claude({ token: async () => ({ accessToken: 'old', expiresAt: Date.now() - 1 }), fetch }), /expired/);
-  await assert.rejects(claude({ token: async () => ({ accessToken: 'tok' }), fetch: async () => new Response('', { status: 401 }) }), /expired/);
-  await assert.rejects(claude({ token: async () => null, fetch }), /Sign in/);
+test('limits: Orin reads no Claude credential, sends no usage request, and uses no gh endpoint', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../electron/limits.js'), 'utf8');
+  for (const banned of ['find-generic-password', 'Claude Code-credentials', 'oauth/usage', 'copilot_internal', 'claudeAiOauth', 'fetch(']) {
+    assert.ok(!source.includes(banned), banned);
+  }
 });
 
-test('limits: Codex windows come from the newest session log; a window that already reset reads 0', async () => {
-  const home = tmp('orin-codex-');
-  const day = path.join(home, 'sessions/2026/10/29');
-  fs.mkdirSync(day, { recursive: true });
-  const event = (primary, secondary) => JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: {}, rate_limits: { primary, secondary, plan_type: 'plus', credits: { has_credits: true, unlimited: false, balance: '12.5' } } } });
-  const now = Date.parse('2026-10-29T18:00:00Z') ;
-  fs.writeFileSync(path.join(day, 'rollout-a.jsonl'), [event({ used_percent: 90, window_minutes: 300, resets_at: now / 1000 - 60 }, { used_percent: 40, window_minutes: 10080, resets_at: now / 1000 + 3600 }), '{"type":"event_msg","payload":{"type":"token_count","rate_limits":null}}'].join('\n'));
-  const reading = await codex({ home, now });
-  assert.equal(reading.plan, 'ChatGPT Plus');
-  assert.equal(reading.note, 'Credits: 12');
-  assert.deepEqual(reading.windows, [{ id: 'primary', label: 'Session (5 hours)', used: 0, resetsAt: null }, { id: 'secondary', label: 'Week', used: 40, resetsAt: now + 3600000 }]);
-  // A failing account read falls back to the log; with no log either, the error names both causes.
-  assert.equal((await codex({ home, now, live: async () => { throw new Error('offline'); } })).plan, 'ChatGPT Plus');
-  await assert.rejects(codex({ home: tmp('orin-empty-'), live: async () => { throw new Error('offline'); } }), /could not read the plan usage \(offline\), and no Codex session log/);
-  await assert.rejects(codex({ home: tmp('orin-empty-') }), /not installed where Orin can run it, and no Codex session log/);
-  assert.equal(span(1440 * 30), '30 days');
-});
-
-test('limits: Copilot quotas come from gh; unused quotas (entitlement 0) are left out', async () => {
-  const bin = tmp('orin-gh-');
-  const gh = path.join(bin, 'gh');
-  fs.copyFileSync(path.join(__dirname, 'fixtures/fake-gh.cjs'), gh);
-  fs.chmodSync(gh, 0o755);
-  process.env.FAKE_GH_LOG = path.join(bin, 'log'); process.env.FAKE_GH_STATE = path.join(bin, 'state');
-  const reading = await copilot({ gh });
-  assert.equal(reading.plan, 'Copilot Free');
-  assert.deepEqual(reading.windows, [{ id: 'chat', label: 'Chat (month)', used: 85, left: 30, total: 200, resetsAt: Date.parse('2026-11-01T00:00:00.000Z') }]);
-  await assert.rejects(copilot({ gh: null }), /GitHub CLI/);
-});
-
-test('limits: one shared refresh, a fresh cache, and the last good numbers kept on an error', async () => {
-  let calls = 0, fail = false;
+test('limits: Claude usage comes from rate_limit_event messages of the running CLI, and expires', async () => {
+  let now = Date.parse('2026-12-20T12:00:00Z');
   const changes = [];
-  const limits = new Limits({ cliPath: () => '/bin/gh', onChange: (cli, r) => changes.push([cli, r.error || r.windows[0].used]),
-    sources: { claude: async ({ gh }) => { calls++; assert.equal(gh, '/bin/gh'); await new Promise(r => setTimeout(r, 10)); if (fail) throw new Error('offline'); return { plan: 'P', windows: [{ id: 'w', used: 10 * calls }] }; } } });
-  assert.equal(limits.supports('agy'), false);
-  assert.equal(await limits.get('agy'), null);
-  const [a, b] = await Promise.all([limits.get('claude'), limits.get('claude')]);
-  assert.equal(a, b);
-  assert.equal(calls, 1);
-  assert.equal((await limits.get('claude')).windows[0].used, 10); // cached
-  fail = true;
-  const stale = await limits.get('claude', { force: true });
-  assert.deepEqual([stale.error, stale.windows[0].used, stale.plan], ['offline', 10, 'P']);
-  assert.deepEqual(changes, [['claude', 10], ['claude', 'offline']]);
+  const limits = new Limits({ cliPath: () => null, now: () => now, onChange: (cli, r) => changes.push([cli, r.status]) });
+  const first = await limits.get('claude');
+  assert.deepEqual([first.status, first.windows], ['unknown', []]);
+  assert.match(first.note, /after a Claude Code reply/);
+
+  // The stream reducer hands the event to the observer and writes nothing into the reply.
+  const draft = new Draft();
+  draft.onClaudeLimit = info => limits.observeClaude(info);
+  const reset = now / 1000 + 3600;
+  apply('claude', { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: reset } }, draft);
+  assert.deepEqual(draft.parts, []);
+  let reading = await limits.get('claude');
+  assert.equal(reading.status, 'available');
+  assert.deepEqual(reading.windows.map(w => [w.id, w.label, w.used, w.resetsAt]), [['five_hour', 'Session (5 hours)', 42, reset * 1000]]);
+
+  // A later event for another window keeps the first one. Past the cap reads 100% and the plan is exhausted.
+  limits.observeClaude({ status: 'allowed_warning', rateLimitType: 'seven_day', utilization: 1.08, resetsAt: reset + 86400 });
+  reading = await limits.get('claude');
+  assert.deepEqual(reading.windows.map(w => [w.id, w.used]), [['five_hour', 42], ['seven_day', 100]]);
+  assert.equal(reading.status, 'exhausted');
+
+  // The internal per-window field is used when it validates; a bad one is ignored.
+  limits.observeClaude({ status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.5, resetsAt: reset }, seven_day: { utilization: 0.3, resetsAt: reset + 86400 } } });
+  assert.deepEqual((await limits.get('claude')).windows.map(w => [w.id, w.used]), [['five_hour', 50], ['seven_day', 30]]);
+  limits.observeClaude({ status: 'allowed', unifiedWindows: { five_hour: { utilization: 'x', resetsAt: reset } } });
+  assert.deepEqual((await limits.get('claude')).windows.map(w => [w.id, w.used]), [['five_hour', 50], ['seven_day', 30]], 'an event with no percentage changes nothing');
+
+  // No event for 5 minutes: the numbers are out of date, so the reading becomes stale.
+  now += 5 * 60000 + 1;
+  reading = await limits.get('claude');
+  assert.deepEqual([reading.status, reading.windows, !!reading.blocked], ['stale', [], false]);
+
+  // A warning without a percentage blocks the plan; so does a rejection, also after it expires.
+  limits.observeClaude({ status: 'allowed_warning', rateLimitType: 'five_hour' });
+  reading = await limits.get('claude');
+  assert.deepEqual([reading.status, reading.blocked], ['unknown', true]);
+  limits.observeClaude({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: now / 1000 + 60 });
+  assert.equal((await limits.get('claude')).status, 'exhausted');
+  now += 61000;
+  reading = await limits.get('claude');
+  assert.deepEqual([reading.status, reading.blocked], ['stale', true]);
+  assert.ok(changes.length >= 6 && changes.every(([cli]) => cli === 'claude'));
 });
 
-test('limits: Codex reads the account through app-server before any reply', async () => {
-  const fs2 = require('node:fs'), { rateLimits } = require('../electron/providers/codex-server');
+test('limits: Codex reads the account through app-server; a window that already reset reads 0', async () => {
+  const { rateLimits } = require('../electron/providers/codex-server');
   const now = Date.parse('2026-12-07T18:00:00Z');
-  const fake = path.join(tmp('orin-codex-bin-'), 'codex');
-  fs2.writeFileSync(fake, `#!/usr/bin/env node
+  const fake = script('codex', `
 const rl = require('node:readline').createInterface({ input: process.stdin });
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 rl.on('line', line => { const m = JSON.parse(line);
   if (m.method === 'initialize') out({ id: m.id, result: {} });
-  if (m.method === 'account/rateLimits/read') out({ id: m.id, result: { rateLimits: { planType: 'pro', primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: ${now / 1000 + 600} }, secondary: { usedPercent: 52, windowDurationMins: 10080, resetsAt: ${now / 1000 + 86400} }, credits: { hasCredits: true, unlimited: false, balance: '40.7' } } } });
+  if (m.method === 'account/rateLimits/read') out({ id: m.id, result: { rateLimits: { planType: 'pro', primary: { usedPercent: 12.4, windowDurationMins: 300, resetsAt: ${now / 1000 + 600} }, secondary: { usedPercent: 52, windowDurationMins: 10080, resetsAt: ${now / 1000 + 86400} }, credits: { hasCredits: true, unlimited: false, balance: '40.7' } } } });
 });
-`, { mode: 0o755 });
-  const reading = await codex({ home: tmp('orin-empty-'), now, live: () => rateLimits({ executable: fake, env: process.env }) });
+`);
+  const reading = await codex({ now, live: () => rateLimits({ executable: fake, env: process.env }) });
   assert.deepEqual(reading, { plan: 'ChatGPT Pro', note: 'Credits: 40', windows: [
     { id: 'primary', label: 'Session (5 hours)', used: 12, resetsAt: now + 600000 },
     { id: 'secondary', label: 'Week', used: 52, resetsAt: now + 86400000 }] });
+  const old = await codex({ now, live: async () => ({ primary: { usedPercent: 90, windowDurationMins: 300, resetsAt: now / 1000 - 60 } }) });
+  assert.deepEqual(old.windows, [{ id: 'primary', label: 'Session (5 hours)', used: 0, resetsAt: null }]);
+  assert.equal((await codex({ now, live: async () => ({ primary: { usedPercent: 140 } }) })).status, 'unknown');
+  assert.equal((await codex({ now })).status, 'unsupported');
+  assert.equal(span(1440 * 30), '30 days');
+});
+
+test('limits: Copilot quotas come from the CLI account read; unlimited and empty quotas are left out', async () => {
+  const { quota } = require('../electron/providers/copilot-quota');
+  const log = path.join(tmp('orin-copilot-log-'), 'argv');
+  const fake = script('copilot', `
+require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));
+let buffer = '';
+process.stdin.on('data', chunk => {
+  buffer += chunk;
+  const end = buffer.indexOf('\\r\\n\\r\\n');
+  if (end < 0) return;
+  const size = Number(/Content-Length: (\\d+)/.exec(buffer)[1]);
+  const m = JSON.parse(buffer.slice(end + 4, end + 4 + size));
+  const send = value => { const body = JSON.stringify(value); process.stdout.write('Content-Length: ' + Buffer.byteLength(body) + '\\r\\n\\r\\n' + body); };
+  send({ jsonrpc: '2.0', method: 'session.event', params: {} });
+  send({ jsonrpc: '2.0', id: m.id, result: { method: m.method, quotaSnapshots: {
+    premium_interactions: { entitlementRequests: 300, usedRequests: 120, remainingPercentage: 60, resetDate: '2027-01-01T00:00:00Z' },
+    chat: { entitlementRequests: -1, usedRequests: 5, remainingPercentage: 100 },
+    completions: { entitlementRequests: 0, usedRequests: 0, remainingPercentage: 100 } } } });
+});
+`);
+  const result = await quota({ executable: fake, env: process.env });
+  assert.equal(result.method, 'account.getQuota');
+  assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8')), ['--headless', '--no-auto-update', '--stdio', '--disable-client-telemetry']);
+  const reading = await copilot({ live: async () => result });
+  assert.deepEqual(reading, { plan: 'GitHub Copilot', windows: [{ id: 'premium_interactions', label: 'Premium requests (month)', used: 40, left: 180, total: 300, resetsAt: Date.parse('2027-01-01T00:00:00Z') }] });
+  assert.equal((await copilot({ live: async () => ({ quotaSnapshots: { chat: { entitlementRequests: 50, remainingPercentage: 'x' } } }) })).status, 'unknown');
+  await assert.rejects(quota({ executable: script('copilot', 'process.exit(1)'), env: process.env }), /did not report/);
+  await assert.rejects(quota({ executable: script('copilot', 'setInterval(() => {}, 1000)'), env: process.env, timeout: 200 }), /did not report/);
+});
+
+test('limits: one shared refresh, a fresh cache, and no old numbers or provider text after an error', async () => {
+  let calls = 0, fail = false, now = 1000000;
+  const changes = [];
+  const limits = new Limits({ cliPath: () => null, now: () => now, onChange: (cli, r) => changes.push([cli, r.status]),
+    sources: { codex: async () => { calls++; await new Promise(r => setTimeout(r, 10)); if (fail) throw new Error('secret stderr'); return { plan: 'P', windows: [{ id: 'w', label: 'Week', used: 10 * calls }] }; } } });
+  assert.equal(limits.supports('agy'), false);
+  assert.equal((await limits.get('agy')).status, 'unsupported');
+  const [a, b] = await Promise.all([limits.get('codex'), limits.get('codex')]);
+  assert.equal(a, b);
+  assert.equal(calls, 1);
+  assert.equal((await limits.get('codex')).windows[0].used, 10); // cached
+  fail = true;
+  const stale = await limits.get('codex', { force: true });
+  assert.deepEqual([stale.status, stale.windows, stale.blocked], ['stale', [], undefined]);
+  assert.ok(!JSON.stringify(stale).includes('secret'));
+  assert.deepEqual(changes, [['codex', 'available'], ['codex', 'stale']]);
+  // A failed read after a plan at 90% or more keeps the plan blocked.
+  fail = false; calls = 8;
+  assert.equal((await limits.get('codex', { force: true })).windows[0].used, 90);
+  fail = true;
+  assert.equal((await limits.get('codex', { force: true })).blocked, true);
+  assert.equal((await limits.get('codex', { force: true })).blocked, true, 'the block stays until a reading has numbers');
+  fail = false; calls = 1;
+  assert.equal((await limits.get('codex', { force: true })).blocked, undefined);
+  // A reading expires at its earliest reset.
+  const resetsAt = now + 1000;
+  const timed = new Limits({ cliPath: () => null, now: () => now, sources: { codex: async () => ({ windows: [{ id: 'w', used: 5, resetsAt }] }) } });
+  assert.equal((await timed.get('codex')).expiresAt, resetsAt);
+  now += 1001;
+  assert.equal((await timed.get('codex')).status, 'stale');
 });

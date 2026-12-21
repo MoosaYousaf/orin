@@ -108,6 +108,7 @@ const asText = value => (typeof value === 'string' ? value : Array.isArray(value
 // Applies one JSON event from a CLI to the draft. Returns a session id when the event carries one.
 function apply(cli, event, draft) {
   if (cli === 'claude') {
+    if (event.type === 'rate_limit_event') { draft.onClaudeLimit?.(event.rate_limit_info); return; }
     if (event.type === 'system' && event.subtype === 'init') {
       // The skills Claude Code loaded for this run, for the Skills panel's budget meter.
       if (Array.isArray(event.skills)) draft.loadedSkills = event.skills.map(String);

@@ -27,7 +27,7 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
   try {
     cli.cliPath('claude', true); cli.cliPath('codex', true);
     const store = new Store(path.join(home, 'data.json'));
-    store.data.preferences.overseer = { router: 'rules', include: ['codex::gpt-6-luna'] };
+    store.data.preferences.overseer = { router: 'rules', allowUnknownUsage: true, include: ['codex::gpt-6-luna'] };
     const workspace = store.addWorkspace(repo);
     const thread = store.addThread(workspace.id, { connectionId: 'claude-code', model: '', effort: '', mode: 'auto' });
     let done = new Map();
@@ -102,6 +102,42 @@ test('planner: engineer choice takes the strength or the next stronger one, avoi
   assert.equal((await planner.pick('top', 'claude')).model, 'claude-opus-5-5', 'Opus is an engineer for top tasks');
   list.splice(2, 1);
   assert.equal((await planner.pick('mid', 'claude')).model, 'claude-opus-5-5', 'no mid model: the next stronger one');
+});
+
+test('planner: unknown plan usage is not zero; it is opt-in, ranks last, and a blocked plan stays off', async () => {
+  const list = [
+    { connectionId: 'claude-code', model: 'claude-haiku-5-5', cli: 'claude', tier: 'fast', label: 'Haiku', price: 4 },
+    { connectionId: 'codex', model: 'gpt-6-luna', cli: 'codex', tier: 'fast', label: 'Luna', price: 2 },
+    { connectionId: 'local', model: 'qwen', cli: null, tier: 'fast', label: 'Local', price: 0 }];
+  const readings = { claude: { status: 'unknown', windows: [] }, codex: { status: 'stale', windows: [] } };
+  const prefs = { allowUnknownUsage: false };
+  const store = { data: { preferences: { overseer: prefs } } };
+  const planner = new Planner({ store, runner: { overseerCandidates: () => list }, limits: { supports: cli => cli !== null, get: async cli => readings[cli] }, dir: tmp('orin-unknown-') });
+  assert.equal((await planner.pick('fast', 'claude')).model, 'qwen', 'only the model without a plan is eligible');
+  list.pop();
+  assert.equal(await planner.pick('fast', 'claude'), null, 'unknown usage is off by default');
+  prefs.allowUnknownUsage = true;
+  assert.equal((await planner.pick('fast', 'claude')).model, 'gpt-6-luna', 'opted in: unknown plans, another plan than the planner first');
+  readings.claude = { status: 'available', windows: [{ id: 'five_hour', used: 70 }] };
+  assert.equal((await planner.pick('fast', 'claude')).model, 'claude-haiku-5-5', 'a measured plan ranks before an unknown one');
+  readings.claude = { status: 'exhausted', windows: [] };
+  readings.codex = { status: 'stale', windows: [], blocked: true };
+  assert.equal(await planner.pick('fast', 'claude'), null, 'an exhausted plan and a blocked plan are both off');
+  // A follow-up goes to the same engineer only while that engineer is still eligible.
+  readings.codex = { status: 'available', windows: [{ id: 'primary', used: 10 }] };
+  assert.equal((await planner.pick('top', 'claude', null, { connectionId: 'codex', model: 'gpt-6-luna' })).model, 'gpt-6-luna');
+  assert.equal(await planner.pick('top', 'claude', null, { connectionId: 'claude-code', model: 'claude-haiku-5-5' }), null);
+  // The weekly budget keeps the largest growth seen, also when a later reading is unknown.
+  const run = { start: { codex: 20 }, used: {}, limits: { week: 25 } };
+  readings.codex = { status: 'available', windows: [{ id: 'secondary', label: 'Week', used: 50 }] };
+  planner.changed = () => {};
+  await assert.rejects(planner.pick('fast', 'claude', run), /used 25% of a weekly plan/);
+  assert.equal(run.used.week, 30);
+  readings.codex = { status: 'unknown', windows: [] };
+  assert.equal(planner.runGrowth(run, new Map([['codex', readings.codex]])), 30);
+  const late = { start: { codex: null }, used: {}, limits: { week: 25 } };
+  assert.equal(planner.runGrowth(late, new Map([['codex', { status: 'available', windows: [{ id: 'secondary', label: 'Week', used: 30 }] }]])), null);
+  assert.equal(late.start.codex, 30, 'an unknown start takes the first known reading');
 });
 
 // An OpenAI-compatible model as the Overseer: a scripted plan, then finish, then a closing text.

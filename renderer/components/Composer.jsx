@@ -41,7 +41,7 @@ function UsageRing({ thread, preset }) {
   const share = session ? Math.max(0, Math.min(1, session.used / 100)) : contextShare;
   const tone = level(windows.length ? Math.max(...windows.map(w => w.used)) : contextShare * 100);
   const nearest = windows.filter(w => w.used >= WARN).sort((a, b) => b.used - a.used)[0];
-  const label = session ? `${session.label}: ${session.used}% used, ${leftText(session)}` : context;
+  const label = session ? `${session.label}: ${session.used}% used, ${leftText(session)}` : [limits?.note, context].filter(Boolean).join(' ');
   const r = 6.5;
   return (
     <>
@@ -60,10 +60,9 @@ function UsageRing({ thread, preset }) {
               <span className="usage-foot">{leftText(w)}{w.resetsAt ? ` · ${resetText(w.resetsAt)}` : ''}</span>
             </span>
           ))}
-          {limits?.error ? <span className="usage-error">{limits.error}</span> : null}
           <span className="usage-misc">{context}</span>
           {limits?.note ? <span className="usage-misc">{limits.note}</span> : null}
-          {limits?.at ? <span className="usage-misc">Updated {ago(limits.at)}</span> : null}
+          {windows.length && limits?.at ? <span className="usage-misc">Updated {ago(limits.at)}</span> : null}
         </span>
       </span>
     </>

@@ -45,14 +45,16 @@ export function useLimits(connectionId, cli) {
     if (!cli) return;
     const read = () => { if (document.visibilityState === 'visible') refreshLimits(connectionId, cli, POLL_MS - 5000); };
     read();
+    const expiry = reading?.expiresAt;
     const timer = setInterval(read, POLL_MS);
+    const reset = expiry && setTimeout(read, Math.max(0, Math.min(expiry - Date.now() + 1, POLL_MS)));
     document.addEventListener('visibilitychange', read);
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', read); };
-  }, [connectionId, cli]);
+    return () => { clearInterval(timer); clearTimeout(reset); document.removeEventListener('visibilitychange', read); };
+  }, [connectionId, cli, reading?.expiresAt]);
   return reading;
 }
 export function refreshLimits(connectionId, cli, maxAge = 60 * 1000) {
   const cached = getState().limits?.[cli];
-  if (cached && Date.now() - cached.at < maxAge) return;
+  if (cached && !(cached.expiresAt <= Date.now()) && Date.now() - cached.at < maxAge) return;
   call('limits:get', connectionId).then(reading => reading && receive({ cli, ...reading })).catch(() => {});
 }

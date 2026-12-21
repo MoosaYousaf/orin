@@ -593,7 +593,7 @@ const handlers = {
     if ('notify' in patch) store.data.preferences.notify = !!patch.notify;
     if ('overseer' in patch) {
       const o = { ...(store.data.preferences.overseer || {}), ...patch.overseer };
-      store.data.preferences.overseer = { allowPaid: !!o.allowPaid, ...Object.fromEntries(['exclude', 'include'].map(k => [k, (Array.isArray(o[k]) ? o[k] : []).map(String).slice(0, 500)])) };
+      store.data.preferences.overseer = { allowPaid: !!o.allowPaid, allowUnknownUsage: o.allowUnknownUsage === true, ...Object.fromEntries(['exclude', 'include'].map(k => [k, (Array.isArray(o[k]) ? o[k] : []).map(String).slice(0, 500)])) };
     }
     if ('voice' in patch) {
       const voice = { ...(store.data.preferences.voice || {}), ...patch.voice };
