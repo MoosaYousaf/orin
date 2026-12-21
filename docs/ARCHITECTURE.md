@@ -58,6 +58,10 @@ electron/main.js
   └─ skill-delivery.js skills per run: resolution, CLI delivery and overrides, the API catalog and its two tools, the Claude Code budget meter
 ```
 
+## Editions
+
+The [Free baseline](FREE-FEATURE-BASELINE.md) records the v0.9.0 behavior. The [extension contracts](COMMERCIAL-ARCHITECTURE.md) describe how additional bundled actions and Settings pages register without changing existing execution paths.
+
 ## Data model
 
 - **Connection:** one configured model source. CLI connections exist when the CLI is installed. API and local connections are records in the data file. Their keys are in the secrets file under `key:<id>`.

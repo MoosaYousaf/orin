@@ -49,6 +49,7 @@ const { searchThreads } = require('./search');
 const hf = require('./hf');
 const { Engine, toolPath } = require('./llama');
 const { Terminal } = require('./terminal');
+const { startExtensions } = require('./extensions');
 const { CliUpdates, configure: configureClis } = require('./cli-updates');
 // From package.json, not from Electron: a script started with `electron <file>` reports Electron's version.
 const VERSION = require('../package.json').version;
@@ -68,6 +69,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
+let extensions;
 let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, fnKey, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
 
 function send(channel, value) {
@@ -151,6 +153,7 @@ function state() {
   const summary = store.summary();
   return {
     ...summary,
+    access: extensions.snapshot(),
     mcpServers: summary.mcpServers.map(s => { const secret = secrets.get(`mcp:${s.id}`) || {}; return { ...s, envKeys: Object.keys(secret.env || {}), headerKeys: Object.keys(secret.headers || {}) }; }),
     connections: runner.connections(),
     presets: Object.fromEntries(Object.entries(presets).map(([id, p]) => [id, { name: p.name, kind: p.kind, route: p.route, needsKey: !!p.needsKey, baseURL: p.baseURL || '', efforts: p.efforts, keyUrl: p.keyUrl || '', note: p.note || '', customModels: !!p.customModels, asks: !!p.asks, ...(p.kind === 'cli' ? { models: p.models, cli: p.cli } : {}) }])),
@@ -1147,6 +1150,7 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id); });
   ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });
   ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(); });
+  extensions = startExtensions({ ipcMain, assertSender, changed });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Orin', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { label: 'Import Conversation…', click: () => focused('import') }, { type: 'separator' }, { role: 'close' }] },
@@ -1191,4 +1195,5 @@ app.on('before-quit', event => {
     if ((win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) !== 0) { event.preventDefault(); return; }
     quitConfirmed = true;
   }
+  extensions?.dispose();
   terminal?.closeAll(); speech?.cancel(); engine?.close(); runner?.stopAll(); planner?.close(); mcp?.closeAll(); store?.flush(); try { drafts?.flush(); } catch {} });

@@ -1,5 +1,6 @@
 import { AdvancedSkills } from './Skills.jsx';
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useState } from 'react';
+import { settingsPages } from '../extensions/index.js';
 import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, BookOpen } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askConfirm } from '../store.js';
 import { routeIcon } from './ModelPicker.jsx';
@@ -407,18 +408,34 @@ function SkillSettings() {
   </>;
 }
 
+class ExtensionPage extends Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? <p>Additional settings unavailable.</p> : this.props.children; }
+}
+
 export default function Settings() {
+  const ids = useStore(s => s.app.access?.settingsPages?.join(',') || '');
+  const [pages, setPages] = useState([]);
+  useEffect(() => {
+    let canceled = false;
+    if (ids) settingsPages(ids.split(',')).then(next => { if (!canceled) setPages(next); });
+    return () => { canceled = true; };
+  }, [ids]);
   const section = useStore(s => s.ui.settings);
+  const additional = ids ? pages : [];
+  const Page = additional.find(page => page.id === section)?.Component;
   const close = () => setUi({ settings: null });
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) close(); }} onKeyDown={e => { if (e.key === 'Escape') close(); }}>
       <div className="settings" role="dialog" aria-label="Settings">
         <nav className="settings-nav">
           {sections.map(s => <button key={s.id} className={section === s.id ? 'on' : ''} onClick={() => setUi({ settings: s.id })}><s.icon size={15} /> {s.label}</button>)}
+          {additional.map(page => <button key={page.id} className={section === page.id ? 'on' : ''} onClick={() => setUi({ settings: page.id })}><Plug size={15} /> {page.label}</button>)}
         </nav>
         <div className="settings-body">
           <button className="icon-btn settings-close" title="Close (Esc)" onClick={close}><X size={16} /></button>
-          {section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
+          {Page ? <ExtensionPage key={section}><Page /></ExtensionPage> : section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
         </div>
       </div>
     </div>

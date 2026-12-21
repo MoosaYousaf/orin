@@ -134,6 +134,15 @@ dialog.showOpenDialog = async (...args) => (openTarget ? { canceled: false, file
 // Local models: a fake Hugging Face answers search, file lists, and downloads.
 let hfServer;
 const hfReady = require('../test/fixtures/fake-hf.cjs').server().then(({ srv, base }) => { hfServer = srv; process.env.ORIN_HF_BASE = base; });
+// Observe real registrations, including the terminal and visual handlers outside
+// the central handler table. Do not expose a channel inventory to the page.
+const { ipcMain } = require('electron');
+const registered = new Set();
+const originalHandle = ipcMain.handle;
+ipcMain.handle = function (name, handler) {
+  originalHandle.call(this, name, handler);
+  registered.add(name);
+};
 require('../electron/main.js');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -220,6 +229,11 @@ app.whenReady().then(async () => {
     if (win.webContents.isLoading()) await new Promise(r => win.webContents.once('did-finish-load', r));
     win.webContents.on('console-message', (_e, level, message) => { if (level >= 3) errors.push(message); });
     await until(win, `!!document.querySelector('.sidebar .ws-name')`, 'sidebar renders');
+    ipcMain.handle = originalHandle;
+    const missing = require('../test/fixtures/free-v0.9.0.json').channels.filter(name => !registered.has(name));
+    if (missing.length) throw new Error('Missing Free handlers: ' + missing.join(', '));
+    const access = await exec("window.orin.invoke('state').then(state => state.access)");
+    if (access.edition !== 'community' || access.plan !== 'free' || access.settingsPages.length) throw new Error('Expected standalone Free startup.');
     await until(win, `document.querySelector('.home p')?.textContent === 'One window for every model you use' && document.querySelector('.home h1')?.textContent === 'Orin' && !!document.querySelector('.home .empty-mark') && !!document.querySelector('.home .btn.primary')`, 'home shows the mark, the name, the one line, and the button');
     await shot(win, '1-home');
     await clickText(win, '.sidebar-foot .foot-btn', 'Model Library');

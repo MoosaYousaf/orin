@@ -1,0 +1,53 @@
+# Edition and extension contracts
+
+Orin starts from the same public application in all editions. The [Free baseline](FREE-FEATURE-BASELINE.md) includes the existing Runner, Compare and Planner paths. These paths have no dependency on commercial state.
+
+## Build boundary
+
+The public checkout builds with the existing npm scripts. `electron/edition.js` loads the bundled community descriptor synchronously. The default descriptor registers no additional operations. `renderer/extensions/community.js` supplies an empty list of Settings pages.
+
+An official build can replace those two entry points in a separate staging tree. Keep private modules out of the public checkout. No environment variable, user setting, renderer argument, downloaded script or filesystem search selects an edition. Bundled code is trusted application code and can be inspected by customers. This boundary organizes distribution, it cannot guarantee secrecy of shipped code.
+
+Private packaging, account authentication, payment handling, license verification, automation storage and actual agent operations are separate work. The public checkout has no Pro activation path.
+
+## Main process
+
+The descriptor has an `edition` of `community` or `official`, a synchronous `register(context)`, and an optional synchronous `readGrant()` for official builds. Read only cached, previously verified local access here. All network refresh and grant verification belong to a future account service. Call `changed()` when local state changes so open windows refresh.
+
+The context supports these registrations during startup only.
+
+| Method | Responsibility |
+| --- | --- |
+| `service(id, instance)` | Register a resource with synchronous `dispose()`. Returns the instance for use in closures. |
+| `resource(key, count)` | Bind one synchronous authoritative count to a limited resource. |
+| `action(id, requirement, handle)` | Register one operation as `extension:<id>`. Use a known capability, resource or explicit `free` requirement. |
+| `settingsPage(id)` | Enable a matching, bundled Settings destination. |
+| `invoke(id, ...args)` | Dispatch an operation internally after setup using the same policy as IPC. |
+| `signal` | Observe the shutdown AbortSignal in long-running work. |
+| `changed()` | Notify windows through the existing state refresh event. |
+
+Action, page and service IDs start with a lowercase letter, use lowercase letters, digits and hyphens, and have a maximum length of 64. Each namespace rejects duplicates. The host validates registrations before binding channels and uses the existing app-window sender check. Detached previews have no extension access. A setup error removes installed extension handlers, aborts work, disposes registered services in reverse order and keeps Free usable. Confirmed quit uses the same cleanup. Extensions must stop their own in-flight work on abort.
+
+Each handler validates its own arguments and returns only safe display data. Do not accept grants, counts, tool permissions or billing decisions from the renderer. Keep filesystem, model, spending and tool permissions independent. Preserve approval and cancellation controls through every access transition.
+
+## Access policy
+
+`state().access` exposes edition, effective plan, status, limits, boolean capabilities and Settings page IDs. No raw grants or credentials enter the snapshot. The existing renderer store already refreshes this state. UI visibility is informational. Main rechecks access when dispatching an action, including calls made without a window.
+
+| Input | Effective access |
+| --- | --- |
+| Community, absent grant, error or malformed grant | Free |
+| Official, plan `pro`, status `active` or `trial`, future integer `validUntil` in epoch milliseconds | Pro through the local deadline |
+| Expired grant or elapsed deadline | Free with expired status |
+
+The five Pro flags are `advancedScheduling`, `workflowRecovery`, `verificationPipelines`, `historicalAnalytics` and `advancedOrchestration`. Unknown requirements fail registration. Use `free` for operations like reading or exporting existing records that must survive downgrade.
+
+Free has one slot each for `activeAgents`, `activeRoutines` and `savedWorkflows`. A null limit means uncapped local use. Each counted operation must add exactly one slot, commit the updated local count before resolving, and leave no partial write on failure. Multiple windows and internal callers share a per-resource queue. Recheck counts and access at the front of the queue. Use separate operations for deletion and edits that consume no new slot. Bulk or multi-resource transactions will require an explicit atomic implementation. Never enqueue another operation for the same resource from inside its own pending handler.
+
+## Renderer
+
+The staged renderer entry exports `pages`, an array of objects with `id`, a text `label` and a React function `Component`. Only IDs registered in main appear in Settings. The renderer prefixes IDs with `extension:` to avoid conflicts with built-in navigation. A missing or failed module leaves built-in Settings available. Renderer code never imports a path supplied by IPC.
+
+## Tests
+
+Run `node --test test/free-baseline.test.js test/capabilities.test.js test/extensions.test.js` for focused checks. Test descriptors are injected directly into the host in Node tests. The packaged application has no test plan override. Run `npm test` and `npm run smoke` before release.
