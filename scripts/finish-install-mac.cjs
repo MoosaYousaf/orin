@@ -4,6 +4,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
+function official(app) {
+  return fs.existsSync(path.join(app, 'Contents/Resources/Orin-official.json'));
+}
+
+// The marker prevents accidental replacement. It grants no access.
+function checkReplacement(installed, staged) {
+  if (official(installed) && !official(staged)) {
+    throw new Error('A community build cannot replace official Orin. Choose a separate ORIN_INSTALL_DIR.');
+  }
+}
+
 function replySaved(data, config) {
   const messages = data.threads?.find(t => t.id === config.threadId)?.messages || [];
   const lastUser = messages.findLast(m => m.role === 'user');
@@ -45,12 +56,14 @@ async function finish(config) {
   log('Final reply saved. Giving the UI time to display it.');
   await sleep(15000);
   if (!saved()) throw new Error('The conversation changed after the handoff. Orin was left open.');
+  checkReplacement(config.installed, config.staged);
   if (running()) run('/usr/bin/osascript', ['-e', 'tell application "Orin" to quit']);
   for (let i = 0; running(); i++) {
     if (i >= 30) throw new Error('Orin did not quit normally. Nothing was replaced.');
     await sleep(1000);
   }
   log('Orin stopped normally. Installing verified build.');
+  checkReplacement(config.installed, config.staged);
   let backedUp = false, installedNew = false;
   try {
     if (fs.existsSync(config.installed)) { fs.renameSync(config.installed, config.backup); backedUp = true; }
@@ -75,7 +88,7 @@ async function finish(config) {
   }
 }
 
-module.exports = { replySaved, pruneBackups };
+module.exports = { replySaved, pruneBackups, checkReplacement };
 if (require.main === module) {
   const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   const unload = () => {

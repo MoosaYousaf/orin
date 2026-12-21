@@ -27,3 +27,16 @@ test('installation keeps only the newest backup and leaves other apps alone', ()
     assert.deepEqual(fs.readdirSync(dir).sort(), ['.orin-previous-cccc-3333.app', '.orin-previous-notes.txt', 'Orin.app', 'Other.app']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('community installers leave official applications alone', t => {
+  const { checkReplacement } = require('../scripts/finish-install-mac.cjs');
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-edition-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = path.join(root, 'Orin.app'), other = path.join(root, 'other.app');
+  fs.mkdirSync(path.join(app, 'Contents/Resources'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'Contents/Resources/Orin-official.json'), '{}');
+  assert.throws(() => checkReplacement(app, other), /cannot replace/);
+  checkReplacement(other, app);
+  checkReplacement(app, app);
+});

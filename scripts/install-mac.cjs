@@ -33,6 +33,7 @@ const built = path.join(out, folder, 'Orin.app');
 assertStopped();
 
 const installed = path.join(target, 'Orin.app');
+require('./finish-install-mac.cjs').checkReplacement(installed, built);
 fs.rmSync(installed, { recursive: true, force: true });
 run('ditto', [built, installed]);
 run('codesign', ['--force', '--deep', '--sign', '-', installed]);

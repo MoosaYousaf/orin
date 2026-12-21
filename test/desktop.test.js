@@ -54,3 +54,11 @@ test('desktop: attention notifies only in the background, counts on the Dock bad
   enabled = false;
   assert.equal(attention.notify({ threadId: 't3', title: 'Off', body: '' }), false);
 });
+
+test('desktop: official updates require an official release asset regardless of subscription', async () => {
+  const release = { tag_name: 'v1.0.0', assets: [{ name: 'Orin.dmg' }] };
+  const check = () => checkForUpdate('0.9.0', async () => release, true);
+  assert.match((await check()).error, /official/);
+  release.assets.push({ name: 'Orin-official.json' });
+  assert.equal((await check()).newer, true);
+});

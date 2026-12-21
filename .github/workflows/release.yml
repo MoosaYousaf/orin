@@ -1,7 +1,5 @@
-# Build without release credentials, then publish only the resulting artifacts. A manual run (Actions → Release →
-# Run workflow) is a dry run: it builds, verifies, and uploads the files as a workflow artifact, but publishes nothing.
-# Actions are pinned to commits that run on Node 24.
-name: Release
+# Community builds are verification artifacts only. Official distribution is separate.
+name: Community build
 on:
   push:
     tags: ['v*']
@@ -31,16 +29,22 @@ jobs:
       - run: npm run build && npx electron-builder --mac dmg zip --x64 --arm64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false
       - name: Verify signatures
         run: for app in dist/release/mac*/Orin.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
+      - name: Inspect community contents
+        run: |
+          for app in dist/release/mac*/Orin.app; do
+            node scripts/inventory.cjs community "$app" "$(dirname "$app")-inventory.json"
+          done
       - name: Checksum release files
         working-directory: dist/release
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mac-release
+          name: community-mac
           path: |
             dist/release/*.dmg
             dist/release/*.zip
             dist/release/SHA256SUMS.txt
+            dist/release/*-inventory.json
           if-no-files-found: error
   launch:
     needs: mac
@@ -58,7 +62,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: mac-release
+          name: community-mac
           path: release
       - name: Verify downloaded files and launch the native app
         working-directory: release
@@ -92,19 +96,3 @@ jobs:
             sleep 1
           done
           exit 1
-  publish:
-    needs: launch
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mac-release
-          path: release
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" release/*.dmg release/*.zip release/SHA256SUMS.txt --title "Orin ${GITHUB_REF_NAME#v}" --generate-notes

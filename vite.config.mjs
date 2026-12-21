@@ -5,5 +5,5 @@ export default defineConfig({
   root: 'renderer',
   base: './',
   plugins: [react()],
-  build: { outDir: '../dist/renderer', emptyOutDir: true, target: 'chrome130' }
+  build: { license: { fileName: 'renderer-licenses.md' }, outDir: '../dist/renderer', emptyOutDir: true, target: 'chrome130' }
 });

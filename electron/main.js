@@ -111,7 +111,7 @@ function registerShortcut() {
   try { if (!globalShortcut.register(accelerator, () => (BrowserWindow.getFocusedWindow() ? app.hide() : showWindow()))) shortcutError = `${accelerator} is in use by another app.`; }
   catch { shortcutError = `${accelerator} is not a valid shortcut.`; }
 }
-async function checkUpdate() { update = await desktop.checkForUpdate(VERSION); changed(); return update; }
+async function checkUpdate() { update = await desktop.checkForUpdate(VERSION, undefined, require('../package.json').orinEdition === 'official'); changed(); return update; }
 const changed = () => send('changed');
 // Menu actions that change one window's layout go only to the focused window.
 const focused = action => BrowserWindow.getFocusedWindow()?.webContents.send('menu', action);

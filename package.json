@@ -6,7 +6,7 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "node scripts/dev.cjs",
-    "build": "node scripts/build-speech.cjs && node scripts/build-fn.cjs && vite build",
+    "build": "node scripts/build-speech.cjs && node scripts/build-fn.cjs && vite build && node scripts/notices.cjs",
     "start": "npm run build && electron .",
     "test": "node --test test/*.test.js",
     "smoke": "npm run build && electron scripts/smoke.cjs",
@@ -17,6 +17,7 @@
     "postinstall": "chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@vitejs/plugin-react": "6.1.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
@@ -75,6 +76,10 @@
       "output": "dist/release"
     },
     "extraResources": [
+      {
+        "from": "dist/notices",
+        "to": "Notices"
+      },
       {
         "from": "dist/native/orin-speech",
         "to": "orin-speech"

@@ -24,9 +24,14 @@ function compareVersions(a, b) {
 }
 
 // { current, latest, newer, url } or { current, error }. A private repository or no release returns 404.
-async function checkForUpdate(current, fetchJson = defaultFetch) {
+async function checkForUpdate(current, fetchJson = defaultFetch, official = false) {
   try {
     const release = await fetchJson(RELEASES);
+    // Only the official publisher supplies this companion asset. It identifies
+    // the channel even when the entitlement service has fallen back to Free.
+    if (official && !release.assets?.some(asset => asset.name === 'Orin-official.json')) {
+      return { current, error: 'No official update available yet.' };
+    }
     const latest = String(release.tag_name || '').replace(/^v/, '');
     if (!latest) return { current, error: 'No release found.' };
     return { current, latest, newer: compareVersions(latest, current) > 0, url: release.html_url, checkedAt: Date.now() };

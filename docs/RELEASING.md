@@ -1,52 +1,37 @@
-# Releasing Orin
+# Building and releasing Orin
 
-## Ad-hoc signed builds (free)
+## Community builds
 
-`npm run package:mac` and the tag `Release` workflow make DMG and ZIP files with an ad-hoc signature (`-c.mac.identity=-`, hardened runtime off). This needs no Apple account. Apple Silicon needs a valid signature: an unsigned Apple Silicon build, made on an Intel Mac, fails code signing checks and macOS says the app is damaged. The workflow checks each app with `codesign --verify --deep --strict` before upload.
+Use Node 24, Xcode Command Line Tools, `npm ci`, `npm run build`, and `npm test` in a clean checkout. The public tree builds independently. `npm run package:mac` produces ad-hoc DMG and ZIP files under `dist/release`. macOS may require first-launch approval. The local installer and delayed installation helper refuse to replace an official app with a community build. To test another copy, use a separate installation folder and a throwaway `ORIN_USER_DATA` directory.
 
-macOS does not know who made an ad-hoc signed app. On first open, users allow it once in **System Settings → Privacy & Security → Open Anyway**. Building from source (`npm run install:mac`) shows no warning.
+The **Community build** workflow runs on version tags and manual dispatch. It verifies Intel and Apple Silicon builds, launch, checksums and the application inventory. It has read-only repository permissions. Its Actions artifacts are for verification. Pushing a tag does not create a GitHub release with this workflow. Older commits may still have publishing workflows. Do not push new tags pointing to old workflows.
 
-## Signed and notarized builds
+For a local inventory, substitute the directory for the desired architecture and run
 
-Signing needs a paid Apple Developer Program membership.
+```sh
+node scripts/inventory.cjs community dist/release/mac/Orin.app dist/release/community-inventory.json
+```
 
-1. In Xcode or on developer.apple.com, make a **Developer ID Application** certificate. Install it in your login Keychain.
-2. Make an App Store Connect API key with the **Developer** role. Download the `.p8` file once and keep it outside the repository.
-3. Set these environment variables in your shell. Do not commit them:
+The inventory records the package version, edition, ASAR SHA-256 digest, ASAR entries and app bundle paths. The build assembles core, Electron, Chromium, renderer and production dependency notices under Contents/Resources/Notices. The Standard Webhooks 1.1.1 npm package omits its library license. The fallback copy comes from [the upstream JavaScript library](https://github.com/standard-webhooks/standard-webhooks/blob/main/libraries/javascript/LICENSE). Review notices when updating dependencies.
 
-   ```sh
-   export APPLE_API_KEY=/path/to/AuthKey_XXXXXXXXXX.p8
-   export APPLE_API_KEY_ID=XXXXXXXXXX
-   export APPLE_API_ISSUER=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-   ```
+## Official release ownership
 
-4. Run `npm run package:mac:release`.
+Only the private packaging pipeline may assemble a combined release. It consumes a pinned commit of the public core. Public CI never checks out additional modules or receives distribution credentials. Keep private sources, staging directories and private inventories outside this checkout.
 
-The release script sets `forceCodeSigning`, so it fails if it cannot find the certificate. It never makes an unsigned release by mistake. electron-builder signs with the hardened runtime, then sends the app to Apple's notary service through `notarytool` and staples the ticket.
+The official distributor owns the public GitHub release channel. Keep the public repository readable for the existing update checker. Official clients only offer releases with an accompanying `Orin-official.json` asset, even if a commercial service fails. This marker prevents channel mixups. It grants no access and cannot replace signature checks.
 
-Check the result:
+Before making an official release, verify both architectures, review the contents inventory, complete Developer ID signing and notarization, validate a clean install and upgrade, and check the staged release assets. Publish only verified installers, their checksums and the edition marker. Never publish a private inventory or source archive. No automatic official publication is enabled in this phase.
+
+## Signing prerequisites
+
+An Apple Developer Program membership and Developer ID Application certificate are needed. Store the App Store Connect API key outside source control. Provide `APPLE_API_KEY` (path to the .p8 file), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` only to the trusted signing job. The core's `npm run package:mac:release` invokes electron-builder with signing required. Running it from the public checkout still produces the community edition.
+
+Check the actual signed application with
 
 ```sh
 codesign --verify --deep --strict --verbose=2 dist/release/mac/Orin.app
 spctl --assess --type execute --verbose dist/release/mac/Orin.app
+xcrun stapler validate dist/release/mac/Orin.app
 ```
 
-`spctl` must say `accepted` and `source=Notarized Developer ID`.
-
-## Publish
-
-1. Change `version` in `package.json` and commit.
-2. Tag the commit and push the tag: `git tag v<version>` and `git push --tags`.
-3. The `Release` workflow (`.github/workflows/release.yml`) runs the tests, builds unsigned DMG and ZIP files for Intel and Apple Silicon, and makes the GitHub release.
-
-The build job uses the `macos-26-intel` runner image. This is the build host, not the app's minimum supported macOS version; Orin still targets macOS 12 and later (`minimumSystemVersion` in `package.json`, `-target …-apple-macos12.0` for the speech helper). GitHub retires `macos-15-intel` on 2027-11-29. When GitHub announces a date for `macos-26-intel`, move to the next Intel image, or build the Intel files on an Apple Silicon runner.
-
-The workflow's actions are pinned to full commit hashes of releases that run on Node 24. To update one, pin the commit of a newer release tag and keep its version in the comment.
-
-Dry run: **Actions → Release → Run workflow** (or `gh workflow run release.yml --ref main`) builds, tests, verifies, and uploads the files as a workflow artifact. It publishes no release, because the publish job runs only for `v*` tags. Use it after a change to the workflow, before the next tag.
-
-Orin's update check reads the latest release through the GitHub API without a token. It works only when the repository is public. A private repository answers 404, and Settings shows "No public release yet". GitHub Actions on a private repository uses the free monthly minutes. A macOS minute counts as ten.
-
-## Updates without signing
-
-Squirrel.Mac (the macOS auto-updater) installs updates only for signed apps. Orin is free and unsigned, so it checks GitHub Releases once a day and links to a newer release. From source, `git pull` and `npm run install:mac` update the installed app.
+Require an accepted notarized Developer ID result before distribution. An ad-hoc signature is only suitable for local build verification.
