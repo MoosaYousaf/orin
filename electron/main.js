@@ -83,7 +83,7 @@ function send(channel, value) {
   // A finished turn used part of the plan, so its limits are read again.
   if (channel === 'run-state' && !value.running) { const cli = cliOf(store.data.threads.find(t => t.id === value.threadId)?.connectionId); if (cli) limits.get(cli, { force: true }); }
   // A finished turn can free the workspace a queued routine waits for.
-  if (channel === 'run-state' && !value.running) coordinator?.pump();
+  if ((channel === 'run-state' && !value.running) || (channel === 'tasks' && !value.tasks.length)) coordinator?.pump();
 }
 // The CLI of a connection when Orin can read its plan limits, else null.
 function cliOf(connectionId) {

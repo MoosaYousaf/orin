@@ -30,7 +30,7 @@ function quota({ executable, env, timeout = 15000 }) {
         if (buffer.length < next) return;
         let reply;
         try { reply = JSON.parse(buffer.toString('utf8', end + 4, next)); } catch { return finish(); }
-        if (reply.id === 1) return finish(reply.result);
+        if (reply?.id === 1) return finish(reply.result);
         buffer = buffer.subarray(next);
       }
     });

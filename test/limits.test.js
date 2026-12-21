@@ -64,7 +64,7 @@ test('limits: Claude usage comes from rate_limit_event messages of the running C
   assert.ok(changes.length >= 6 && changes.every(([cli]) => cli === 'claude'));
 });
 
-test('limits: Codex reads the account through app-server; a window that already reset reads 0', async () => {
+test('limits: Codex reads the account through app-server; expired windows stay unknown', async () => {
   const { rateLimits } = require('../electron/providers/codex-server');
   const now = Date.parse('2026-12-07T18:00:00Z');
   const fake = script('codex', `
@@ -80,7 +80,8 @@ rl.on('line', line => { const m = JSON.parse(line);
     { id: 'primary', label: 'Session (5 hours)', used: 12, resetsAt: now + 600000 },
     { id: 'secondary', label: 'Week', used: 52, resetsAt: now + 86400000 }] });
   const old = await codex({ now, live: async () => ({ primary: { usedPercent: 90, windowDurationMins: 300, resetsAt: now / 1000 - 60 } }) });
-  assert.deepEqual(old.windows, [{ id: 'primary', label: 'Session (5 hours)', used: 0, resetsAt: null }]);
+  assert.deepEqual([old.status, old.windows], ['stale', []]);
+  assert.equal((await codex({ now, live: async () => ({ primary: { usedPercent: 0 } }) })).windows[0].used, 0);
   assert.equal((await codex({ now, live: async () => ({ primary: { usedPercent: 140 } }) })).status, 'unknown');
   assert.equal((await codex({ now })).status, 'unsupported');
   assert.equal(span(1440 * 30), '30 days');

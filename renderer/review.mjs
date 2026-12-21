@@ -15,7 +15,11 @@ export const TEST_LABEL = { passed: 'passed', failed: 'failed', 'not run': 'not 
 const commandOf = part => {
   const input = part.input;
   if (typeof input === 'string') return input;
-  if (Array.isArray(input?.command)) return input.command.join(' ');
+  if (Array.isArray(input?.command)) {
+    const [shell, flag, script] = input.command;
+    if (typeof script === 'string' && /^(?:\S*\/)?(?:ba|z|da)?sh$/.test(shell) && /^-\w*c\w*$/.test(flag)) return script;
+    return input.command.join(' ');
+  }
   return typeof input?.command === 'string' ? input.command : typeof input?.cmd === 'string' ? input.cmd : '';
 };
 
@@ -70,16 +74,25 @@ function unwrap(command) {
   return command;
 }
 
-function testRun(command) {
+// A runner mentioned in echo, git log, etc. is not an observed invocation.
+function invocation(text) {
+  const match = TEST.exec(text);
+  if (!match || !/^(?:env\s+)?(?:[A-Za-z_]\w*=\S+\s+)*$/.test(text.slice(0, match.index + match[1].length))) return null;
+  return match;
+}
+
+function testRun(command, cwd, failed) {
   const list = segments(unwrap(command));
-  const first = list.findIndex(s => TEST.test(s.text));
+  const first = list.findIndex(s => invocation(s.text));
   if (first < 0) return null;
-  const decisive = list.slice(first, -1).every(s => s.next === '&&') && list.at(-1).next === '';
-  const key = [];
+  const decisive = list.slice(0, -1).every(s => s.next === '&&') && list.at(-1).next === ''
+    && (!failed || list.every(s => invocation(s.text) || /^cd\s/.test(s.text)));
+  // Keep directory changes and environment assignments in the retry identity.
+  const key = [cwd, ...list.slice(0, first).map(s => s.text)];
   for (const s of list.slice(first)) {
-    const match = TEST.exec(s.text);
+    const match = invocation(s.text);
     if (!match) continue;
-    if (key.length) key.push('&&');
+    key.push('&&', s.text.slice(0, match.index + match[1].length).trim());
     const words = s.text.slice(match.index + match[1].length).replace(/^(npm|pnpm|yarn|bun) run test\b/, '$1 test').split(/\s+/);
     for (let i = 0; i < words.length; i++) {
       const w = words[i];
@@ -100,7 +113,7 @@ const covers = (passed, other) => passed.length <= other.length && passed.every(
 // (still running, or saved without a result) has no known outcome.
 export function review(parts = []) {
   const tools = parts.filter(p => p.type === 'tool' && p.status !== 'denied' && p.status !== 'pending');
-  const files = [...new Set(tools.filter(p => p.status !== 'error').flatMap(filesOf))];
+  const files = [...new Set(tools.filter(p => p.status === 'done' && !p.unconfirmed).flatMap(filesOf))];
   const commands = [], tests = [];
   const open = []; // runs that failed, have no known result, or passed before an edit, and no later run covers
   let passed = []; // keys of the runs that passed since the last edit
@@ -114,9 +127,9 @@ export function review(parts = []) {
     if (!command) return;
     const failed = part.status === 'error';
     commands.push({ command, failed });
-    const run = testRun(command);
+    const run = testRun(command, part.cwd ?? part.input?.cwd ?? part.input?.workdir ?? '', failed);
     if (!run) return;
-    const known = part.status !== 'running' && !part.unconfirmed;
+    const known = (part.status === 'done' || failed) && !part.unconfirmed;
     const state = !known || !run.decisive ? 'unverified' : failed ? 'failed' : 'passed';
     tests.push({ command, failed, state });
     if (state === 'passed') {

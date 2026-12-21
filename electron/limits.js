@@ -48,7 +48,7 @@ function claude(info, previous, now) {
 }
 
 // The live account read avoids attributing another account's historical session logs to this one.
-// A window that already reset has no use yet.
+// An expired window gives no evidence of how much has been used since reset.
 async function codex({ live, now = Date.now() }) {
   if (!live) return unavailable('unsupported', 'Codex plan usage requires the Codex CLI.');
   const data = await live();
@@ -59,9 +59,10 @@ async function codex({ live, now = Date.now() }) {
     const w = data?.[id];
     if (!w) continue;
     if (!valid(w.usedPercent) || (w.resetsAt != null && !seconds(w.resetsAt))) return unavailable('unknown', 'Codex reported incomplete usage.');
-    const resetsAt = seconds(w.resetsAt), reset = resetsAt != null && resetsAt <= now;
+    const resetsAt = seconds(w.resetsAt);
+    if (resetsAt != null && resetsAt <= now) return unavailable('stale', 'Codex has not reported usage since reset.');
     windows.push({ id, label: Number.isFinite(w.windowDurationMins) && w.windowDurationMins > 0 ? span(w.windowDurationMins) : 'Plan',
-      used: reset ? 0 : Math.round(w.usedPercent), resetsAt: reset ? null : resetsAt });
+      used: Math.round(w.usedPercent), resetsAt });
   }
   const credits = data?.credits;
   const note = credits?.hasCredits && !credits.unlimited && Number(credits.balance) ? `Credits: ${Math.floor(Number(credits.balance))}` : '';

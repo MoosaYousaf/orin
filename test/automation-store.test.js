@@ -206,11 +206,59 @@ test('execution log: one file per execution, checked transitions, duplicate keys
 
   // Pruning keeps unfinished executions and the newest finished ones.
   const small = new ExecutionLog(temp(), { now: clock(), keep: 2 });
-  const ids = [1, 2, 3, 4].map(n => small.create({ ...base, key: `k${n}` }).record.id);
+  const ids = [1, 2, 3, 4].map(n => small.create({ ...base, trigger: { kind: 'manual' }, key: `k${n}` }).record.id);
   small.update(ids[0], { state: 'canceled' });
   small.update(ids[1], { state: 'canceled' });
-  small.create({ ...base, key: 'k5' });
+  small.create({ ...base, trigger: { kind: 'manual' }, key: 'k5' });
   assert.equal(small.get(ids[0]), null);
   assert.equal(small.get(ids[1]), null);
   assert.ok(small.get(ids[2]) && small.get(ids[3]), 'queued executions are never pruned');
+});
+
+test('failed saves never activate unsaved routines or modify the running configuration', () => {
+  const dir = temp(), store = new AutomationStore(dir);
+  const agent = store.create('agents', agentInput());
+  fs.mkdirSync(path.join(dir, 'routines.json'));
+  assert.throws(() => store.create('routines', routineInput(agent.id)));
+  assert.deepEqual(store.list('routines'), []);
+  store.readOnly.add('agents');
+  assert.throws(() => store.update('agents', agent.id, { mode: 'full' }), /read only/);
+  assert.deepEqual(store.get('agents', agent.id), agent);
+  assert.throws(() => store.remove('agents', agent.id), /read only/);
+  assert.deepEqual(store.get('agents', agent.id), agent);
+});
+
+test('future formats survive changes to the collection layout and execution states', () => {
+  const dir = temp();
+  const data = { format: 'orin-automation-agents', version: VERSION + 1, rows: [] };
+  fs.writeFileSync(path.join(dir, 'agents.json'), JSON.stringify(data));
+  const store = new AutomationStore(dir);
+  assert.ok(store.readOnly.has('agents'));
+  assert.deepEqual(read(dir, 'agents'), data);
+  const file = path.join(dir, 'executions', 'x.json');
+  fs.writeFileSync(file, JSON.stringify({ format: 'orin-automation-execution', version: VERSION + 1, id: 'x', key: 'r@100', state: 'future' }));
+  const log = new ExecutionLog(path.dirname(file));
+  assert.ok(fs.existsSync(file));
+  assert.equal(log.create({ key: 'r@100' }).duplicate, true);
+});
+
+test('a burst of manual runs cannot prune the latest scheduled key and cause a replay', () => {
+  const dir = temp(), log = new ExecutionLog(dir, { now: clock(), keep: 1 });
+  const base = { source: { kind: 'routine', id: 'r' }, workspaceId: 'w' };
+  const scheduled = { ...base, key: 'r@1000', trigger: { kind: 'schedule', scheduledFor: 1000 } };
+  log.update(log.create(scheduled).record.id, { state: 'canceled' });
+  log.create({ ...base, key: 'manual', trigger: { kind: 'manual' } });
+  assert.equal(new ExecutionLog(dir).create(scheduled).duplicate, true);
+});
+
+test('failed import rolls back earlier collections and rejects repeated IDs', () => {
+  const source = new AutomationStore(temp());
+  source.create('routines', routineInput(source.create('agents', agentInput()).id));
+  const file = source.export();
+  const dir = temp(), target = new AutomationStore(dir);
+  assert.throws(() => target.import({ ...file, agents: [...file.agents, ...file.agents] }), /duplicate/);
+  fs.mkdirSync(path.join(dir, 'routines.json'));
+  assert.throws(() => target.import(file));
+  assert.deepEqual(target.list('agents'), []);
+  assert.deepEqual(new AutomationStore(dir).list('agents'), []);
 });

@@ -51,7 +51,7 @@ class AutomationStore {
     let parsed;
     try {
       parsed = JSON.parse(raw);
-      if (!parsed || parsed.format !== FORMAT(kind) || !Number.isSafeInteger(parsed.version) || parsed.version < 1 || !Array.isArray(parsed.items)) throw new Error('shape');
+      if (!parsed || parsed.format !== FORMAT(kind) || !Number.isSafeInteger(parsed.version) || parsed.version < 1 || (parsed.version <= VERSION && !Array.isArray(parsed.items))) throw new Error('shape');
     } catch {
       const backup = `${this.file(kind)}.corrupt-${this.now()}`;
       try { fs.renameSync(this.file(kind), backup); }
@@ -81,9 +81,11 @@ class AutomationStore {
     if (Array.isArray(parsed.invalid)) this.invalid[kind].push(...parsed.invalid);
     if (this.invalid[kind].length) this.warnings.push(`${this.invalid[kind].length} automation ${kind} record(s) are not valid. They are kept in ${this.file(kind)}.`);
   }
-  save(kind) {
+  save(kind, items) {
     if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orin.`);
-    writeJson(this.file(kind), { format: FORMAT(kind), version: VERSION, items: this.data[kind], ...(this.invalid[kind].length ? { invalid: this.invalid[kind] } : {}) });
+    writeJson(this.file(kind), { format: FORMAT(kind), version: VERSION, items, ...(this.invalid[kind].length ? { invalid: this.invalid[kind] } : {}) });
+    // Only persisted records can become runnable.
+    this.data[kind] = items;
   }
 
   // Records past the plan's limit, oldest kept first. Held records stay saved and can be run again after an upgrade.
@@ -117,8 +119,7 @@ class AutomationStore {
     const at = this.now();
     const record = validate(kind, { ...input, id: crypto.randomUUID(), createdAt: at, updatedAt: at, detachedWorkspace: null });
     this.check(kind, record);
-    this.data[kind].push(record);
-    this.save(kind);
+    this.save(kind, [...this.data[kind], record]);
     return copy(record);
   }
   update(kind, id, patch) {
@@ -130,8 +131,7 @@ class AutomationStore {
     if (patch.workspaceId) merged.detachedWorkspace = null;
     const record = validate(kind, merged);
     this.check(kind, record, before);
-    this.data[kind][index] = record;
-    this.save(kind);
+    this.save(kind, this.data[kind].with(index, record));
     return copy(record);
   }
   remove(kind, id) {
@@ -139,8 +139,7 @@ class AutomationStore {
     if (kind === 'agents' && (this.data.routines.some(r => r.agentId === id) || this.data.workflows.some(w => w.steps.some(s => s.agentId === id)))) {
       throw new Error('Routines or workflows use this agent. Change or remove them first.');
     }
-    this.data[kind] = this.data[kind].filter(r => r.id !== id);
-    this.save(kind);
+    this.save(kind, this.data[kind].filter(r => r.id !== id));
     if (kind === 'agents') fs.rmSync(this.memoryFile(id), { force: true });
   }
 
@@ -150,38 +149,50 @@ class AutomationStore {
     for (const kind of KINDS) {
       if (this.readOnly.has(kind)) continue;
       let changed = false;
-      this.data[kind] = this.data[kind].map(r => {
+      const items = this.data[kind].map(r => {
         if (r.workspaceId !== workspaceId) return r;
         changed = true; count++;
         return { ...r, workspaceId: null, detachedWorkspace: workspaceId, ...(kind === 'routines' ? { enabled: false } : {}), updatedAt: Math.max(this.now(), r.updatedAt) };
       });
-      if (changed) this.save(kind);
+      if (changed) this.save(kind, items);
     }
     return count;
   }
 
-  // Settings only: no execution history, no agent memory, no credentials (the formats cannot hold any).
+  // Settings include user-authored text. Execution history and memory stay local.
   export() {
     return { format: EXPORT_FORMAT, version: VERSION, exportedAt: this.now(), ...Object.fromEntries(KINDS.map(kind => [kind, copy(this.data[kind])])) };
   }
-  // All or nothing. Imported records get new ids, start turned off, and drop workspaces that do not exist here.
+  // Validate before writing and roll back prior collections on a write failure. Imported records get new ids, start turned off, and drop workspaces that do not exist here.
   import(data) {
     if (data?.format !== EXPORT_FORMAT || !Number.isSafeInteger(data.version) || data.version > VERSION) throw new Error('This is not an Orin automation export this version can read.');
     for (const kind of KINDS) if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orin.`);
     const at = this.now(), ids = new Map();
-    const fresh = old => { if (!ids.has(old)) ids.set(old, crypto.randomUUID()); return ids.get(old); };
+    const fresh = old => {
+      if (typeof old !== 'string' || !old || ids.has(old)) throw new Error('Missing or duplicate record ID in import.');
+      ids.set(old, crypto.randomUUID());
+      return ids.get(old);
+    };
     const place = id => (id && this.workspaceExists(id) ? id : null);
     const agents = (data.agents || []).map(a => validate('agents', { ...a, id: fresh(a?.id), workspaceId: place(a?.workspaceId), detachedWorkspace: null, active: false, createdAt: at, updatedAt: at }));
-    const known = new Set([...this.data.agents.map(a => a.id), ...agents.map(a => a.id)]);
-    const agent = old => (ids.has(old) ? ids.get(old) : known.has(old) ? old : (() => { throw new Error('An imported record names an agent that is not in the file.'); })());
+    const known = new Map(ids);
+    const agent = old => (known.has(old) ? known.get(old) : (() => { throw new Error('An imported record names an agent that is not in the file.'); })());
     const routines = (data.routines || []).map(r => validate('routines', { ...r, id: fresh(r?.id), agentId: agent(r?.agentId), workspaceId: place(r?.workspaceId), detachedWorkspace: null, enabled: false, createdAt: at, updatedAt: at }));
     const workflows = (data.workflows || []).map(w => validate('workflows', { ...w, id: fresh(w?.id), workspaceId: place(w?.workspaceId), detachedWorkspace: null, steps: (w?.steps || []).map(s => ({ ...s, agentId: agent(s?.agentId) })), createdAt: at, updatedAt: at }));
     const limit = this.limits()?.savedWorkflows;
     if (limit != null && this.data.workflows.length + workflows.length > limit) throw new Error(`Your plan allows ${LIMITS.workflows.label(limit)}. Nothing was imported.`);
-    this.data.agents.push(...agents);
-    this.data.routines.push(...routines);
-    this.data.workflows.push(...workflows);
-    for (const kind of KINDS) this.save(kind);
+    const additions = { agents, routines, workflows };
+    const previous = { ...this.data };
+    try {
+      for (const kind of KINDS) if (additions[kind].length) this.save(kind, [...previous[kind], ...additions[kind]]);
+    } catch (error) {
+      for (const kind of [...KINDS].reverse()) {
+        if (this.data[kind] === previous[kind]) continue;
+        try { this.save(kind, previous[kind]); }
+        catch { this.readOnly.add(kind); this.warnings.push('Import rollback failed for ' + kind + '. Review the saved records.'); }
+      }
+      throw error;
+    }
     return { agents: agents.length, routines: routines.length, workflows: workflows.length };
   }
 

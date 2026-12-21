@@ -1,6 +1,6 @@
 // Versioned record formats for Application Support/Orin/Automation. Both editions read and write these formats, so a
-// downgrade or a community build keeps every record. Each validator copies only the fields listed here: a record can
-// never carry an API key, token, header, or environment value, even when the input has one.
+// downgrade or a community build keeps every record. Validators discard unrecognized configuration fields.
+// User-authored text is saved and exported, so it must not contain secrets.
 
 const VERSION = 1;
 const KINDS = ['agents', 'routines', 'workflows'];

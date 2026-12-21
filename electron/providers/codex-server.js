@@ -30,13 +30,13 @@ function apply(method, params, draft) {
   else if (method === 'item/reasoning/summaryTextDelta') draft.write('thinking', params.delta);
   else if (method === 'item/started') {
     if (item.type === 'agentMessage' && draft.last('text')?.text) draft.write('text', '\n\n');
-    else if (item.type === 'commandExecution') draft.tool({ id: item.id, name: 'Command', input: item.command });
+    else if (item.type === 'commandExecution') draft.tool({ id: item.id, name: 'Command', input: item.command, cwd: item.cwd });
     else if (item.type === 'fileChange') draft.tool({ id: item.id, name: 'File change', input: item.changes });
     else if (item.type === 'mcpToolCall') draft.tool({ id: item.id, name: `${item.server}.${item.tool}`, input: item.arguments });
   } else if (method === 'item/completed') {
     const failed = item.status === 'failed';
     if (item.type === 'agentMessage' && !draft.streamed.has(item.id)) draft.write('text', (draft.last('text')?.text ? '\n\n' : '') + (item.text || ''));
-    else if (item.type === 'commandExecution') { draft.tool({ id: item.id, name: 'Command', input: item.command }); draft.toolResult(item.id, { output: item.aggregatedOutput || '', isError: failed || (item.exitCode ?? 0) !== 0 }); }
+    else if (item.type === 'commandExecution') draft.commandResult(item, item.aggregatedOutput, item.exitCode);
     else if (item.type === 'fileChange') { draft.tool({ id: item.id, name: 'File change', input: item.changes }); draft.toolResult(item.id, { output: item.status, isError: failed }); }
     else if (item.type === 'mcpToolCall') { draft.tool({ id: item.id, name: `${item.server}.${item.tool}`, input: item.arguments }); draft.toolResult(item.id, { output: item.error?.message ?? asText(item.result?.content), isError: failed }); }
   } else if (method === 'error' && !params.willRetry) throw new Error(params.error?.message || 'Codex error.');

@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const spend = require('../spend');
 const { planUse } = require('../overseer');
 const { Slots } = require('./queue');
@@ -101,7 +102,8 @@ class Coordinator {
       try { const record = this.due(routine, now); if (record) queued.push(record); }
       catch (error) { console.warn('A routine could not be scheduled:', error.message); }
     }
-    if (queued.length) this.pump();
+    // Queued work can outlive the app or a background task without another schedule becoming due.
+    if (queued.length || this.log.list({ states: ['queued'] }).length) this.pump();
     return queued;
   }
   // The new execution for the routine's latest due time, or null.
@@ -152,10 +154,23 @@ class Coordinator {
       : routine.held || agent.held ? 'This routine or its agent is past your plan limit.' : !agent.active ? 'The agent is turned off.'
       : scheduled && !routine.enabled ? 'The routine was turned off.' : null;
     if (reason) { this.set(execution.id, { state: 'canceled', reason }); return; }
+    const prior = execution.threadId && this.store.data.threads.find(t => t.id === execution.threadId);
+    if (execution.threadId && (prior?.workspaceId !== routine.workspaceId || prior?.automation?.executionId !== execution.id)) {
+      this.set(execution.id, { state: 'canceled', reason: 'The original conversation is no longer available in this workspace. Review before starting a new run.' });
+      return;
+    }
     const claim = { workspaceId: routine.workspaceId, provider: agent.connectionId };
     if (!this.slots.free(claim) || this.busy(routine.workspaceId)) return;
     const blocked = await this.budget(agent);
     if (this.closed || this.log.get(execution.id)?.state !== 'queued') return;
+    // The user can edit or disable the routine, remove its workspace or start work while the CLI responds.
+    if (!isDeepStrictEqual(this.automation.get('routines', routine.id), routine) ||
+        !isDeepStrictEqual(this.automation.get('agents', agent.id), agent)) {
+      this.again = true;
+      return;
+    }
+    if (this.busy(routine.workspaceId)) return;
+    if (execution.threadId && (!this.store.data.threads.includes(prior) || prior.workspaceId !== routine.workspaceId)) { this.again = true; return; }
     if (blocked) { this.set(execution.id, { state: 'paused', reason: `${blocked} Resume it when there is room.` }); return; }
     if (!this.slots.take(execution.id, claim)) return;
     this.dispatch(this.log.get(execution.id), routine, agent).catch(error => console.warn('A routine execution could not be saved:', error.message));
@@ -176,15 +191,15 @@ class Coordinator {
     try {
       // "starting" is saved before the conversation exists, so a crash here is found at the next launch.
       this.set(id, { state: 'starting', workspaceId: routine.workspaceId, connectionId: agent.connectionId, model: agent.model, attempts: execution.attempts + 1 });
-      const resumed = execution.threadId && this.store.data.threads.some(t => t.id === execution.threadId);
+      const resumed = !!execution.threadId;
       threadId = resumed ? execution.threadId
         : this.store.addThread(routine.workspaceId, { title: routine.name.slice(0, 64), connectionId: agent.connectionId, model: '', effort: '', mode: agent.mode, automation: { routineId: routine.id, executionId: id } }).id;
       this.threads.set(threadId, id);
       this.set(id, { threadId });
       this.runner.setThreadSettings(threadId, { connectionId: agent.connectionId, model: agent.model, effort: agent.effort, mode: agent.mode });
       const text = resumed ? 'Continue the task. Earlier, Orin paused it for review.' : agent.instructions ? `${agent.instructions}\n\n${routine.prompt}` : routine.prompt;
-      this.runner.start(threadId, { text });
       this.set(id, { state: 'running' });
+      this.runner.start(threadId, { text });
     } catch (error) {
       this.threads.delete(threadId);
       this.slots.release(id);
@@ -226,13 +241,14 @@ class Coordinator {
     const execution = id && !this.closed && this.log.get(id);
     if (!execution || !LIVE.has(execution.state)) return;
     if (type === 'open') { if (execution.state === 'running') this.set(id, { state: 'waiting' }); return; }
-    this.log.noteDecision(id, { kind: record.kind, tool: record.tool, server: record.server, outcome: record.outcome, at: record.settledAt });
+    try { this.log.noteDecision(id, { kind: record.kind, tool: record.tool, server: record.server, outcome: record.outcome, at: record.settledAt }); }
+    catch { console.warn('Could not save a routine decision.'); }
     if (record.outcome === 'expired' || record.outcome === 'unattended') {
       this.pausing.set(id, record.outcome === 'expired'
         ? `A request waited longer than the routine allows. ${PAUSED}`
         : `The routine needed an approval and is set to stop. ${PAUSED}`);
       // Not inside the tool call that asked: the stop runs after it returns the denial.
-      setImmediate(() => this.runner.stop(execution.threadId));
+      setImmediate(() => { if (this.threads.get(execution.threadId) === id && this.pausing.has(id)) this.runner.stop(execution.threadId); });
     } else if (execution.state === 'waiting' && ![...(this.decisions?.entries.values() || [])].some(e => e.executionId === id)) {
       this.set(id, { state: 'running' });
     }

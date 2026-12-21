@@ -25,18 +25,28 @@ class Draft {
     else this.parts.push({ type, text });
     this.version++;
   }
-  tool({ id, name, server, input }) {
+  tool({ id, name, server, input, cwd }) {
     const existing = id && this.parts.find(p => p.type === 'tool' && p.id === id);
-    if (existing) Object.assign(existing, { input: input ?? existing.input });
-    else this.parts.push({ type: 'tool', id, name, server, input, status: 'running' });
+    const location = typeof cwd === 'string' ? { cwd } : {};
+    if (existing) Object.assign(existing, { input: input ?? existing.input, ...location });
+    else this.parts.push({ type: 'tool', id, name, server, input, ...location, status: 'running' });
     this.version++;
   }
-  toolResult(id, { output, isError = false, status }) {
-    const part = this.parts.find(p => p.type === 'tool' && p.id === id) || this.parts.findLast(p => p.type === 'tool' && p.status === 'running');
+  // Both Codex transports can complete a command without an exit code.
+  commandResult(item, output, exitCode) {
+    this.tool({ id: item.id, name: 'Command', input: item.command, cwd: item.cwd });
+    const failed = item.status === 'failed' || (Number.isInteger(exitCode) && exitCode !== 0);
+    const status = item.status === 'declined' ? 'denied' : undefined;
+    this.toolResult(item.id, { output: output || '', status, isError: failed, unconfirmed: !failed && exitCode !== 0 });
+  }
+  toolResult(id, { output, isError = false, status, unconfirmed = false }) {
+    const part = this.parts.find(p => p.type === 'tool' && p.id === id) || (!id && this.parts.findLast(p => p.type === 'tool' && p.status === 'running'));
     if (!part) return;
     part.output = typeof output === 'string' ? output.slice(0, 20000) : output;
     // A declined call stays declined when the CLI later reports it as an error result.
-    part.status = status || (part.status === 'denied' ? 'denied' : isError ? 'error' : 'done');
+    part.status = part.status === 'denied' ? 'denied' : status || (isError ? 'error' : 'done');
+    if (unconfirmed && part.status === 'done') part.unconfirmed = true;
+    else delete part.unconfirmed;
     this.version++;
   }
   setStatus(id, status) { const part = this.parts.find(p => p.type === 'tool' && p.id === id); if (part) { part.status = status; this.version++; } }

@@ -98,3 +98,13 @@ test('pending decisions: the runner asks through the registry, and stop or a sec
   assert.equal(await runner.ask('auto', { server: 'Fake', name: 'Write', tool: 'Write' }).decision, 'deny');
   assert.equal(runner.decisions.history().at(-1).executionId, 'x1');
 });
+
+test('an answer after expiry cannot grant permission even before the timer fires', async () => {
+  let now = 100;
+  const decisions = new PendingDecisions({ now: () => now });
+  const request = decisions.open({ kind: 'approval', threadId: 't', fallback: 'deny', expiresAt: 150 });
+  now = 150;
+  assert.equal(decisions.resolve(request.id, 'always'), false);
+  assert.equal(await request.decision, 'deny');
+  assert.equal(decisions.history()[0].outcome, 'expired');
+});

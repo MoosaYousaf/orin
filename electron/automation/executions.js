@@ -41,9 +41,13 @@ class ExecutionLog {
       const file = path.join(dir, name);
       try {
         const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (record?.format !== FORMAT || !STATES.includes(record.state) || `${record.id}.json` !== name || typeof record.key !== 'string') throw new Error('shape');
+        if (record?.format !== FORMAT || !Number.isSafeInteger(record.version) || `${record.id}.json` !== name || typeof record.key !== 'string') throw new Error('shape');
         // A newer record stays unchanged, but its key still blocks a second run of the same scheduled time.
         if (record.version > VERSION) { this.keys.set(record.key, record.id); this.warnings.push(`Execution ${record.id} was saved by a newer version of Orin and is left unchanged.`); continue; }
+        if (record.version !== VERSION || !STATES.includes(record.state) || !Array.isArray(record.decisions) ||
+            record.source?.kind !== 'routine' || typeof record.source.id !== 'string' ||
+            !['manual', 'schedule'].includes(record.trigger?.kind) ||
+            (record.trigger.kind === 'schedule' && !Number.isSafeInteger(record.trigger.scheduledFor))) throw new Error('shape');
         this.records.set(record.id, record);
         this.keys.set(record.key, record.id);
       } catch {
@@ -113,7 +117,18 @@ class ExecutionLog {
   // Keeps the newest finished executions. Unfinished ones are never removed.
   prune() {
     const done = [...this.records.values()].filter(r => TERMINAL.has(r.state)).sort((a, b) => a.updatedAt - b.updatedAt);
-    for (const record of done.slice(0, Math.max(0, this.records.size - this.keep))) {
+    // Keep the most recent scheduled key per routine, even if a large batch of
+    // manual jobs fills the history before the next interval.
+    const latest = new Map();
+    for (const record of this.records.values()) {
+      if (record.trigger.kind !== 'schedule') continue;
+      const source = record.source.id;
+      if (!latest.has(source) || latest.get(source).trigger.scheduledFor <= record.trigger.scheduledFor) latest.set(source, record);
+    }
+    const retain = new Set(latest.values());
+    for (const record of done) {
+      if (this.records.size <= this.keep) break;
+      if (retain.has(record)) continue;
       fs.rmSync(this.file(record.id), { force: true });
       this.records.delete(record.id);
       this.keys.delete(record.key);

@@ -49,6 +49,11 @@ class PendingDecisions {
   resolve(id, value) {
     const entry = this.entries.get(id);
     if (!entry) return false;
+    // A sleeping Mac or a busy event loop can delay the expiry timer.
+    if (Number.isFinite(entry.expiresAt) && this.now() >= entry.expiresAt) {
+      this.end(id, 'expired');
+      return false;
+    }
     let result;
     try { result = entry.settle(value); } catch { result = entry.fallback; }
     this.finish(entry, result, outcomeOf(entry, result));

@@ -264,6 +264,9 @@ class Runner {
     });
     if (this.runs.has(threadId)) throw new Error('This conversation is already running.');
     const thread = this.store.thread(threadId);
+    if (this.automation?.usesWorkspace(thread.workspaceId) && !this.automation.owns(threadId)) {
+      throw new Error('A routine is running in this workspace. Wait for it to finish or cancel it first.');
+    }
     // An engineer conversation of a planner run works in its task worktree, not the workspace folder.
     const workspace = { ...this.store.workspace(thread.workspaceId), ...(thread.worktree ? { path: thread.worktree } : {}) };
     if (!fs.existsSync(workspace.path)) throw new Error('The workspace folder is missing.');

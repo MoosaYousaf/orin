@@ -317,12 +317,12 @@ export function start() {
   });
   // Main keeps the pending requests. A window that opens or reloads loads them once; the events keep it current.
   // A request that ended before the snapshot arrived stays ended.
-  const ended = new Set();
-  const add = request => set(s => (ended.has(request.id) || s.approvals.some(a => a.id === request.id) ? {} : { approvals: [...s.approvals, request] }));
+  let ended = new Set();
+  const add = request => set(s => (ended?.has(request.id) || s.approvals.some(a => a.id === request.id) ? {} : { approvals: [...s.approvals, request] }));
   api.on('approval', add);
   api.on('question', add);
-  api.on('approval-done', ({ id }) => { ended.add(id); set(s => ({ approvals: s.approvals.filter(a => a.id !== id) })); });
-  call('decisions:pending').then(list => list.forEach(add)).catch(toast);
+  api.on('approval-done', ({ id }) => { ended?.add(id); set(s => ({ approvals: s.approvals.filter(a => a.id !== id) })); });
+  call('decisions:pending').then(list => list.forEach(add)).catch(toast).finally(() => { ended = null; });
   api.on('open-thread', id => guard(openThread)(id));
   api.on('menu', action => {
     if (action === 'settings') setUi({ settings: 'models' });

@@ -47,7 +47,7 @@ function setup({ now = () => Date.now(), limits = () => null, reading = null, wo
   let id = 0;
   const store = { data: { threads: [], workspaces: workspaces.map(w => ({ id: w })), spend: {} },
     addThread(workspaceId, settings) { const t = { id: `t${++id}`, workspaceId, messages: [], ...settings }; this.data.threads.unshift(t); return t; } };
-  const decisions = new PendingDecisions();
+  const decisions = new PendingDecisions({ now });
   const runner = new FakeRunner(store, decisions);
   const automation = new AutomationStore(dir, { limits, workspaceExists: w => workspaces.includes(w), now });
   const log = new ExecutionLog(path.join(dir, 'executions'), { now });
@@ -272,4 +272,47 @@ test('coordinator: a crash between steps is found at the next launch', () => {
   const [interrupted] = next.coordinator.recover();
   assert.equal(interrupted.id, record.id);
   assert.match(interrupted.reason, /Orin stopped during this execution/);
+});
+
+test('startup drains existing queued work even when no schedule is due', async t => {
+  const s = setup();
+  const r = s.routine(s.agent().id);
+  const { record } = s.coordinator.submit(r, { kind: 'manual' }, 'before-restart');
+  const next = setup({ dir: s.dir });
+  t.after(() => next.coordinator.close());
+  next.coordinator.recover();
+  next.coordinator.start();
+  await flush();
+  assert.equal(next.log.get(record.id).state, 'running');
+});
+
+test('workspace and saved settings are rechecked after an asynchronous plan read', async () => {
+  for (const change of ['busy', 'disabled']) {
+    const s = setup();
+    const a = s.agent();
+    const routine = s.routine(a.id);
+    const gate = Promise.withResolvers();
+    s.coordinator.limits.get = () => gate.promise;
+    const e = s.coordinator.runNow(routine.id);
+    await flush();
+    if (change === 'busy') s.runner.runs.set(s.store.addThread('ws1', {}).id, {});
+    else s.automation.update('agents', a.id, { active: false });
+    gate.resolve(null);
+    await flush();
+    assert.equal(s.runner.started.length, 0);
+    assert.equal(s.log.get(e.id).state, change === 'busy' ? 'queued' : 'canceled');
+  }
+});
+
+test('resuming a paused run never silently replays the task after conversation deletion', async () => {
+  const s = setup();
+  const e = s.coordinator.runNow(s.routine(s.agent().id).id);
+  await flush();
+  s.decisions.end(s.runner.ask(s.log.get(e.id).threadId).id, 'expired');
+  await flush();
+  s.store.data.threads = [];
+  s.coordinator.resume(e.id);
+  await flush();
+  assert.equal(s.runner.started.length, 1);
+  assert.equal(s.log.get(e.id).state, 'canceled');
 });
