@@ -37,6 +37,8 @@ The version 2 store in `orin-data.json` holds workspaces, threads, model configu
 | Plan usage no longer reads the Claude Code Keychain item, calls Anthropic's usage endpoint, or calls GitHub's internal Copilot endpoint through `gh`. Claude numbers show after a Claude Code reply in Orin and expire after 5 minutes. | Orin must not read or send CLI credentials. | The usage ring and Settings still show every reported window. Unknown readings say so. Codex and Copilot read through their own CLIs. |
 | The Overseer skips a CLI engineer when its plan usage is unknown. Before, unknown counted as 0%. | Unknown usage could send work to a plan at its limit. | Turn on **Allow CLI engineers when plan usage is unknown** in Settings → General → Engineers. Such engineers rank last. You can always choose a model yourself. |
 | The review line under a reply can show "result unknown" and "passed before later edits". | A narrower pass, a piped command, or a run with no result could show "passed". | None needed. The line only reports more exactly. |
+| An approval or question stays visible after a window reloads, and a new window shows it too. An answer to a request that already ended shows a message and does nothing. | A request was only in the window that got the event, and a reload lost it. | None needed. Requests are still never saved across a restart. |
+| A saved key that the Keychain cannot unlock shows a message with the fix. | Before, the key only seemed missing. | Quit and open Orin again and choose **Always Allow**, or enter the key again. |
 
 ## Verification
 

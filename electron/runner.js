@@ -19,6 +19,7 @@ const openai = require('./providers/openai');
 const { contextWindow } = require('./providers/usage');
 const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
+const { PendingDecisions } = require('./pending-decisions');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
 const { PLANNER_PROMPT, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
 const codexServer = require('./providers/codex-server');
@@ -97,13 +98,16 @@ function validAnswers(questions, answers) {
 
 class Runner {
   // skills: SkillDelivery (electron/skill-delivery.js), the workspace's skills for each run; optional.
-  constructor({ store, secrets, mcp, send, files, limits, catalog, local, skills = null, trials = null, audit = () => {} }) {
+  // decisions: the pending approvals and questions (electron/pending-decisions.js). automation: set by the automation
+  // coordinator; decisionContext(threadId) gives the execution id and unattended policy of a scheduled run.
+  constructor({ store, secrets, mcp, send, files, limits, catalog, local, skills = null, trials = null, audit = () => {}, decisions = null }) {
     Object.assign(this, { store, secrets, mcp, send, files, limits, catalog, local, skills, trials, audit });
+    this.decisions = decisions || new PendingDecisions({ send });
+    this.automation = null;
     this.waiting = new Map(); // threadId -> resolvers of done()
     this.planner = null; // set by main: the planner runs (electron/planner.js)
     this.runs = new Map(); // threadId -> { controller, draft }
     this.helpers = new Set();
-    this.approvals = new Map(); // approvalId -> resolve
     this.tasks = new Map(); // threadId -> background tasks of its open Claude Code process
   }
 
@@ -435,7 +439,7 @@ class Runner {
     clearInterval(ticker);
     const startedAt = this.runs.get(threadId)?.startedAt;
     this.runs.delete(threadId);
-    for (const [id, entry] of this.approvals) if (entry.threadId === threadId) this.answer(id, null);
+    this.decisions.endWhere(entry => entry.threadId === threadId, 'run-ended');
     this.recordSkills(draft, message);
     const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage || draft.turn ? { usage: { ...(draft.usage ? { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } : {}), ...(draft.turn ? { turn: draft.turn } : {}) } } : {}), ...message });
     this.send('thread-changed', { threadId });
@@ -599,7 +603,7 @@ class Runner {
   }
   stop(threadId) {
     this.runs.get(threadId)?.controller.abort();
-    for (const [id, entry] of this.approvals) if (entry.threadId === threadId) this.answer(id, null);
+    this.decisions.endWhere(entry => entry.threadId === threadId, 'stopped');
   }
   stopAll() {
     for (const id of this.runs.keys()) this.stop(id);
@@ -667,37 +671,28 @@ class Runner {
     const connection = this.store.thread(threadId).connectionId;
     name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
     if ((this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), cancel() {} };
-    const id = crypto.randomUUID();
-    const decision = new Promise(resolve => {
-      this.approvals.set(id, { threadId, resolve });
-      this.send('approval', { id, threadId, ...request });
-    }).then(answer => {
+    const pending = this.decisions.open({ kind: 'approval', threadId, request, fallback: 'deny',
+      settle: answer => (['allow', 'always', 'deny'].includes(answer) ? answer : 'deny'), ...this.decisionContext(threadId) });
+    const decision = pending.decision.then(answer => {
       const allowed = this.store.thread(threadId).allowedTools || [];
       if (answer === 'always' && !allowed.includes(name)) { this.store.update(threadId, { allowedTools: [...allowed, name] }); this.audit('always-allowed', { thread: threadId, grant: name }); }
       return answer;
     });
-    return { decision, cancel: () => this.answer(id, 'deny') };
+    return { decision, cancel: pending.cancel };
   }
+  // Scheduled runs have no person watching: their requests carry the execution and its unattended policy.
+  decisionContext(threadId) { return this.automation?.decisionContext?.(threadId) || {}; }
   // Questions from the model: Claude Code's AskUserQuestion, Codex user input requests, and the ask_user tool of API runs.
   // Resolves to { [question id]: [answer, …] }, or null when the user skips or the run ends.
   question(threadId, { questions, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve(null), cancel() {} };
     questions = normalizeQuestions(questions);
-    const id = crypto.randomUUID();
-    const decision = new Promise(resolve => {
-      this.approvals.set(id, { threadId, resolve, questions });
-      this.send('question', { id, threadId, questions, ...request });
-    });
-    return { decision, cancel: () => this.answer(id, null) };
+    const { decision, cancel } = this.decisions.open({ kind: 'question', threadId, request: { questions, ...request }, fallback: null,
+      settle: answers => validAnswers(questions, answers), ...this.decisionContext(threadId) });
+    return { decision, cancel };
   }
-  answer(approvalId, decision) {
-    const entry = this.approvals.get(approvalId);
-    if (!entry) return;
-    this.approvals.delete(approvalId);
-    this.send('approval-done', { id: approvalId });
-    if (entry.questions) entry.resolve(validAnswers(entry.questions, decision));
-    else entry.resolve(['allow', 'always', 'deny'].includes(decision) ? decision : 'deny');
-  }
+  // The user's answer to an approval or question. Returns false when the request was already settled.
+  answer(approvalId, decision) { return this.decisions.resolve(approvalId, decision); }
   live() { return Object.fromEntries([...this.runs].map(([id, run]) => [id, run.draft.parts])); }
   startedAt(threadId) { return this.runs.get(threadId)?.startedAt || null; }
 }

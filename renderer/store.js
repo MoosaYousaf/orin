@@ -315,9 +315,14 @@ export function start() {
     }));
     if (error) toast(error);
   });
-  api.on('approval', request => set(s => ({ approvals: [...s.approvals, request] })));
-  api.on('question', request => set(s => ({ approvals: [...s.approvals, request] })));
-  api.on('approval-done', ({ id }) => set(s => ({ approvals: s.approvals.filter(a => a.id !== id) })));
+  // Main keeps the pending requests. A window that opens or reloads loads them once; the events keep it current.
+  // A request that ended before the snapshot arrived stays ended.
+  const ended = new Set();
+  const add = request => set(s => (ended.has(request.id) || s.approvals.some(a => a.id === request.id) ? {} : { approvals: [...s.approvals, request] }));
+  api.on('approval', add);
+  api.on('question', add);
+  api.on('approval-done', ({ id }) => { ended.add(id); set(s => ({ approvals: s.approvals.filter(a => a.id !== id) })); });
+  call('decisions:pending').then(list => list.forEach(add)).catch(toast);
   api.on('open-thread', id => guard(openThread)(id));
   api.on('menu', action => {
     if (action === 'settings') setUi({ settings: 'models' });
@@ -342,13 +347,15 @@ export function start() {
 }
 
 export async function answerApproval(id, decision) {
-  await call('run:approve', id, decision);
+  const settled = await call('run:approve', id, decision);
   set(s => ({ approvals: s.approvals.filter(a => a.id !== id) }));
+  if (settled === false) toast('This request was already answered or has ended.');
 }
 
 export async function answerQuestion(id, answers) {
-  await call('run:answer', id, answers);
+  const settled = await call('run:answer', id, answers);
   set(s => ({ approvals: s.approvals.filter(a => a.id !== id) }));
+  if (settled === false) toast('These questions were already answered or have ended.');
 }
 
 // In-app dialogs. Electron has no window.prompt, and the native confirm sheet does not match the app.

@@ -1330,7 +1330,15 @@ app.whenReady().then(async () => {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const isDraft = request.messages?.[0]?.content?.startsWith('Return a complete reusable SKILL.md');
         if (isDraft) skillRequests++;
-        const content = isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : `Answer from ${request.model}`;
+        // ASK-ME: the model asks a question through Orin's ask_user tool, then reports the answer it got.
+        const answered = request.messages?.find(m => m.role === 'tool');
+        if (JSON.stringify(request.messages || []).includes('ASK-ME') && !answered) {
+          const args = { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Blue', description: 'Cool' }, { label: 'Red', description: 'Warm' }] }] };
+          res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'ask1', type: 'function', function: { name: 'orin__ask_user', arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        const content = isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : answered ? `Answer recorded: ${answered.content}` : `Answer from ${request.model}`;
         res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] })}\n\n`);
         res.end('data: [DONE]\n\n');
       });
@@ -1375,11 +1383,56 @@ app.whenReady().then(async () => {
     await click(win, '.skill-review .primary');
     await until(win, `window.orin.invoke('skills:list', 'w1').then(v => v.library.some(s => s.name === 'saved-steps' && s.active))`, 'generated skill installed only on approval');
     if (skillRequests !== 1) throw new Error('Editing or reviewing sent an extra model request');
+    // A real question from the model waits in main (electron/pending-decisions.js): a window reload shows it again,
+    // it can be answered once, and the run continues with the answer.
+    const askId = await win.webContents.executeJavaScript(`(async () => {
+      const thread = await window.orin.invoke('thread:new', 'w1');
+      await window.orin.invoke('thread:settings', thread.id, { connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a' });
+      await window.orin.invoke('run:send', thread.id, { text: 'ASK-ME which colour' });
+      return thread.id;
+    })()`);
+    win.webContents.send('open-thread', askId);
+    await until(win, `[...document.querySelectorAll('.question')].some(q => q.textContent.includes('Which colour?'))`, 'a model question from a real run shows');
+    win.webContents.reload();
+    await until(win, `!!document.querySelector('.sidebar .thread-row')`, 'the window loads again with a question waiting', 10000);
+    win.webContents.send('open-thread', askId);
+    await until(win, `[...document.querySelectorAll('.question')].some(q => q.textContent.includes('Which colour?'))`, 'a reload shows the waiting question again');
+    const pendingId = await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending').then(list => list.length === 1 && list[0].threadId === ${JSON.stringify(askId)} ? list[0].id : null)`);
+    if (!pendingId) throw new Error('main does not list exactly the one waiting question');
+    await clickText(win, '.question-option', 'Blue');
+    await clickText(win, '.question .btn', 'Send answers');
+    await until(win, `[...document.querySelectorAll('.msg.assistant')].some(m => m.textContent.includes('Answer recorded') && m.textContent.includes('Blue'))`, 'the run continues with the answer');
+    if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(pendingId)}, { 0: ['Red'] })`) !== false) throw new Error('a settled question accepted a second answer');
+    if ((await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending')`)).length) throw new Error('an answered question is still pending');
+    await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(askId)})`);
+    // A routine runs through the same Runner in its own conversation (electron/automation). Its question waits in main
+    // with the execution id, the execution waits, and after the answer it completes. Nothing is saved with a credential.
+    const routineRun = await win.webContents.executeJavaScript(`(async () => {
+      const agent = await window.orin.invoke('automation:save', 'agents', null, { name: 'Smoke agent', connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a', mode: 'ask', workspaceId: 'w1', active: true, apiKey: 'sk-smoke-never-saved' });
+      const routine = await window.orin.invoke('automation:save', 'routines', null, { name: 'Smoke routine', agentId: agent.id, workspaceId: 'w1', prompt: 'ASK-ME routine colour', schedule: { kind: 'manual' }, enabled: true });
+      const execution = await window.orin.invoke('automation:run', routine.id);
+      return { agentId: agent.id, routineId: routine.id, executionId: execution.id };
+    })()`);
+    const executionState = `window.orin.invoke('automation:state').then(s => s.executions.find(e => e.id === ${JSON.stringify(routineRun.executionId)}))`;
+    await until(win, `${executionState}.then(e => e?.state === 'waiting')`, 'a routine question puts its execution in the waiting state', 10000);
+    const routineQuestion = await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending').then(list => list.find(d => d.executionId === ${JSON.stringify(routineRun.executionId)}))`);
+    if (!routineQuestion?.expiresAt) throw new Error('the routine question has no execution id or expiry');
+    if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(routineQuestion.id)}, { 0: ['Blue'] })`) !== true) throw new Error('the routine question did not accept an answer');
+    await until(win, `${executionState}.then(e => e?.state === 'completed')`, 'the routine execution completes after the answer', 10000);
+    const routineThread = await win.webContents.executeJavaScript(`${executionState}.then(e => window.orin.invoke('thread', e.threadId))`);
+    if (routineThread.automation?.routineId !== routineRun.routineId || !JSON.stringify(routineThread.messages).includes('Answer recorded')) throw new Error('the routine conversation is not saved with its reply');
+    const automationFile = await win.webContents.executeJavaScript(`window.orin.invoke('automation:export')`);
+    if (automationFile.agents.length !== 1 || JSON.stringify(automationFile).includes('sk-smoke')) throw new Error('the automation export is wrong or holds a credential');
+    await win.webContents.executeJavaScript(`(async () => {
+      await window.orin.invoke('thread:delete', ${JSON.stringify(routineThread.id)});
+      await window.orin.invoke('automation:remove', 'routines', ${JSON.stringify(routineRun.routineId)});
+      await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(routineRun.agentId)});
+    })()`);
     const copyId = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.compare?.with === ${JSON.stringify(compareIds.threadId)})?.id)`);
     if (!copyId) throw new Error('the comparison copy is not saved with its original');
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);
     fakeApi.close();
-    process.stdout.write('Smoke passed: prompt market, compare, run review, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, skills library, Terminal (tmux).\n');
+    process.stdout.write('Smoke passed: pending decisions across a reload, a routine execution with a question, prompt market, compare, run review, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, skills library, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

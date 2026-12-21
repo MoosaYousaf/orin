@@ -1,0 +1,204 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { writeJson } = require('../atomic');
+const { VERSION, KINDS, FORMAT, EXPORT_FORMAT, validate } = require('./schema');
+
+// Agents, routines, and workflows in Application Support/Orin/Automation, one versioned file per collection, apart
+// from orin-data.json (no change to conversation storage). Rules:
+// - A file that is not JSON is kept as <file>.corrupt-<time> and the collection starts empty. Startup never fails.
+// - A record that fails validation is kept unchanged in the file's "invalid" list, never deleted.
+// - A file from a newer format version is not changed: that collection is read only here.
+// - Plan limits never delete or change a record. Records past a Free limit are "held": kept, but not run.
+// - A removed workspace leaves its records in place without the reference, and turns their routines off.
+
+const LIMITS = {
+  agents: { key: 'activeAgents', on: r => r.active, label: n => `${n} active agent${n === 1 ? '' : 's'}` },
+  routines: { key: 'activeRoutines', on: r => r.enabled, label: n => `${n} active routine${n === 1 ? '' : 's'}` },
+  workflows: { key: 'savedWorkflows', on: () => true, label: n => `${n} saved workflow${n === 1 ? '' : 's'}` }
+};
+const FREE = { activeAgents: 1, activeRoutines: 1, savedWorkflows: 1 };
+const MEMORY_MAX = 100000;
+const copy = value => structuredClone(value);
+const oldestFirst = (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+
+class AutomationStore {
+  // limits(): the plan's limits ({ activeAgents, activeRoutines, savedWorkflows }, null = no limit), read at each
+  // change. workspaceExists(id): whether the main store has the workspace.
+  constructor(dir, { limits = () => FREE, workspaceExists = () => true, now = Date.now } = {}) {
+    Object.assign(this, { dir, limits, workspaceExists, now });
+    this.warnings = [];
+    this.readOnly = new Set();
+    this.data = {};
+    this.invalid = {};
+    try { for (const sub of ['executions', 'memory']) fs.mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 }); }
+    catch (error) { this.warnings.push(`The Automation folder could not be made (${error.code || 'error'}).`); }
+    for (const kind of KINDS) this.load(kind);
+  }
+
+  file(kind) { return path.join(this.dir, `${kind}.json`); }
+  load(kind) {
+    this.data[kind] = [];
+    this.invalid[kind] = [];
+    let raw;
+    try { raw = fs.readFileSync(this.file(kind), 'utf8'); }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      this.readOnly.add(kind);
+      this.warnings.push(`Automation ${kind} could not be read (${error.code || 'error'}). The file is unchanged.`);
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+      if (!parsed || parsed.format !== FORMAT(kind) || !Number.isSafeInteger(parsed.version) || parsed.version < 1 || !Array.isArray(parsed.items)) throw new Error('shape');
+    } catch {
+      const backup = `${this.file(kind)}.corrupt-${this.now()}`;
+      try { fs.renameSync(this.file(kind), backup); }
+      catch {
+        // The file stays where it is, and nothing overwrites it.
+        this.readOnly.add(kind);
+        this.warnings.push(`Automation ${kind} could not be read. The file is unchanged.`);
+        return;
+      }
+      this.warnings.push(`Automation ${kind} could not be read. A recovery copy is at ${backup}.`);
+      return;
+    }
+    if (parsed.version > VERSION) {
+      this.readOnly.add(kind);
+      this.warnings.push(`Automation ${kind} were saved by a newer version of Orin. They are kept unchanged and are read only here.`);
+      return;
+    }
+    const seen = new Set();
+    for (const item of parsed.items) {
+      try {
+        const record = validate(kind, item);
+        if (seen.has(record.id)) throw new Error('duplicate');
+        seen.add(record.id);
+        this.data[kind].push(record);
+      } catch { this.invalid[kind].push(item); }
+    }
+    if (Array.isArray(parsed.invalid)) this.invalid[kind].push(...parsed.invalid);
+    if (this.invalid[kind].length) this.warnings.push(`${this.invalid[kind].length} automation ${kind} record(s) are not valid. They are kept in ${this.file(kind)}.`);
+  }
+  save(kind) {
+    if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orin.`);
+    writeJson(this.file(kind), { format: FORMAT(kind), version: VERSION, items: this.data[kind], ...(this.invalid[kind].length ? { invalid: this.invalid[kind] } : {}) });
+  }
+
+  // Records past the plan's limit, oldest kept first. Held records stay saved and can be run again after an upgrade.
+  held(kind) {
+    const { key, on } = LIMITS[kind];
+    const limit = this.limits()?.[key];
+    if (limit == null) return new Set();
+    return new Set(this.data[kind].filter(on).sort(oldestFirst).slice(limit).map(r => r.id));
+  }
+  list(kind) {
+    const held = this.held(kind);
+    return this.data[kind].map(r => ({ ...copy(r), ...(held.has(r.id) ? { held: true } : {}) }));
+  }
+  get(kind, id) {
+    const record = this.data[kind]?.find(r => r.id === id);
+    return record ? { ...copy(record), ...(this.held(kind).has(id) ? { held: true } : {}) } : null;
+  }
+
+  check(kind, record, before = null) {
+    if (record.workspaceId && !this.workspaceExists(record.workspaceId)) throw new Error('That workspace does not exist.');
+    const agents = new Set(this.data.agents.map(a => a.id));
+    if (kind === 'routines' && !agents.has(record.agentId)) throw new Error('Choose an existing agent.');
+    if (kind === 'workflows' && record.steps.some(s => !agents.has(s.agentId))) throw new Error('Every step needs an existing agent.');
+    const { key, on, label } = LIMITS[kind];
+    const limit = this.limits()?.[key];
+    if (limit != null && on(record) && !(before && on(before)) && this.data[kind].filter(r => r.id !== record.id && on(r)).length >= limit) {
+      throw new Error(`Your plan allows ${label(limit)}. Turn one off or remove one first.`);
+    }
+  }
+  create(kind, input) {
+    const at = this.now();
+    const record = validate(kind, { ...input, id: crypto.randomUUID(), createdAt: at, updatedAt: at, detachedWorkspace: null });
+    this.check(kind, record);
+    this.data[kind].push(record);
+    this.save(kind);
+    return copy(record);
+  }
+  update(kind, id, patch) {
+    const index = this.data[kind]?.findIndex(r => r.id === id) ?? -1;
+    if (index < 0) throw new Error('Not found.');
+    const before = this.data[kind][index];
+    const merged = { ...before, ...patch, id: before.id, createdAt: before.createdAt, updatedAt: Math.max(this.now(), before.updatedAt) };
+    // Choosing a workspace again ends the detached state.
+    if (patch.workspaceId) merged.detachedWorkspace = null;
+    const record = validate(kind, merged);
+    this.check(kind, record, before);
+    this.data[kind][index] = record;
+    this.save(kind);
+    return copy(record);
+  }
+  remove(kind, id) {
+    if (!this.data[kind]?.some(r => r.id === id)) throw new Error('Not found.');
+    if (kind === 'agents' && (this.data.routines.some(r => r.agentId === id) || this.data.workflows.some(w => w.steps.some(s => s.agentId === id)))) {
+      throw new Error('Routines or workflows use this agent. Change or remove them first.');
+    }
+    this.data[kind] = this.data[kind].filter(r => r.id !== id);
+    this.save(kind);
+    if (kind === 'agents') fs.rmSync(this.memoryFile(id), { force: true });
+  }
+
+  // The workspace was removed from Orin. Records keep their settings without the reference; routines turn off.
+  detachWorkspace(workspaceId) {
+    let count = 0;
+    for (const kind of KINDS) {
+      if (this.readOnly.has(kind)) continue;
+      let changed = false;
+      this.data[kind] = this.data[kind].map(r => {
+        if (r.workspaceId !== workspaceId) return r;
+        changed = true; count++;
+        return { ...r, workspaceId: null, detachedWorkspace: workspaceId, ...(kind === 'routines' ? { enabled: false } : {}), updatedAt: Math.max(this.now(), r.updatedAt) };
+      });
+      if (changed) this.save(kind);
+    }
+    return count;
+  }
+
+  // Settings only: no execution history, no agent memory, no credentials (the formats cannot hold any).
+  export() {
+    return { format: EXPORT_FORMAT, version: VERSION, exportedAt: this.now(), ...Object.fromEntries(KINDS.map(kind => [kind, copy(this.data[kind])])) };
+  }
+  // All or nothing. Imported records get new ids, start turned off, and drop workspaces that do not exist here.
+  import(data) {
+    if (data?.format !== EXPORT_FORMAT || !Number.isSafeInteger(data.version) || data.version > VERSION) throw new Error('This is not an Orin automation export this version can read.');
+    for (const kind of KINDS) if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orin.`);
+    const at = this.now(), ids = new Map();
+    const fresh = old => { if (!ids.has(old)) ids.set(old, crypto.randomUUID()); return ids.get(old); };
+    const place = id => (id && this.workspaceExists(id) ? id : null);
+    const agents = (data.agents || []).map(a => validate('agents', { ...a, id: fresh(a?.id), workspaceId: place(a?.workspaceId), detachedWorkspace: null, active: false, createdAt: at, updatedAt: at }));
+    const known = new Set([...this.data.agents.map(a => a.id), ...agents.map(a => a.id)]);
+    const agent = old => (ids.has(old) ? ids.get(old) : known.has(old) ? old : (() => { throw new Error('An imported record names an agent that is not in the file.'); })());
+    const routines = (data.routines || []).map(r => validate('routines', { ...r, id: fresh(r?.id), agentId: agent(r?.agentId), workspaceId: place(r?.workspaceId), detachedWorkspace: null, enabled: false, createdAt: at, updatedAt: at }));
+    const workflows = (data.workflows || []).map(w => validate('workflows', { ...w, id: fresh(w?.id), workspaceId: place(w?.workspaceId), detachedWorkspace: null, steps: (w?.steps || []).map(s => ({ ...s, agentId: agent(s?.agentId) })), createdAt: at, updatedAt: at }));
+    const limit = this.limits()?.savedWorkflows;
+    if (limit != null && this.data.workflows.length + workflows.length > limit) throw new Error(`Your plan allows ${LIMITS.workflows.label(limit)}. Nothing was imported.`);
+    this.data.agents.push(...agents);
+    this.data.routines.push(...routines);
+    this.data.workflows.push(...workflows);
+    for (const kind of KINDS) this.save(kind);
+    return { agents: agents.length, routines: routines.length, workflows: workflows.length };
+  }
+
+  // Notes an agent keeps between runs: plain text, at most 100,000 characters, only for an existing agent.
+  memoryFile(agentId) { return path.join(this.dir, 'memory', `${agentId}.json`); }
+  readMemory(agentId) {
+    if (!this.data.agents.some(a => a.id === agentId)) throw new Error('Not found.');
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.memoryFile(agentId), 'utf8'));
+      return typeof saved?.text === 'string' ? saved.text : '';
+    } catch { return ''; }
+  }
+  writeMemory(agentId, text) {
+    if (!this.data.agents.some(a => a.id === agentId)) throw new Error('Not found.');
+    if (typeof text !== 'string' || text.length > MEMORY_MAX) throw new Error('Agent memory is text of at most 100,000 characters.');
+    writeJson(this.memoryFile(agentId), { format: 'orin-agent-memory', version: VERSION, text, updatedAt: this.now() });
+  }
+}
+
+module.exports = { AutomationStore, FREE };

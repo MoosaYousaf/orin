@@ -22,6 +22,19 @@ test('a locked key store refuses new credentials before persisting anything', t 
   assert.equal(fs.existsSync(file), false);
 });
 
+test('a key the Keychain cannot unlock stays saved and explains what to do', t => {
+  const file = path.join(temporary(t), 'secrets.json');
+  const keychain = { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(`sealed:${text}`), decryptString: () => { throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.'); } };
+  new Secrets(file, keychain).set('key:api', 'sk-fixture');
+  const before = fs.readFileSync(file, 'utf8');
+  const after = new Secrets(file, keychain);
+  assert.equal(after.warning, undefined);
+  assert.equal(after.get('key:api'), null);
+  assert.equal(after.has('key:api'), true, 'the saved key is kept for a later unlock');
+  assert.match(after.warning, /Always Allow.*Orin Safe Storage/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'a failed unlock changes nothing on disk');
+});
+
 test('planner rejects a missing or wrong token and a browser origin', async t => {
   const planner = new Planner({ dir: temporary(t) });
   const token = 'f'.repeat(48);

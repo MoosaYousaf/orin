@@ -3,6 +3,10 @@ const { writeJson } = require('./atomic');
 
 // API keys and MCP credentials, encrypted with the OS keychain through Electron safeStorage.
 // The file holds only ciphertext; values never go to the renderer.
+// The key for the file is the "Orin Safe Storage" Keychain item. macOS can ask again for access to it after an update
+// that changes how Orin is signed (for example, from a local build to a signed release). A denied or failed unlock
+// leaves the file unchanged and shows LOCKED once, so the user knows why a saved key seems missing.
+const LOCKED = 'Orin cannot unlock its saved API keys and connector sign-ins. This can occur after an update changes how Orin is signed. Quit and open Orin again, and choose Always Allow when macOS asks about "Orin Safe Storage". If macOS does not ask, enter the keys again in Settings.';
 class Secrets {
   constructor(file, safeStorage) {
     this.file = file;
@@ -23,7 +27,8 @@ class Secrets {
   get(key) {
     const value = this.data[key];
     if (!value) return null;
-    try { return JSON.parse(this.safe.decryptString(Buffer.from(value, 'base64'))); } catch { return null; }
+    try { return JSON.parse(this.safe.decryptString(Buffer.from(value, 'base64'))); }
+    catch { this.warning ||= LOCKED; return null; }
   }
   has(key) { return key in this.data; }
   set(key, value) {
@@ -42,4 +47,4 @@ class Secrets {
   }
 }
 
-module.exports = { Secrets };
+module.exports = { Secrets, LOCKED };

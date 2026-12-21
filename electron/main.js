@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage, nativeTheme, clipboard, nativeImage, Notification, globalShortcut, screen, session, systemPreferences, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage, nativeTheme, clipboard, nativeImage, Notification, globalShortcut, screen, session, systemPreferences, protocol, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { isUtf8 } = require('node:buffer');
@@ -50,6 +50,11 @@ const hf = require('./hf');
 const { Engine, toolPath } = require('./llama');
 const { Terminal } = require('./terminal');
 const { startExtensions } = require('./extensions');
+const { PendingDecisions } = require('./pending-decisions');
+const { AutomationStore, FREE: FREE_LIMITS } = require('./automation/store');
+const { ExecutionLog } = require('./automation/executions');
+const { Coordinator } = require('./automation/coordinator');
+const { KINDS: AUTOMATION_KINDS } = require('./automation/schema');
 const { CliUpdates, configure: configureClis } = require('./cli-updates');
 // From package.json, not from Electron: a script started with `electron <file>` reports Electron's version.
 const VERSION = require('../package.json').version;
@@ -69,7 +74,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 // One Orin at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
-let extensions;
+let extensions, decisions, automation, executions, coordinator;
 let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, fnKey, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
 
 function send(channel, value) {
@@ -77,6 +82,8 @@ function send(channel, value) {
   if (attention) noticeFor(channel, value);
   // A finished turn used part of the plan, so its limits are read again.
   if (channel === 'run-state' && !value.running) { const cli = cliOf(store.data.threads.find(t => t.id === value.threadId)?.connectionId); if (cli) limits.get(cli, { force: true }); }
+  // A finished turn can free the workspace a queued routine waits for.
+  if (channel === 'run-state' && !value.running) coordinator?.pump();
 }
 // The CLI of a connection when Orin can read its plan limits, else null.
 function cliOf(connectionId) {
@@ -113,6 +120,17 @@ function registerShortcut() {
 }
 async function checkUpdate() { update = await desktop.checkForUpdate(VERSION, undefined, require('../package.json').orinEdition === 'official'); changed(); return update; }
 const changed = () => send('changed');
+const automationKind = kind => (AUTOMATION_KINDS.includes(kind) ? kind : (() => { throw new Error('Unknown automation collection.'); })());
+// Settings, the latest executions, and any file that could not be read. Limits come from the edition's policy.
+function automationView() {
+  return {
+    ...Object.fromEntries(AUTOMATION_KINDS.map(kind => [kind, automation.list(kind)])),
+    executions: executions.list().slice(-100),
+    limits: extensions?.snapshot().limits || FREE_LIMITS,
+    readOnly: [...automation.readOnly],
+    warnings: [...automation.warnings, ...executions.warnings]
+  };
+}
 // Menu actions that change one window's layout go only to the focused window.
 const focused = action => BrowserWindow.getFocusedWindow()?.webContents.send('menu', action);
 
@@ -348,6 +366,7 @@ const handlers = {
   'workspace:remove': async id => {
     if (store.data.threads.some(t => t.workspaceId === id && runner.runs.has(t.id))) throw new Error('Stop running conversations first.');
     if (store.data.threads.some(t => t.workspaceId === id && runner.tasks.has(t.id))) throw new Error('Stop the background tasks of its conversations first.');
+    if (coordinator.usesWorkspace(id)) throw new Error('A routine runs in this workspace. Cancel it first.');
     const workspace = store.workspace(id);
     if (workspace.kind === 'chats') throw new Error('The Chats list cannot be removed.');
     const threadIds = store.data.threads.filter(t => t.workspaceId === id).map(t => t.id);
@@ -356,6 +375,9 @@ const handlers = {
     for (const thread of store.data.threads.filter(t => t.workspaceId === id)) await compare.remove(thread).catch(() => {});
     for (const threadId of threadIds) skillTrials.forgetThread(threadId);
     store.removeWorkspace(id);
+    // Routines and agents keep their settings without the workspace; routines turn off. Waiting work is canceled.
+    coordinator.forgetWorkspace(id);
+    try { automation.detachWorkspace(id); } catch (error) { console.warn('Could not update automation records:', error.message); }
     skillLibrary.forgetWorkspace(id);
     fs.rmSync(path.join(app.getPath('userData'), 'Skills', 'delivery', id), { recursive: true, force: true });
     drafts.prune(store.data.threads.map(t => t.id));
@@ -502,8 +524,26 @@ const handlers = {
     ? runner.startWithSkills(id, message) : runner.start(id, message),
   'run:stop': id => runner.stop(id),
   'run:stop-task': (id, taskId) => runner.stopTask(id, taskId),
+  // Each returns false when the request was already settled (answered in another window, ended, or expired).
   'run:approve': (approvalId, decision) => runner.answer(approvalId, decision),
   'run:answer': (questionId, answers) => runner.answer(questionId, answers),
+  // The requests that wait for the user, for a window that opened or reloaded after they were sent.
+  'decisions:pending': () => decisions.snapshot(),
+  // Agents, routines, and their executions (electron/automation). The full management screens come later; these
+  // handlers are the stable surface for them.
+  'automation:state': () => automationView(),
+  'automation:save': (kind, id, input) => {
+    const collection = automationKind(kind);
+    const record = id ? automation.update(collection, String(id), input) : automation.create(collection, input);
+    coordinator.tick();
+    return record;
+  },
+  'automation:remove': (kind, id) => { automation.remove(automationKind(kind), String(id)); coordinator.pump(); },
+  'automation:export': () => automation.export(),
+  'automation:import': data => automation.import(data),
+  'automation:run': routineId => coordinator.runNow(String(routineId)),
+  'automation:cancel': executionId => coordinator.cancel(String(executionId)),
+  'automation:resume': executionId => coordinator.resume(String(executionId)),
   'models:list': id => runner.models(id),
   'market:list': force => market.list(!!force),
   'models:hide-family': (id, hidden) => { const list = runner.hideFamily(id, hidden); changed(); return list; },
@@ -1040,10 +1080,19 @@ app.whenReady().then(() => {
     }).on('error', () => {});
   } catch { /* No watcher: the views still reload after each change made in Orin. */ }
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
-  runner = new Runner({ store, secrets, mcp, send, audit, files, limits, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  decisions = new PendingDecisions({ send });
+  runner = new Runner({ store, secrets, mcp, send, audit, files, limits, decisions, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });
   planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } } });
   runner.planner = planner;
+  // Automation keeps its own files in Automation/, apart from orin-data.json. A file that cannot be read never stops
+  // the launch (see electron/automation/store.js).
+  const automationDir = path.join(app.getPath('userData'), 'Automation');
+  automation = new AutomationStore(automationDir, { limits: () => extensions?.snapshot().limits || FREE_LIMITS, workspaceExists: id => store.data.workspaces.some(w => w.id === id) });
+  executions = new ExecutionLog(path.join(automationDir, 'executions'));
+  coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send });
+  runner.automation = coordinator;
+  coordinator.recover();
   market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id), fixture: devEnv('ORIN_MARKET_FIXTURE') });
   // Chats used to run read-only whatever their saved access mode said. Once, they move to Ask first (or the closest mode
   // of their provider), so no old chat gets more access than before without a prompt.
@@ -1151,6 +1200,8 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });
   ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(); });
   extensions = startExtensions({ ipcMain, assertSender, changed });
+  // Scheduled routines start after the edition's limits are known.
+  coordinator.start({ powerMonitor });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Orin', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { label: 'Import Conversation…', click: () => focused('import') }, { type: 'separator' }, { role: 'close' }] },
@@ -1195,5 +1246,9 @@ app.on('before-quit', event => {
     if ((win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) !== 0) { event.preventDefault(); return; }
     quitConfirmed = true;
   }
+  // Routine executions that still run are saved as interrupted; nothing restarts them at the next launch.
+  coordinator?.close();
+  // Live approvals and questions end with their default answer (deny, or skipped). None is saved for the next launch.
+  decisions?.close('shutdown');
   extensions?.dispose();
   terminal?.closeAll(); speech?.cancel(); engine?.close(); runner?.stopAll(); planner?.close(); mcp?.closeAll(); store?.flush(); try { drafts?.flush(); } catch {} });

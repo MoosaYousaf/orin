@@ -8,7 +8,7 @@ The public checkout builds with the existing npm scripts. `electron/edition.js` 
 
 An official build can replace those two entry points in a separate staging tree. Keep private modules out of the public checkout. No environment variable, user setting, renderer argument, downloaded script or filesystem search selects an edition. Bundled code is trusted application code and can be inspected by customers. This boundary organizes distribution, it cannot guarantee secrecy of shipped code.
 
-Private packaging, account authentication, payment handling, license verification, automation storage and actual agent operations are separate work. The public checkout has no Pro activation path.
+Private packaging, account authentication, payment handling and license verification are separate work. The public checkout has the automation formats, basic agents and routines, their execution lifecycle, and the Free limits (see [Architecture → Automation](ARCHITECTURE.md#automation)). The automation store reads the limits from the edition policy at each change. Its check and write run in one synchronous call, so two windows cannot both take the last slot. The public checkout has no Pro activation path.
 
 ## Main process
 

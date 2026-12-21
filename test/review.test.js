@@ -44,10 +44,10 @@ test('review: Stop resolves approvals and questions without running the tool', a
       runner.runs.set(thread.id, { controller: new AbortController() });
       const draft = new Draft(); draft.tool({ id: 'call', name: tool.qualified });
       const pending = runner.toolCaller(thread.id, [tool], draft)('call', tool.qualified, { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] });
-      assert.equal(runner.approvals.size, 1);
+      assert.equal(runner.decisions.entries.size, 1);
       runner.stop(thread.id);
       await pending;
-      assert.equal(runner.approvals.size, 0);
+      assert.equal(runner.decisions.entries.size, 0);
     }
     assert.equal(calls, 0);
     const allowed = runner.ask(thread.id, { name: 'Command', server: 'Fake' });

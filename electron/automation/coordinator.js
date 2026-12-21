@@ -1,0 +1,290 @@
+const crypto = require('node:crypto');
+const spend = require('../spend');
+const { planUse } = require('../overseer');
+const { Slots } = require('./queue');
+const { LIVE } = require('./executions');
+
+// Runs routines through the normal Runner, one conversation per execution, so a routine reply looks and behaves like
+// any other reply. The coordinator adds what a person at the keyboard otherwise does:
+// - Durable executions (executions.js): the record is written before each step, keyed so that one scheduled time runs
+//   at most once, also after a restart.
+// - Order and locks (queue.js): one automated execution per workspace, one per provider, never next to a running
+//   conversation or background task in the same workspace.
+// - Budget before dispatch: an API connection at its monthly spend limit, or a CLI plan that Orin reads as exhausted,
+//   blocked, or at 90 % or more, pauses the execution. Unknown plan usage does not pause it: the user chose this model,
+//   the same as for a message they send.
+// - Approvals: a request from a scheduled execution waits up to the routine's approvalMinutes ('pause') or is denied at
+//   once ('stop'). Either way, when nobody answered, the run stops and the execution pauses for review.
+// - Restart: work that was in progress is "interrupted" and never started again automatically, because an action
+//   outside Orin may already have happened. Queued work never started, so it still runs (a skipped schedule time
+//   older than the grace period is canceled instead).
+
+const GRACE_MS = 10 * 60 * 1000;
+const TICK_MS = 60 * 1000;
+const PLAN_CEILING = 90;
+const OPEN = ['queued', 'starting', 'running', 'waiting', 'paused'];
+const REVIEW = 'Review its conversation before you run it again.';
+const PAUSED = 'Review its conversation, then resume or cancel it.';
+
+// The latest scheduled time at or before now, in local time for daily and weekly schedules. Interval schedules count
+// from anchor (the routine's creation time).
+function latestOccurrence(schedule, anchor, now) {
+  if (schedule?.kind === 'interval') {
+    const step = schedule.minutes * 60 * 1000;
+    return now < anchor + step ? null : anchor + Math.floor((now - anchor) / step) * step;
+  }
+  if (schedule?.kind !== 'daily' && schedule?.kind !== 'weekly') return null;
+  const [hour, minute] = schedule.at.split(':').map(Number);
+  const today = new Date(now);
+  for (let back = 0; back <= 7; back++) {
+    const at = new Date(today.getFullYear(), today.getMonth(), today.getDate() - back, hour, minute).getTime();
+    if (at > now || (schedule.kind === 'weekly' && new Date(at).getDay() !== schedule.day)) continue;
+    return at;
+  }
+  return null;
+}
+
+class Coordinator {
+  // automation: AutomationStore. log: ExecutionLog. store: the main store (threads, workspaces, spend). limits: plan usage
+  // (electron/limits.js), optional. decisions: PendingDecisions, so the coordinator sees approvals of its runs.
+  constructor({ automation, log, runner, store, limits = null, decisions = null, send = () => {}, now = Date.now, perProvider = 1 }) {
+    Object.assign(this, { automation, log, runner, store, limits, decisions, send, now });
+    this.slots = new Slots({ perProvider });
+    this.threads = new Map(); // live thread id -> execution id
+    this.pausing = new Map(); // execution id -> reason; the run stops, then the execution pauses
+    this.canceling = new Set();
+    this.closed = false;
+    this.pumping = null;
+    this.again = false;
+    this.timer = null;
+    this.unsubscribe = decisions ? decisions.subscribe((type, entry, record) => this.onDecision(type, entry, record)) : null;
+  }
+
+  set(id, patch) {
+    const record = this.log.update(id, patch);
+    this.send('automation-changed', { executionId: id, state: record.state });
+    return record;
+  }
+  owns(threadId) { return this.threads.has(threadId); }
+  active(routineId) { return this.log.list({ states: OPEN, source: routineId }).length > 0; }
+  // A conversation or background task of the user's runs in this workspace.
+  busy(workspaceId) {
+    const inWorkspace = id => !this.owns(id) && this.store.data.threads.find(t => t.id === id)?.workspaceId === workspaceId;
+    return [...this.runner.runs.keys()].some(inWorkspace) || [...this.runner.tasks.keys()].some(inWorkspace);
+  }
+  // An execution holds or waits for this workspace.
+  usesWorkspace(workspaceId) { return this.slots.holds(workspaceId) || this.log.list({ states: [...LIVE] }).some(e => e.workspaceId === workspaceId); }
+
+  submit(routine, trigger, key = `${routine.id}@${trigger.scheduledFor}`) {
+    const agent = this.automation.get('agents', routine.agentId);
+    return this.log.create({ key, source: { kind: 'routine', id: routine.id }, workspaceId: routine.workspaceId, connectionId: agent?.connectionId || null, model: agent?.model || '', trigger });
+  }
+  // The user's "Run now". A routine that is turned off can still run by hand; its agent must be on.
+  runNow(routineId) {
+    const routine = this.automation.get('routines', routineId);
+    if (!routine) throw new Error('Routine not found.');
+    if (routine.held) throw new Error('This routine is past your plan limit. Turn another routine off first.');
+    if (!routine.workspaceId) throw new Error('Choose a workspace for this routine first.');
+    if (this.active(routineId)) throw new Error('This routine is already queued, running, or paused.');
+    const { record } = this.submit(routine, { kind: 'manual' }, `${routineId}@manual-${crypto.randomUUID()}`);
+    this.pump();
+    return record;
+  }
+
+  // Scheduled times that are due now. A time at or before the routine's last change never runs, so a new or edited
+  // routine does not start for a time that already passed. missed 'skip' runs a time only within the grace period;
+  // 'once' runs the latest missed time once. A routine that still has open work skips the new time.
+  tick(now = this.now()) {
+    if (this.closed) return [];
+    const queued = [];
+    for (const routine of this.automation.list('routines')) {
+      try { const record = this.due(routine, now); if (record) queued.push(record); }
+      catch (error) { console.warn('A routine could not be scheduled:', error.message); }
+    }
+    if (queued.length) this.pump();
+    return queued;
+  }
+  // The new execution for the routine's latest due time, or null.
+  due(routine, now) {
+    if (!routine.enabled || routine.held || !routine.workspaceId || routine.schedule.kind === 'manual') return null;
+    const agent = this.automation.get('agents', routine.agentId);
+    if (!agent?.active || agent.held) return null;
+    const at = latestOccurrence(routine.schedule, routine.createdAt, now);
+    if (at == null || at <= routine.updatedAt || (routine.missed === 'skip' && now - at > GRACE_MS)) return null;
+    if (this.log.byKey(`${routine.id}@${at}`) || this.active(routine.id)) return null;
+    const { record, duplicate } = this.submit(routine, { kind: 'schedule', scheduledFor: at });
+    return duplicate ? null : record;
+  }
+  start({ powerMonitor } = {}) {
+    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer.unref?.();
+    // After the Mac wakes, times missed during sleep follow the routine's missed setting.
+    powerMonitor?.on('resume', () => this.tick());
+    this.tick();
+  }
+
+  // Starts queued executions, oldest first, while their workspace and provider are free. Calls during a pass run one
+  // more pass after it.
+  pump() {
+    if (this.closed) return Promise.resolve();
+    this.again = true;
+    if (this.pumping) return this.pumping;
+    this.pumping = (async () => {
+      while (this.again && !this.closed) {
+        this.again = false;
+        for (const execution of this.log.list({ states: ['queued'] })) {
+          if (this.closed) return;
+          await this.consider(execution).catch(error => { if (this.log.get(execution.id)?.state === 'queued') this.set(execution.id, { state: 'failed', reason: error.message }); });
+        }
+      }
+    })().finally(() => {
+      this.pumping = null;
+      // A call that came after the last pass but before this point still gets its pass.
+      if (this.again && !this.closed) this.pump();
+    });
+    return this.pumping;
+  }
+  async consider(execution) {
+    const routine = this.automation.get('routines', execution.source?.id);
+    const agent = routine && this.automation.get('agents', routine.agentId);
+    const scheduled = execution.trigger.kind === 'schedule';
+    const reason = !routine ? 'The routine was removed.' : !agent ? 'The agent was removed.' : !routine.workspaceId ? 'The routine has no workspace.'
+      : routine.held || agent.held ? 'This routine or its agent is past your plan limit.' : !agent.active ? 'The agent is turned off.'
+      : scheduled && !routine.enabled ? 'The routine was turned off.' : null;
+    if (reason) { this.set(execution.id, { state: 'canceled', reason }); return; }
+    const claim = { workspaceId: routine.workspaceId, provider: agent.connectionId };
+    if (!this.slots.free(claim) || this.busy(routine.workspaceId)) return;
+    const blocked = await this.budget(agent);
+    if (this.closed || this.log.get(execution.id)?.state !== 'queued') return;
+    if (blocked) { this.set(execution.id, { state: 'paused', reason: `${blocked} Resume it when there is room.` }); return; }
+    if (!this.slots.take(execution.id, claim)) return;
+    this.dispatch(this.log.get(execution.id), routine, agent).catch(error => console.warn('A routine execution could not be saved:', error.message));
+  }
+  async budget(agent) {
+    const { connection, preset } = this.runner.resolve(agent.connectionId);
+    if (preset.kind !== 'cli') return spend.over(this.store.data, connection) ? `${connection.name} reached its monthly spend limit.` : null;
+    if (!this.limits?.supports(preset.cli)) return null;
+    const reading = await this.limits.get(preset.cli).catch(() => null);
+    if (reading?.blocked || reading?.status === 'exhausted') return `${connection.name} plan usage is at its limit.`;
+    const used = planUse(reading, agent.model);
+    return used != null && used >= PLAN_CEILING ? `${connection.name} plan usage is at ${Math.round(used)} %.` : null;
+  }
+
+  async dispatch(execution, routine, agent) {
+    const id = execution.id;
+    let threadId = null;
+    try {
+      // "starting" is saved before the conversation exists, so a crash here is found at the next launch.
+      this.set(id, { state: 'starting', workspaceId: routine.workspaceId, connectionId: agent.connectionId, model: agent.model, attempts: execution.attempts + 1 });
+      const resumed = execution.threadId && this.store.data.threads.some(t => t.id === execution.threadId);
+      threadId = resumed ? execution.threadId
+        : this.store.addThread(routine.workspaceId, { title: routine.name.slice(0, 64), connectionId: agent.connectionId, model: '', effort: '', mode: agent.mode, automation: { routineId: routine.id, executionId: id } }).id;
+      this.threads.set(threadId, id);
+      this.set(id, { threadId });
+      this.runner.setThreadSettings(threadId, { connectionId: agent.connectionId, model: agent.model, effort: agent.effort, mode: agent.mode });
+      const text = resumed ? 'Continue the task. Earlier, Orin paused it for review.' : agent.instructions ? `${agent.instructions}\n\n${routine.prompt}` : routine.prompt;
+      this.runner.start(threadId, { text });
+      this.set(id, { state: 'running' });
+    } catch (error) {
+      this.threads.delete(threadId);
+      this.slots.release(id);
+      if (!this.closed) this.set(id, { state: 'failed', reason: error.message });
+      this.pump();
+      return;
+    }
+    this.finish(id, await this.runner.done(threadId));
+  }
+  finish(id, reply) {
+    const execution = this.log.get(id);
+    if (execution) this.threads.delete(execution.threadId);
+    this.slots.release(id);
+    const pause = this.pausing.get(id);
+    this.pausing.delete(id);
+    const canceled = this.canceling.delete(id);
+    if (this.closed || !execution || !LIVE.has(execution.state)) return;
+    if (canceled) this.set(id, { state: 'canceled', reason: 'Canceled.' });
+    else if (pause) this.set(id, { state: 'paused', reason: pause });
+    else if (!reply) this.set(id, { state: 'canceled', reason: 'The run stopped before a reply.' });
+    else if (reply.error) this.set(id, { state: 'failed', reason: String(reply.error).slice(0, 500) });
+    else if (reply.stopped) this.set(id, { state: 'canceled', reason: 'The run was stopped.' });
+    else this.set(id, { state: 'completed', reason: '' });
+    this.pump();
+  }
+
+  // Runner asks for this when one of the coordinator's conversations opens an approval or a question.
+  decisionContext(threadId) {
+    const id = this.threads.get(threadId);
+    const execution = id && this.log.get(id);
+    if (!execution) return {};
+    const routine = this.automation.get('routines', execution.source?.id);
+    // A run the user started or resumed has a person to answer; a scheduled run follows the routine's setting.
+    const policy = execution.trigger.kind === 'manual' || execution.attempts > 1 ? 'pause' : routine?.approvals || 'pause';
+    return { executionId: id, unattended: { policy }, expiresAt: this.now() + (routine?.approvalMinutes || 1440) * 60 * 1000 };
+  }
+  onDecision(type, entry, record) {
+    const id = entry.executionId;
+    const execution = id && !this.closed && this.log.get(id);
+    if (!execution || !LIVE.has(execution.state)) return;
+    if (type === 'open') { if (execution.state === 'running') this.set(id, { state: 'waiting' }); return; }
+    this.log.noteDecision(id, { kind: record.kind, tool: record.tool, server: record.server, outcome: record.outcome, at: record.settledAt });
+    if (record.outcome === 'expired' || record.outcome === 'unattended') {
+      this.pausing.set(id, record.outcome === 'expired'
+        ? `A request waited longer than the routine allows. ${PAUSED}`
+        : `The routine needed an approval and is set to stop. ${PAUSED}`);
+      // Not inside the tool call that asked: the stop runs after it returns the denial.
+      setImmediate(() => this.runner.stop(execution.threadId));
+    } else if (execution.state === 'waiting' && ![...(this.decisions?.entries.values() || [])].some(e => e.executionId === id)) {
+      this.set(id, { state: 'running' });
+    }
+  }
+
+  cancel(id) {
+    const execution = this.log.get(id);
+    if (!execution) throw new Error('Execution not found.');
+    if (execution.state === 'queued' || execution.state === 'paused') { this.set(id, { state: 'canceled', reason: 'Canceled.' }); this.pump(); return true; }
+    if (!LIVE.has(execution.state)) return false;
+    this.canceling.add(id);
+    this.runner.stop(execution.threadId);
+    return true;
+  }
+  // A paused execution goes back in the queue. It continues in its own conversation when that still exists.
+  resume(id) {
+    const execution = this.log.get(id);
+    if (execution?.state !== 'paused') throw new Error('Only a paused execution can resume.');
+    if (execution.threadId && this.runner.runs.has(execution.threadId)) throw new Error('Its conversation is running. Wait for it to finish.');
+    this.set(id, { state: 'queued', reason: '' });
+    this.pump();
+    return this.log.get(id);
+  }
+  // The workspace was removed: work that waits for it ends.
+  forgetWorkspace(workspaceId) {
+    for (const execution of this.log.list({ states: ['queued', 'paused'] })) {
+      if (execution.workspaceId === workspaceId) this.set(execution.id, { state: 'canceled', reason: 'The workspace was removed.' });
+    }
+  }
+
+  // At launch, before anything runs.
+  recover() {
+    const interrupted = this.log.recover(`Orin stopped during this execution. ${REVIEW}`);
+    for (const execution of this.log.list({ states: ['queued'] })) {
+      const routine = this.automation.get('routines', execution.source?.id);
+      if (execution.trigger.kind === 'schedule' && routine?.missed !== 'once' && this.now() - execution.trigger.scheduledFor > GRACE_MS) {
+        try { this.log.update(execution.id, { state: 'canceled', reason: 'Orin was closed at the scheduled time.' }); } catch {}
+      }
+    }
+    return interrupted;
+  }
+  // At quit. Runs that are still going are interrupted; nothing restarts them.
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    clearInterval(this.timer);
+    this.unsubscribe?.();
+    // A failed write must not stop the rest of the quit (conversations are saved after this).
+    for (const execution of this.log.list({ states: [...LIVE] })) {
+      try { this.log.update(execution.id, { state: 'interrupted', reason: `Orin quit during this execution. ${REVIEW}` }); } catch {}
+    }
+  }
+}
+
+module.exports = { Coordinator, latestOccurrence, GRACE_MS, PLAN_CEILING };
