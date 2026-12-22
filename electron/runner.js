@@ -21,7 +21,7 @@ const { attachmentBlock, mediaType } = require('./files');
 const overseer = require('./overseer');
 const { PendingDecisions } = require('./pending-decisions');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
-const { PLANNER_PROMPT, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
+const { PLANNER_PROMPT, PLANNER_TOOLS, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
 const codexServer = require('./providers/codex-server');
 // CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
 const CONNECTOR_CLIS = new Set(['claude', 'codex', 'agy']);
@@ -370,7 +370,7 @@ class Runner {
           if (!this.planner) throw new Error('The Overseer is not available.');
           if (!claude && !codexPlanner) throw new Error('The Overseer plans on Claude Code, Codex, or an API or local model. Choose one of those models.');
           plannerServer = await this.planner.connector(await this.planner.ensure(threadId), { codex: codexPlanner });
-          common.thread = thread = claude ? { ...thread, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
+          common.thread = thread = claude ? { ...thread, tools: PLANNER_TOOLS, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
         const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, compact: compact != null });
         const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};

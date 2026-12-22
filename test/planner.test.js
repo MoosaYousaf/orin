@@ -50,6 +50,7 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
     runner.start(thread.id, { text: 'Add engineer.txt' });
     await end;
     const log = store.thread(thread.id).messages.at(-1).parts.map(p => p.text).join('');
+    assert.match(log, /tools=AskUserQuestion,ToolSearch\n/);
     assert.match(log, /disallowed=Edit,Write,MultiEdit,NotebookEdit,Bash,Read,Grep,Glob,LS,Task,WebFetch/);
     assert.match(log, /allowed=mcp__orin\n/);
     assert.match(log, /timeout=2700000/);

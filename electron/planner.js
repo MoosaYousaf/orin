@@ -19,6 +19,10 @@ const { writeJson } = require('./atomic');
 
 // Orin's planner tools run without a permission prompt in every access mode (non-Ask modes refuse prompts).
 const PLANNER_ALLOWED = ['mcp__orin'];
+// The only built-in Claude Code tools a planner gets: questions to the user, and the search that loads the user's own
+// connectors. An allow list, because Claude Code adds tools: Workflow (many agents), SendMessage (other sessions), cron
+// jobs, and WebSearch all work outside Orin's budgets and review. PLANNER_DISALLOWED stays as a second guard.
+const PLANNER_TOOLS = ['AskUserQuestion', 'ToolSearch'];
 const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
 const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20 };
 const RANK = { fast: 0, mid: 1, top: 2 };
@@ -489,4 +493,4 @@ class Planner {
   }
 }
 
-module.exports = { Planner, PLANNER_PROMPT, CODEX_PLANNER_RULE, PLANNER_DISALLOWED, PLANNER_ALLOWED, DEFAULTS, WAIT_MS, weekUse };
+module.exports = { Planner, PLANNER_PROMPT, CODEX_PLANNER_RULE, PLANNER_TOOLS, PLANNER_DISALLOWED, PLANNER_ALLOWED, DEFAULTS, WAIT_MS, weekUse };
