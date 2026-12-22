@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    runs-on: macos-26-intel
-    timeout-minutes: 20
+    runs-on: macos-15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,6 +25,7 @@ jobs:
       - run: npm ci
       # Without tmux and the native addon, the terminal and Fn key tests skip.
       - run: brew install tmux
+        timeout-minutes: 3
       - run: node scripts/build-fn.cjs
       - run: npm test
       - name: Require the tools that tests skip without
