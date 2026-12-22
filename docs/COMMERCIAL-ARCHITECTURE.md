@@ -23,6 +23,9 @@ The context supports these registrations during startup only.
 | `action(id, requirement, handle)` | Register one operation as `extension:<id>`. Use a known capability, resource or explicit `free` requirement. |
 | `settingsPage(id)` | Enable a matching, bundled Settings destination. |
 | `invoke(id, ...args)` | Dispatch an operation internally after setup using the same policy as IPC. |
+| `secrets.get(key)`, `secrets.set(key, value)` | Keep the module's own values encrypted through the Keychain. Main stores each one as `extension:<key>`; other saved keys are out of reach. |
+| `background(job, { delay, every })` | Run a check now or after a delay, then on a timer. It follows **Connect automatically** and stops on abort. |
+| `openExternal(url)` | Open an https link in the browser. |
 | `signal` | Observe the shutdown AbortSignal in long-running work. |
 | `changed()` | Notify windows through the existing state refresh event. |
 

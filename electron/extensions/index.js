@@ -2,7 +2,28 @@ const loadEdition = require('../edition');
 const { createPolicy } = require('../capabilities');
 const { registry } = require('./contracts');
 
-function startExtensions({ ipcMain, assertSender, changed, load = loadEdition }) {
+// What an official module can use of the app: its own encrypted values, background checks that follow the
+// "Connect automatically" setting, and the browser for https links. Without a host (tests), nothing is stored or run.
+function hostServices({ secrets, backgroundChecks, openExternal } = {}, signal) {
+  const own = key => {
+    if (typeof key !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(key)) throw new Error('Invalid secret name.');
+    return 'extension:' + key;
+  };
+  return {
+    secrets: Object.freeze({
+      get: key => secrets?.get(own(key)) ?? null,
+      set: (key, value) => { if (!secrets) throw new Error('Secure storage is unavailable.'); secrets.set(own(key), value); }
+    }),
+    background: (job, options) => backgroundChecks?.add(() => { if (!signal.aborted) job(); }, options),
+    openExternal: url => {
+      const link = new URL(url);
+      if (link.protocol !== 'https:' || link.username || link.password) throw new Error('Unsupported web link.');
+      return openExternal?.(link.href);
+    }
+  };
+}
+
+function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdition }) {
   const entries = registry();
   const installed = [];
   const controller = new AbortController();
@@ -27,7 +48,7 @@ function startExtensions({ ipcMain, assertSender, changed, load = loadEdition })
     const { edition } = extension;
     if (!['community', 'official'].includes(edition)) throw new Error('Unknown build edition.');
     if (typeof extension.register !== 'function') throw new Error('Missing extension registration.');
-    const result = extension.register(Object.freeze({ ...entries.api, invoke, changed, signal: controller.signal }));
+    const result = extension.register(Object.freeze({ ...entries.api, ...hostServices(host, controller.signal), invoke, changed, signal: controller.signal }));
     if (result?.then) {
       Promise.resolve(result).catch(() => {});
       throw new Error('Extension registration must be synchronous.');

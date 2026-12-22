@@ -126,3 +126,29 @@ test('renderer exposes only explicitly registered bundled settings pages', async
   assert.deepEqual(await settingsPages(['account'], async () => ({ pages: [page, page] })), []);
   assert.deepEqual(await settingsPages(['account'], async () => { throw Error('load'); }), []);
 });
+
+test('an official module gets only its own secrets, gated background work, and https links', () => {
+  const stored = new Map([['key:openai', 'sk-1']]), jobs = [], opened = [];
+  let api, ran = 0;
+  const host = startExtensions({
+    ipcMain: { handle() {}, removeHandler() {} }, assertSender() {}, changed() {},
+    host: {
+      secrets: { get: k => stored.get(k), set: (k, v) => stored.set(k, v) },
+      backgroundChecks: { add: (job, options) => jobs.push([job, options]) },
+      openExternal: url => opened.push(url)
+    },
+    load: () => ({ edition: 'official', register(ctx) { api = ctx; ctx.background(() => ran++, { delay: 5, every: 10 }); } })
+  });
+  api.secrets.set('license', { a: 1 });
+  assert.deepEqual(stored.get('extension:license'), { a: 1 });
+  assert.deepEqual(api.secrets.get('license'), { a: 1 });
+  assert.throws(() => api.secrets.get('key:openai'), /Invalid secret name/);
+  api.openExternal('https://example.com/a');
+  for (const url of ['http://example.com', 'file:///etc/passwd', 'https://u:p@example.com']) assert.throws(() => api.openExternal(url), /Unsupported/);
+  assert.deepEqual(opened, ['https://example.com/a']);
+  assert.deepEqual(jobs[0][1], { delay: 5, every: 10 });
+  jobs[0][0]();
+  host.dispose();
+  jobs[0][0]();
+  assert.equal(ran, 1);
+});

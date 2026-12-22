@@ -1210,7 +1210,7 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id); });
   ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });
   ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(); });
-  extensions = startExtensions({ ipcMain, assertSender, changed });
+  extensions = startExtensions({ ipcMain, assertSender, changed, host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url) } });
   // Scheduled routines start after the edition's limits are known.
   coordinator.start({ powerMonitor });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
