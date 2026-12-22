@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X, ChevronLeft, ChevronRight, Eye, Copy, Check, Download, ExternalLink, FolderOpen } from 'lucide-react';
-import { useStore, getState, set, call, toast } from '../store.js';
+import { useStore, set, call, toast } from '../store.js';
+import { useModal } from '../focus.js';
 import { ThreadContext, fileIcon, formatSize, previewKind, SnippetPreview, KIND, ext } from './Files.jsx';
 import { attachmentSize } from './Attachments.jsx';
 
@@ -11,8 +12,7 @@ export function Viewer() {
   return viewer ? <ThreadContext.Provider value={viewer.threadId}><ViewerBody viewer={viewer} /></ThreadContext.Provider> : null;
 }
 
-// Focus goes back to the tile that opened the viewer.
-const close = () => { const back = getState().viewer?.back; set({ viewer: null }); back?.isConnected && back.focus(); };
+const close = () => set({ viewer: null });
 
 function ViewerBody({ viewer }) {
   const { threadId, files, index } = viewer;
@@ -28,7 +28,9 @@ function ViewerBody({ viewer }) {
   }, [threadId, file.path, file.data]);
   // Reads the store, so two quick key presses move two files.
   const go = step => set(s => ({ viewer: s.viewer && { ...s.viewer, index: (s.viewer.index + step + files.length) % files.length } }));
-  useEffect(() => { box.current?.focus(); }, []);
+  // The viewer itself starts with the focus, so ← and → work at once. It goes back to the tile that opened the viewer.
+  useLayoutEffect(() => { box.current.focus(); }, []);
+  useModal(box, close, { back: viewer.back });
   const onKey = e => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     if (files.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); go(e.key === 'ArrowLeft' ? -1 : 1); }
@@ -84,7 +86,9 @@ function Content({ view, file, threadId }) {
   if (!view) return <div className="viewer-note muted">Loading…</div>;
   if (view.kind === 'image') return (
     <div className={`viewer-scroll ${zoom ? 'zoom' : ''}`}>
-      <img className="viewer-image" src={view.data} alt={file.name || 'Attached image'} onClick={() => setZoom(!zoom)} title={zoom ? 'Fit to window' : 'Actual size'} />
+      <button className="viewer-zoom" aria-pressed={zoom} aria-label={`${file.name || 'Attached image'}, actual size`} title={zoom ? 'Fit to window' : 'Actual size'} onClick={() => setZoom(!zoom)}>
+        <img className="viewer-image" src={view.data} alt="" />
+      </button>
     </div>
   );
   if (view.kind === 'pdf') return view.url ? <div className="viewer-page pdf"><iframe src={view.url} title={file.name} /></div> : <PdfFrame data={view.data} name={file.name} />;

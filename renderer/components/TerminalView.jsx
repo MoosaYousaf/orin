@@ -26,6 +26,9 @@ export default function TerminalView() {
   const [ended, setEnded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [chosen, setChosen] = useState(null);
+  // VoiceOver reads the terminal through a text copy that xterm makes only when it is needed.
+  const reader = useStore(s => !!s.app.desktop?.screenReader);
+  useEffect(() => { if (termRef.current) termRef.current.options.screenReaderMode = reader; }, [reader]);
 
   const split = guard(async direction => {
     try { await call('terminal:split', direction); setChosen(null); }
@@ -66,8 +69,10 @@ export default function TerminalView() {
   useEffect(() => {
     setError(''); setEnded(false);
     const css = getComputedStyle(document.documentElement);
-    const term = new Terminal({ fontFamily: css.getPropertyValue('--mono').trim(), fontSize: 13, lineHeight: 1.2, theme: theme(), cursorBlink: true, macOptionIsMeta: true, macOptionClickForcesSelection: true, scrollback: 5000 });
+    const term = new Terminal({ fontFamily: css.getPropertyValue('--mono').trim(), fontSize: 13, lineHeight: 1.2, theme: theme(), cursorBlink: true, macOptionIsMeta: true, macOptionClickForcesSelection: true, scrollback: 5000, minimumContrastRatio: 4.5, screenReaderMode: !!getState().app.desktop?.screenReader });
     termRef.current = term;
+    // Tab belongs to the shell. Control+Tab goes to the View menu, which moves the focus out of the terminal.
+    term.attachCustomKeyEventHandler(e => !(e.key === 'Tab' && e.ctrlKey));
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(box.current);

@@ -36,3 +36,26 @@ test('styles: focus mode replies start at the left edge', () => {
   const bad = rules.filter(r => r.selector.split(',').some(s => s.trim() === '.app.focus .msg.assistant') && /padding-left/.test(r.body));
   assert.deepEqual(bad.map(r => r.selector), []);
 });
+
+// WCAG 2.2 AA: 4.5:1 for text and 3:1 for the border that shows where a field is, on each surface that carries them.
+// Hover and selection are translucent layers, so the test mixes them over the surface first.
+const block = css.split('@media (prefers-color-scheme: dark)');
+const tokens = text => Object.fromEntries([...text.slice(text.indexOf(':root')).split('}')[0].matchAll(/--([\w-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]));
+const light = tokens(block[0]), dark = { ...light, ...tokens(block[1]) };
+const rgba = value => (value.startsWith('#') ? [1, 3, 5].map(i => Number.parseInt(value.slice(i, i + 2), 16)) : value.match(/[\d.]+/g).map(Number));
+const over = (top, base) => { const [r, g, b, a = 1] = rgba(top); return [r, g, b].map((v, i) => v * a + base[i] * (1 - a)); };
+const luminance = color => { const [r, g, b] = color.map(v => (v / 255 <= .04045 ? v / 255 / 12.92 : ((v / 255 + .055) / 1.055) ** 2.4)); return .2126 * r + .7152 * g + .0722 * b; };
+const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)]; return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+
+for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme} text and field borders have enough contrast`, () => {
+  const plain = ['bg', 'sidebar', 'surface', 'raised', 'user', 'code'].map(name => [name, rgba(t[name])]);
+  const layered = ['bg', 'raised'].flatMap(name => ['hover', 'selected'].map(layer => [`${layer} on ${name}`, over(t[layer], rgba(t[name]))]));
+  const low = [];
+  const check = (name, color, surfaces, least) => { for (const [where, surface] of surfaces) { const ratio = contrast(color, surface); if (ratio < least) low.push(`${name} on ${where}: ${ratio.toFixed(2)}`); } };
+  for (const name of ['text', 'text-2', 'text-3', 'danger', 'success', 'warning']) check(name, rgba(t[name]), [...plain, ...layered], 4.5);
+  check('danger', rgba(t.danger), [['its own tint', over(`rgba(${rgba(t.danger)}, .08)`, rgba(t.bg))]], 4.5);
+  check('on-accent', rgba(t['on-accent']), [['accent', rgba(t.accent)], ['accent-hover', rgba(t['accent-hover'])]], 4.5);
+  check('white', [255, 255, 255], [['danger-fill', rgba(t['danger-fill'])]], 4.5);
+  for (const name of ['field', 'accent']) check(name, rgba(t[name]), plain.filter(([where]) => ['bg', 'surface', 'raised'].includes(where)), 3);
+  assert.deepEqual(low, []);
+});

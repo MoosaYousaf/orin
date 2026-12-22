@@ -1,6 +1,7 @@
 import { reference } from '../electron/artifacts.mjs';
 import { artifactStream, panelSize, selectedEntry } from './artifact-state.mjs';
 import { useSyncExternalStore } from 'react';
+import { moveArea } from './focus.js';
 import { LAYOUTS, equal, place, removeSlot, choose } from './layouts.mjs';
 
 export { equal };
@@ -325,6 +326,8 @@ export function start() {
   call('decisions:pending').then(list => list.forEach(add)).catch(toast).finally(() => { ended = null; });
   api.on('open-thread', id => guard(openThread)(id));
   api.on('menu', action => {
+    if (action === 'next-area') moveArea(1);
+    if (action === 'previous-area') moveArea(-1);
     if (action === 'settings') setUi({ settings: 'models' });
     if (action === 'new-thread') guard(newThread)();
     if (action === 'sidebar') setUi({ sidebar: !state.ui.sidebar });

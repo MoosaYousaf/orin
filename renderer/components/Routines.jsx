@@ -120,8 +120,8 @@ export function Routines() {
         {manual && !routine.enabled ? null : <span className={`status ${routine.nextAt ? 'ok' : 'off'}`}><i />{routine.enabled ? 'On' : 'Off'}</span>}
         <button className="btn sm" disabled={locked || active || !!why} onClick={() => action(() => call('automation:run', routine.id))}>Run now</button>
         {manual && !routine.enabled ? null : <button className="btn sm" disabled={locked} onClick={() => action(() => call('automation:save', 'routines', routine.id, { enabled: !routine.enabled }))}>{routine.enabled ? 'Turn off' : 'Turn on'}</button>}
-        <button className="icon-btn sm" title="Edit routine" disabled={locked} onClick={() => setEditing(routine)}><Pencil size={13} /></button>
-        <button className="icon-btn sm" title="Delete routine" disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${routine.name}?`, message: `This deletes the routine${active ? ' and cancels its open run' : ''}. Its conversations stay.`, confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'routines', routine.id); })}><Trash2 size={13} /></button>
+        <button className="icon-btn sm" title="Edit routine" aria-label={`Edit ${routine.name}`} disabled={locked} onClick={() => setEditing(routine)}><Pencil size={13} /></button>
+        <button className="icon-btn sm" title="Delete routine" aria-label={`Delete ${routine.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${routine.name}?`, message: `This deletes the routine${active ? ' and cancels its open run' : ''}. Its conversations stay.`, confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'routines', routine.id); })}><Trash2 size={13} /></button>
       </li>;
     })}</ul>
     {!state.agents.length ? <p className="muted">A routine needs an agent. <button className="link" onClick={() => setUi({ settings: 'agents' })}>Add an agent first</button></p>

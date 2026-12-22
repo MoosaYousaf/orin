@@ -31,10 +31,10 @@ export function LayoutPicker({ value = 'single', onChange, label = 'Pane layout'
     </button>
     {menu ? (
       <Menu anchor={menu.anchor} trigger={menu.trigger} onClose={close} label={label}>
-        <div className="layout-grid">
+        <div className="layout-grid" role="none">
           {ORDER.map(id => (
-            <button key={id} className={`icon-btn layout-option ${value === id ? 'on' : ''}`}
-              aria-label={LAYOUTS[id].label} title={LAYOUTS[id].label} aria-pressed={value === id}
+            <button key={id} role="menuitemradio" className={`icon-btn layout-option ${value === id ? 'on' : ''}`}
+              aria-label={LAYOUTS[id].label} title={LAYOUTS[id].label} aria-checked={value === id}
               onClick={() => { close(); onChange(id); }}>
               <LayoutIcon id={id} />
             </button>

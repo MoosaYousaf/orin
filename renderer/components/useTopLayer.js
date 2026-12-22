@@ -22,7 +22,8 @@ export function useTopLayer(ref, open, commands = false) {
         innerHeight - popup.offsetHeight - 8)) + 'px';
     };
     position();
-    popup.querySelector('input')?.focus({ preventScroll: true });
+    // A list of options starts at the chosen one. The composer keeps the focus while its command menu is open.
+    if (!commands) ['input', '[aria-selected="true"]', 'button'].map(s => popup.querySelector(s)).find(Boolean)?.focus({ preventScroll: true });
     const observer = new ResizeObserver(position);
     observer.observe(anchor);
     observer.observe(popup);

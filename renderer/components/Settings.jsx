@@ -1,7 +1,8 @@
 import { Agents } from './Agents.jsx';
 import { Routines } from './Routines.jsx';
 import { AdvancedSkills } from './Skills.jsx';
-import { Component, useEffect, useState } from 'react';
+import { Component, useEffect, useRef, useState } from 'react';
+import { useModal } from '../focus.js';
 import { settingsPages } from '../extensions/index.js';
 import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, BookOpen, CalendarClock } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askConfirm } from '../store.js';
@@ -40,7 +41,7 @@ function ConnectionForm({ initial, onDone }) {
       {!initial ? (
         <div className="preset-grid">
           {ADDABLE.map(id => (
-            <button key={id} className={`preset ${form.preset === id ? 'selected' : ''}`} onClick={() => setForm({ ...form, preset: id, baseURL: presets[id].baseURL })}>
+            <button key={id} aria-pressed={form.preset === id} className={`preset ${form.preset === id ? 'selected' : ''}`} onClick={() => setForm({ ...form, preset: id, baseURL: presets[id].baseURL })}>
               <strong>{presets[id].name}</strong><span>{routeLabel[presets[id].route]}</span>
             </button>
           ))}
@@ -101,9 +102,9 @@ function ModelsPane() {
               <Icon size={15} />
               <div className="row-main"><strong>{c.name}</strong><span>{c.detail}{c.route === 'key' && (c.spent > 0 || c.monthlyLimit) ? ` · This month: about $${(c.spent || 0).toFixed(2)}${c.monthlyLimit ? ` of $${Number(c.monthlyLimit).toFixed(2)}` : ''}` : ''}</span></div>
               <Status ok={c.ready && !c.capped}>{c.capped ? 'Limit reached' : c.ready ? routeLabel[c.route] : 'Needs key'}</Status>
-              <button className="icon-btn sm" title="Reload models" onClick={guard(async () => { const m = await call('models:refresh', c.id); toast(`${c.name}: ${m.length} models.`); })}><RefreshCw size={13} /></button>
-              <button className="icon-btn sm" title="Edit" onClick={() => setEditing({ ...c, apiKey: '' })}><Pencil size={13} /></button>
-              <button className="icon-btn sm" title="Remove" onClick={guard(async () => { if (await askConfirm({ title: `Remove ${c.name}?`, message: 'Its saved API key is deleted too.', confirmLabel: 'Remove', danger: true })) await call('connection:remove', c.id); })}><Trash2 size={13} /></button>
+              <button className="icon-btn sm" title="Reload models" aria-label={`Reload ${c.name} models`} onClick={guard(async () => { const m = await call('models:refresh', c.id); toast(`${c.name}: ${m.length} models.`); })}><RefreshCw size={13} /></button>
+              <button className="icon-btn sm" title="Edit" aria-label={`Edit ${c.name}`} onClick={() => setEditing({ ...c, apiKey: '' })}><Pencil size={13} /></button>
+              <button className="icon-btn sm" title="Remove" aria-label={`Remove ${c.name}`} onClick={guard(async () => { if (await askConfirm({ title: `Remove ${c.name}?`, message: 'Its saved API key is deleted too.', confirmLabel: 'Remove', danger: true })) await call('connection:remove', c.id); })}><Trash2 size={13} /></button>
             </li>
           );
         })}
@@ -127,7 +128,7 @@ function PlanUsage({ connection, cli }) {
       {(reading.windows || []).map(w => (
         <div key={w.id} className={`plan-window ${level(w.used)}`}>
           <span className="plan-label">{w.label}</span>
-          <span className="plan-bar"><i style={{ width: `${Math.max(0, Math.min(100, w.used))}%` }} /></span>
+          <span className="plan-bar" role="img" aria-label={`${w.used}% used`}><i style={{ width: `${Math.max(0, Math.min(100, w.used))}%` }} /></span>
           <span className="plan-left">{leftText(w)}{w.resetsAt ? ` · ${resetText(w.resetsAt)}` : ''}</span>
         </div>
       ))}
@@ -180,16 +181,16 @@ const CONNECTOR_PRESETS = [
 
 function Pairs({ label, pairs, onChange, savedKeys }) {
   return (
-    <div className="field">
+    <div className="field" role="group" aria-label={label}>
       <span>{label}</span>
       {pairs.map(([k, v], i) => (
         <div key={i} className="pair">
-          <input value={k} placeholder="NAME" onChange={e => onChange(pairs.map((p, j) => (j === i ? [e.target.value, p[1]] : p)))} />
-          <input type="password" value={v} placeholder={savedKeys.includes(k) ? '•••• saved' : 'value'} onChange={e => onChange(pairs.map((p, j) => (j === i ? [p[0], e.target.value] : p)))} />
-          <button className="icon-btn sm" onClick={() => onChange(pairs.filter((_, j) => j !== i))}><X size={12} /></button>
+          <input value={k} aria-label={`Name ${i + 1}`} placeholder="NAME" onChange={e => onChange(pairs.map((p, j) => (j === i ? [e.target.value, p[1]] : p)))} />
+          <input type="password" value={v} aria-label={`Value of ${k || `name ${i + 1}`}`} placeholder={savedKeys.includes(k) ? '•••• saved' : 'value'} onChange={e => onChange(pairs.map((p, j) => (j === i ? [p[0], e.target.value] : p)))} />
+          <button className="icon-btn sm" aria-label={`Remove ${k || `name ${i + 1}`}`} onClick={() => onChange(pairs.filter((_, j) => j !== i))}><X size={12} /></button>
         </div>
       ))}
-      <button className="link" onClick={() => onChange([...pairs, ['', '']])}><Plus size={11} /> Add</button>
+      <button className="link" aria-label={`Add to ${label}`} onClick={() => onChange([...pairs, ['', '']])}><Plus size={11} /> Add</button>
     </div>
   );
 }
@@ -198,6 +199,7 @@ function ConnectorForm({ initial, onDone }) {
   const [form, setForm] = useState(() => initial
     ? { ...initial, args: (initial.args || []).join(' '), env: initial.envKeys.map(k => [k, '']), headers: initial.headerKeys.map(k => [k, '']) }
     : { ...CONNECTOR_PRESETS[0].value, env: [], headers: [] });
+  const chosen = value => form.name === value.name && form.transport === value.transport && form.url === value.url;
   const field = key => e => setForm({ ...form, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
   const save = guard(async () => {
     const id = await call('mcp:save', { ...form, args: (form.args || '').split(/\s+/).filter(Boolean), env: Object.fromEntries(form.env), headers: Object.fromEntries(form.headers) });
@@ -210,7 +212,7 @@ function ConnectorForm({ initial, onDone }) {
       {!initial ? (
         <div className="preset-grid">
           {CONNECTOR_PRESETS.map(p => (
-            <button key={p.label} className={`preset ${form.name === p.value.name && form.transport === p.value.transport && form.url === p.value.url ? 'selected' : ''}`} onClick={() => setForm({ env: [], headers: [], ...p.value })}>
+            <button key={p.label} aria-pressed={chosen(p.value)} className={`preset ${chosen(p.value) ? 'selected' : ''}`} onClick={() => setForm({ env: [], headers: [], ...p.value })}>
               <strong>{p.label}</strong><span>{p.note}</span>
             </button>
           ))}
@@ -266,8 +268,8 @@ function ConnectorsPane() {
               ) : (
                 <button className="btn sm primary" disabled={busy} onClick={guard(() => call('mcp:connect', s.id))} title={s.oauth ? 'Opens the provider’s page in your browser to approve access' : 'Start the connector and load its tools'}>Connect</button>
               )}
-              <button className="icon-btn sm" title="Edit" onClick={() => setEditing(s)}><Pencil size={13} /></button>
-              <button className="icon-btn sm" title="Remove" onClick={guard(async () => { if (await askConfirm({ title: `Remove ${s.name}?`, message: 'Its saved settings and sign-in are deleted.', confirmLabel: 'Remove', danger: true })) await call('mcp:remove', s.id); })}><Trash2 size={13} /></button>
+              <button className="icon-btn sm" title="Edit" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}><Pencil size={13} /></button>
+              <button className="icon-btn sm" title="Remove" aria-label={`Remove ${s.name}`} onClick={guard(async () => { if (await askConfirm({ title: `Remove ${s.name}?`, message: 'Its saved settings and sign-in are deleted.', confirmLabel: 'Remove', danger: true })) await call('mcp:remove', s.id); })}><Trash2 size={13} /></button>
             </li>
           );
         })}
@@ -303,7 +305,8 @@ function DesktopSection() {
       <div className="shortcut-row">
         <span>Show Orin from any app</span>
         <button className={`btn sm shortcut ${recording ? 'on' : ''}`} onClick={() => setRecording(true)} onBlur={() => setRecording(false)}
-          onKeyDown={e => { if (!recording) return; e.preventDefault(); if (e.key === 'Escape') return setRecording(false); const a = accelerator(e); if (a) { setRecording(false); setPref({ shortcut: a }); } }}>
+          aria-label={`Shortcut that shows Orin: ${recording ? 'press keys' : desk.shortcut || 'off'}`}
+          onKeyDown={e => { if (!recording) return; if (e.key === 'Tab') return setRecording(false); e.preventDefault(); if (e.key === 'Escape') return setRecording(false); const a = accelerator(e); if (a) { setRecording(false); setPref({ shortcut: a }); } }}>
           {recording ? 'Press keys…' : desk.shortcut ? shortcutLabel(desk.shortcut) : 'Off'}
         </button>
         {desk.shortcut ? <button className="btn sm" onClick={() => setPref({ shortcut: '' })}>Turn off</button> : <button className="btn sm" onClick={() => setPref({ shortcut: 'Alt+Space' })}>Use ⌥ Space</button>}
@@ -382,15 +385,15 @@ function GeneralPane() {
     <>
       <h2>General</h2>
       <h3>Appearance</h3>
-      <div className="segmented">
-        {['dark', 'light', 'system'].map(t => <button key={t} className={prefs.theme === t ? 'on' : ''} onClick={() => setPref({ theme: t })}>{t[0].toUpperCase() + t.slice(1)}</button>)}
+      <div className="segmented" role="group" aria-label="Appearance">
+        {['dark', 'light', 'system'].map(t => <button key={t} aria-pressed={prefs.theme === t} className={prefs.theme === t ? 'on' : ''} onClick={() => setPref({ theme: t })}>{t[0].toUpperCase() + t.slice(1)}</button>)}
       </div>
       <OverseerSection />
       <h3>Suggested replies</h3>
       <label className="check"><input type="checkbox" checked={!!prefs.suggestReplies} onChange={e => setPref({ suggestReplies: e.target.checked })} /> Suggest the next message for every model</label>
       <p className="hint">With this on, supported models make up to three suggestions. Only suggestions that fit on one line above the message box are shown. Each reply makes one extra short request. Claude Code and the Anthropic API use Claude Haiku for it. Other providers use the same model. API models use tokens; Claude Code and Codex use a little of your plan; Copilot and local models skip suggestions to save requests and loading time. Suggestions show as buttons above the message box, and the first shows in the empty box. While you type, the rest of a matching suggestion or earlier message shows in gray. Press Tab to use it.</p>
       <h3>Instructions for API and local models</h3>
-      <textarea className="system-prompt" rows={6} value={system} onChange={e => { setSystem(e.target.value); setPref({ systemPrompt: e.target.value }); }} onBlur={() => system !== prefs.systemPrompt && setPref({ systemPrompt: system })} placeholder="For example: Answer briefly. Use metric units." />
+      <textarea className="system-prompt" aria-label="Instructions for API and local models" rows={6} value={system} onChange={e => { setSystem(e.target.value); setPref({ systemPrompt: e.target.value }); }} onBlur={() => system !== prefs.systemPrompt && setPref({ systemPrompt: system })} placeholder="For example: Answer briefly. Use metric units." />
       <p className="hint">CLI agents use their own instructions, such as CLAUDE.md or AGENTS.md.</p>
       <VoiceSection />
       <DesktopSection />
@@ -432,15 +435,17 @@ export default function Settings() {
   const additional = ids ? pages : [];
   const Page = additional.find(page => page.id === section)?.Component;
   const close = () => setUi({ settings: null });
+  const box = useRef(null);
+  useModal(box, close, { first: '[aria-current]' });
   return (
-    <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) close(); }} onKeyDown={e => { if (e.key === 'Escape') close(); }}>
-      <div className="settings" role="dialog" aria-label="Settings">
-        <nav className="settings-nav">
-          {sections.map(s => <button key={s.id} className={section === s.id ? 'on' : ''} onClick={() => setUi({ settings: s.id })}><s.icon size={15} /> {s.label}</button>)}
-          {additional.map(page => <button key={page.id} className={section === page.id ? 'on' : ''} onClick={() => setUi({ settings: page.id })}><Plug size={15} /> {page.label}</button>)}
+    <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) close(); }} onKeyDown={e => { if (e.key === 'Escape' && !e.defaultPrevented) close(); }}>
+      <div className="settings" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1} ref={box}>
+        <nav className="settings-nav" aria-label="Settings pages">
+          {sections.map(s => <button key={s.id} aria-current={section === s.id ? 'page' : undefined} className={section === s.id ? 'on' : ''} onClick={() => setUi({ settings: s.id })}><s.icon size={15} /> {s.label}</button>)}
+          {additional.map(page => <button key={page.id} aria-current={section === page.id ? 'page' : undefined} className={section === page.id ? 'on' : ''} onClick={() => setUi({ settings: page.id })}><Plug size={15} /> {page.label}</button>)}
         </nav>
         <div className="settings-body">
-          <button className="icon-btn settings-close" title="Close (Esc)" onClick={close}><X size={16} /></button>
+          <button className="icon-btn settings-close" title="Close (Esc)" aria-label="Close Settings" onClick={close}><X size={16} /></button>
           {Page ? <ExtensionPage key={section}><Page /></ExtensionPage> : section === 'agents' ? <Agents /> : section === 'routines' ? <Routines /> : section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
         </div>
       </div>

@@ -180,7 +180,7 @@ function state() {
     presets: Object.fromEntries(Object.entries(presets).map(([id, p]) => [id, { name: p.name, kind: p.kind, route: p.route, needsKey: !!p.needsKey, baseURL: p.baseURL || '', efforts: p.efforts, keyUrl: p.keyUrl || '', note: p.note || '', customModels: !!p.customModels, asks: !!p.asks, ...(p.kind === 'cli' ? { models: p.models, cli: p.cli } : {}) }])),
     voice: { language: store.data.preferences.voice?.language || 'en', available: speech.available() },
     local: { engine: engine.status(), downloads: downloads.list(), models: library.list() },
-    desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, update },
+    desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, update, screenReader: app.accessibilitySupportEnabled },
     modes, mcpStatus: mcp.statuses(), running: Object.keys(runner.live()), background: runner.backgroundTasks(), warning: store.warning || secrets.warning || drafts.warning || prompts.warning, secretsAvailable: secrets.available()
   };
 }
@@ -1218,7 +1218,7 @@ app.whenReady().then(() => {
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }, { type: 'separator' },
       { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => focused('find-open') }, { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => focused('find-next') }, { label: 'Find Previous', accelerator: 'CmdOrCtrl+Shift+G', click: () => focused('find-prev') },
       { type: 'separator' }, { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] }] },
-    { label: 'View', submenu: [{ label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+\\', click: () => send('menu', 'sidebar') }, { id: 'sidebar-search', label: 'Search Conversations', accelerator: 'CmdOrCtrl+K', click: () => focused('sidebar-search') }, { label: 'New Split Pane', accelerator: 'CmdOrCtrl+D', click: () => focused('split') }, { label: 'New Split Pane Below', accelerator: 'CmdOrCtrl+Shift+D', click: () => focused('split-down') }, { label: 'Focus Mode', accelerator: 'CmdOrCtrl+Shift+F', click: () => focused('focus') }, { type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] },
+    { label: 'View', submenu: [{ label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+\\', click: () => send('menu', 'sidebar') }, { id: 'sidebar-search', label: 'Search Conversations', accelerator: 'CmdOrCtrl+K', click: () => focused('sidebar-search') }, { label: 'New Split Pane', accelerator: 'CmdOrCtrl+D', click: () => focused('split') }, { label: 'New Split Pane Below', accelerator: 'CmdOrCtrl+Shift+D', click: () => focused('split-down') }, { label: 'Focus Mode', accelerator: 'CmdOrCtrl+Shift+F', click: () => focused('focus') }, { type: 'separator' }, { label: 'Next Area', accelerator: 'Ctrl+Tab', click: () => focused('next-area') }, { label: 'Previous Area', accelerator: 'Ctrl+Shift+Tab', click: () => focused('previous-area') }, { type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] },
     { role: 'windowMenu' }
   ]));
   if (!app.isPackaged) app.dock?.setIcon(path.join(__dirname, '../build/icon.png'));
@@ -1226,6 +1226,7 @@ app.whenReady().then(() => {
   attention = new desktop.Attention({ app, Notification, isFocused: () => !!BrowserWindow.getFocusedWindow(), show: showWindow, enabled: () => store.data.preferences.notify !== false });
   app.on('browser-window-focus', () => attention.clear());
   app.on('second-instance', () => showWindow());
+  app.on('accessibility-support-changed', changed);
   registerShortcut();
   fnKey = new FnKeyMonitor({
     getFocusedWindow: () => BrowserWindow.getFocusedWindow(),

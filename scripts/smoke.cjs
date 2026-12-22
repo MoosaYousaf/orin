@@ -169,6 +169,63 @@ async function press(win, selector, text) {
   await sleep(150);
   win.webContents.sendInputEvent({ type: 'mouseUp', ...box, button: 'left', clickCount: 1 });
 }
+// A real key press. Enter needs its character event, as on a keyboard, to press a button.
+async function key(win, keyCode, modifiers = []) {
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+  if (keyCode === 'Enter') win.webContents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers });
+  win.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  await sleep(60);
+}
+// The window without a mouse: focus stays inside Settings and dialogs, menus and pickers take the arrow keys, and
+// each of them gives the focus back to the control that opened it.
+async function keyboard(win) {
+  const page = script => win.webContents.executeJavaScript(script);
+  const on = selector => `!!document.activeElement?.matches(${JSON.stringify(selector)})`;
+  win.focus(); win.webContents.focus();
+  await page(`document.querySelector('.sidebar-foot .foot-btn:last-child').focus()`);
+  await key(win, 'Enter');
+  await until(win, on('.settings-nav [aria-current="page"]'), 'Settings opens with the focus on its current page');
+  await page(`document.querySelector('.settings-nav button').focus()`);
+  await key(win, 'Tab', ['shift']);
+  await until(win, `document.activeElement.closest('.settings') && !document.activeElement.closest('.settings-nav')`, 'Shift+Tab goes from the first control of Settings to the last');
+  await key(win, 'Tab');
+  await until(win, on('.settings-nav button:first-child'), 'Tab goes from the last control of Settings to the first');
+  await clickText(win, '.settings-nav button', 'Connectors');
+  await until(win, `!!document.querySelector('[aria-label="Remove Notes"]')`, 'each connector button names its connector');
+  await page(`document.querySelector('[aria-label="Remove Notes"]').focus()`);
+  await key(win, 'Enter');
+  await until(win, `!!document.querySelector('.dialog')?.contains(document.activeElement)`, 'a dialog takes the focus');
+  for (let i = 0; i < 3; i++) await key(win, 'Tab');
+  if (!await page(`document.querySelector('.dialog').contains(document.activeElement)`)) throw new Error('Tab leaves an open dialog');
+  await key(win, 'Escape');
+  await until(win, `!document.querySelector('.dialog') && !!document.querySelector('.settings') && ${on('[aria-label="Remove Notes"]')}`, 'Escape closes only the dialog and gives the focus back');
+  await key(win, 'Escape');
+  await until(win, `!document.querySelector('.settings') && ${on('.sidebar-foot .foot-btn:last-child')}`, 'Escape closes Settings and gives the focus back');
+  await page(`document.querySelector('.ws-list .thread-title').focus()`);
+  await key(win, 'Enter');
+  await until(win, `!!document.querySelector('.ws-list .thread-title')?.matches('[aria-current="true"]') && !!document.querySelector('.composer textarea')`, 'Enter on a conversation opens it');
+  await page(`document.querySelector('.ws-list .thread-title').focus()`);
+  await key(win, 'Tab');
+  await until(win, on('.thread-more'), 'Tab reaches the options of the conversation');
+  await key(win, 'Enter');
+  await until(win, on('.menu .menu-item:first-child'), 'the menu opens with the focus on its first item');
+  await key(win, 'Down');
+  await until(win, on('.menu .menu-item:nth-child(2)'), 'the down arrow moves to the next item');
+  await key(win, 'End');
+  await until(win, on('.menu .menu-item.danger'), 'End moves to the last item');
+  await key(win, 'Escape');
+  await until(win, `!document.querySelector('.menu') && ${on('.thread-more')}`, 'Escape closes the menu and gives the focus back');
+  await page(`document.querySelector('[data-picker="Access mode"]').focus()`);
+  await key(win, 'Enter');
+  await until(win, on('.option-item[aria-selected="true"]'), 'a picker opens with the focus on the chosen option');
+  await key(win, 'Escape');
+  await until(win, `!document.querySelector('.picker-pop') && ${on('[data-picker="Access mode"]')}`, 'Escape closes the picker and gives the focus back');
+  win.webContents.send('menu', 'previous-area');
+  await until(win, `!!document.activeElement.closest('.sidebar')`, 'Previous Area goes to the sidebar');
+  win.webContents.send('menu', 'next-area');
+  await until(win, on('.composer textarea'), 'Next Area goes to the message box');
+  if (!await page(`(document.querySelector('.announcer')?.textContent || '').length > 0`)) throw new Error('nothing was announced for VoiceOver');
+}
 async function shot(win, name) {
   if (!process.env.SMOKE_SHOTS) return;
   fs.mkdirSync(process.env.SMOKE_SHOTS, { recursive: true });
@@ -186,7 +243,6 @@ async function reviewArtifacts(win) {
   const client = win.webContents.debugger;
   const send = (method, params) => client.sendCommand(method, params);
   const original = nativeTheme.themeSource;
-  client.attach();
   try {
     for (const [width, height] of [[1440, 900], [860, 560]]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -213,7 +269,6 @@ async function reviewArtifacts(win) {
   } finally {
     nativeTheme.themeSource = original;
     await send('Emulation.clearDeviceMetricsOverride');
-    client.detach();
   }
 }
 
@@ -227,6 +282,10 @@ app.whenReady().then(async () => {
     const exec = win.webContents.executeJavaScript.bind(win.webContents);
     win.webContents.executeJavaScript = (code, ...rest) => { let timer; return Promise.race([exec(code, ...rest), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`A page call did not answer in time: ${String(code).slice(0, 100)}`)), 30000 * slow()); })]).finally(() => clearTimeout(timer)); };
     if (win.webContents.isLoading()) await new Promise(r => win.webContents.once('did-finish-load', r));
+    // The page keeps its focus when another app comes to the front. Without this, a click elsewhere on the Mac closes
+    // the menu that a step looks at.
+    win.webContents.debugger.attach();
+    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     win.webContents.on('console-message', (_e, level, message) => { if (level >= 3) errors.push(message); });
     await until(win, `!!document.querySelector('.sidebar .ws-name')`, 'sidebar renders');
     ipcMain.handle = originalHandle;
@@ -262,18 +321,18 @@ app.whenReady().then(async () => {
     await clickText(win, '.thread-row', 'Parse the release notes');
     await until(win, `document.querySelectorAll('.msg').length === 2 && !!document.querySelector('.prose table')`, 'messages render');
     await until(win, `!!document.querySelector('.top-actions [title="Terminal (tmux)"]') && !['Rename', 'Delete conversation', 'Show folder in Finder'].some(t => document.querySelector(\`.top-actions [title="\${t}"]\`))`, 'the thread header has no rename, delete, or Finder buttons');
-    await until(win, `document.querySelector('.composer-row .usage-ring')?.getAttribute('aria-label') === 'Session (5 hours): 80% used, 20% left'`, 'usage ring shows the plan session');
+    await until(win, `document.querySelector('.composer-row .usage-ring')?.getAttribute('aria-label')?.startsWith('Claude Pro. Session (5 hours): 80% used, 20% left. Week: 86% used')`, 'the usage ring names the plan and its windows');
     await until(win, `(() => { const fill = document.querySelector('.usage-fill'); return fill?.getAttribute('pathLength') === '100' && fill.getAttribute('stroke-dasharray') === '80 20' && getComputedStyle(fill).strokeLinecap === 'butt'; })()`, '80 percent usage fills exactly 80 percent of the circumference');
     await until(win, `(() => { const card = document.querySelector('.usage-card')?.textContent || ''; return card.includes('Claude Pro') && card.includes('Week86% used') && card.includes('14% left') && card.includes('Context: 45.2k of 1M tokens (5%)'); })()`, 'usage card shows windows, what is left, and the context');
     await until(win, `document.querySelector('.composer-row .usage-ring').classList.contains('high') && document.querySelector('.limit-warn')?.textContent === 'Week: 14% left'`, 'a window near its cap warns');
     await until(win, `/near the usage limit/.test(document.querySelector('.toast')?.textContent || '')`, 'a toast warns once near the cap');
     await win.webContents.executeJavaScript(`document.querySelector('.usage-card').style.display = 'flex'`);
     await shot(win, '1a-usage');
-    await click(win, '.composer-row [aria-label="Access mode"]');
+    await click(win, '.composer-row [data-picker="Access mode"]');
     await until(win, `(() => { const pop = document.querySelector('.option-pop'); if (!pop) return false; const probe = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'background: var(--raised)' })); const raised = getComputedStyle(probe).backgroundColor; probe.remove(); const r = pop.getBoundingClientRect(), s = pop.querySelector('.pick-scroll'); window.__pick = { n: pop.querySelectorAll('.option-item').length, sh: s.scrollHeight, ch: s.clientHeight, top: r.top, bg: getComputedStyle(pop).backgroundColor, raised }; return window.__pick.n >= 4 && s.scrollHeight <= s.clientHeight + 1 && r.top >= 0 && window.__pick.bg === raised; })()`, 'access picker is themed and shows every mode without scrolling');
     await shot(win, '1a-access');
     await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
-    await click(win, '.composer-row [aria-label="Effort"]');
+    await click(win, '.composer-row [data-picker="Effort"]');
     await until(win, `[...document.querySelectorAll('.option-pop .option-item')].some(b => b.textContent === 'High' && b.classList.contains('selected'))`, 'effort picker marks the current effort');
     await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
     await win.webContents.executeJavaScript(`document.querySelector('.usage-card').style.display = ''`);
@@ -287,7 +346,7 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.composer textarea, textarea').value === 'Show the migration steps'`, 'a suggestion fills the composer');
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea, textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     // A long prompt grows the composer; clearing it (as a send does) puts it back to one row.
-    const setComposer = value => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(value)}); t.dispatchEvent(new Event('input', { bubbles: true })); return t.getBoundingClientRect().height; })()`);
+    const setComposer = value => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(value)}); t.dispatchEvent(new Event('input', { bubbles: true })); t.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true })); return t.getBoundingClientRect().height; })()`); // the key-up lets React see the new caret, as after typing
     const oneRow = await setComposer('');
     if (!(await setComposer('A long prompt line\n'.repeat(8)) > oneRow + 60)) throw new Error('a long prompt does not grow the composer');
     if (await setComposer('') !== oneRow) throw new Error('the composer stays tall after it is cleared');
@@ -356,7 +415,7 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.approval')`, 'live reply clears');
     // Background tasks of the Claude Code process: a strip above the composer, a sidebar mark, and fixed settings.
     win.webContents.send('tasks', { threadId: 't1', tasks: [{ id: 'b1', type: 'local_bash', description: 'npm run dev', startedAt: Date.now() - 65000 }] });
-    await until(win, `document.querySelector('.task-head')?.textContent === 'Waiting for background work · 1' && document.querySelector('.task-name')?.textContent === 'npm run dev' && /^1:0[5-9]$/.test(document.querySelector('.task-time')?.textContent) && !!document.querySelector('.thread-row .dot-wait') && document.querySelector('.composer-row button[aria-label="Access mode"]')?.disabled === true`, 'background tasks show above the composer and in the sidebar');
+    await until(win, `document.querySelector('.task-head')?.textContent === 'Waiting for background work · 1' && document.querySelector('.task-name')?.textContent === 'npm run dev' && /^1:0[5-9]$/.test(document.querySelector('.task-time')?.textContent) && !!document.querySelector('.thread-row .dot-wait') && document.querySelector('.composer-row button[data-picker="Access mode"]')?.disabled === true`, 'background tasks show above the composer and in the sidebar');
     await shot(win, '1b-tasks');
     win.webContents.send('tasks', { threadId: 't1', tasks: [] });
     await until(win, `!document.querySelector('.task-strip') && !document.querySelector('.dot-wait')`, 'the task strip clears');
@@ -370,7 +429,7 @@ app.whenReady().then(async () => {
     // Prompt library sits left, right after the access button, with its drawn bookshelf and the label. The input jumps
     // sit beside it in the row, and a spacer pushes the model button to the right.
     await until(win, `(() => { const row = document.querySelector('.pane .composer-row') || document.querySelector('.composer-row'); const r = s => row.querySelector(s).getBoundingClientRect();
-      const access = r('[aria-label="Access mode"]'), book = r('[aria-label="Prompt library"]'), jumps = r('.input-jumps'), model = r('.chip[title="Choose a model"]'), ring = r('.usage-ring');
+      const access = r('[data-picker="Access mode"]'), book = r('[aria-label="Prompt library"]'), jumps = r('.input-jumps'), model = r('.chip[title="Choose a model"]'), ring = r('.usage-ring');
       const button = row.querySelector('[aria-label="Prompt library"]'), middle = b => (b.top + b.bottom) / 2;
       return button.textContent === 'Prompt library' && !!button.querySelector('svg.bookshelf-icon') && Math.abs(middle(book) - middle(access)) < 2 && Math.abs(middle(jumps) - middle(book)) < 2
         && book.left >= access.right && book.left - access.right < 8 && jumps.left >= book.right && jumps.left - book.right < 8 && model.left - jumps.right >= 8
@@ -392,7 +451,7 @@ app.whenReady().then(async () => {
         const chips = [...row.querySelectorAll('.chip')].filter(c => c.getClientRects().length && c.scrollWidth > c.clientWidth + 1).map(c => c.getAttribute('aria-label') || c.title);
         const cut = row.hasAttribute('data-c9') ? [] : [...row.querySelectorAll('.chip-label')].filter(l => l.getClientRects().length && l.scrollWidth > l.clientWidth + 1).map(l => l.textContent);
         const level = [...Array(9).keys()].filter(i => row.hasAttribute('data-c' + (i + 1))).length;
-        if (bad.length || chips.length || cut.length || !size('.usage-ring') || !size('[aria-label="Add files and more"]') || size('.model-picker') < 50 || size('.picker:has(> [aria-label="Access mode"])') < 30) out.push({ width, level, bad, chips, cut, model: size('.model-picker'), access: size('.picker:has(> [aria-label="Access mode"])') });
+        if (bad.length || chips.length || cut.length || !size('.usage-ring') || !size('[aria-label="Add files and more"]') || size('.model-picker') < 50 || size('.picker:has(> [data-picker="Access mode"])') < 30) out.push({ width, level, bad, chips, cut, model: size('.model-picker'), access: size('.picker:has(> [data-picker="Access mode"])') });
       }
       row.style.width = '';
       await frame();
@@ -1106,7 +1165,7 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.project .system-prompt'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Write for customers.'); t.dispatchEvent(new Event('input', { bubbles: true })); t.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); t.blur(); })()`);
     await shot(win, '7-project');
     await clickText(win, '.project-head .btn', 'New chat');
-    await until(win, `(document.querySelector('.composer-row [aria-label="Access mode"]')?.textContent || '').includes('Ask first') && document.querySelector('.crumb-ws')?.textContent === 'Launch plan'`, 'project chat opens with the access picker at Ask first');
+    await until(win, `(document.querySelector('.composer-row [data-picker="Access mode"]')?.textContent || '').includes('Ask first') && document.querySelector('.crumb-ws')?.textContent === 'Launch plan'`, 'project chat opens with the access picker at Ask first');
     const saved = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), 'utf8'));
     await sleep(600);
     const project = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), 'utf8')).workspaces.find(w => w.kind === 'project');
@@ -1529,11 +1588,12 @@ app.whenReady().then(async () => {
       await window.orin.invoke('automation:remove', 'routines', ${JSON.stringify(routineRun.routineId)});
       await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(routineRun.agentId)});
     })()`);
+    await keyboard(win);
     const copyId = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.compare?.with === ${JSON.stringify(compareIds.threadId)})?.id)`);
     if (!copyId) throw new Error('the comparison copy is not saved with its original');
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);
     fakeApi.close();
-    process.stdout.write('Smoke passed: pending decisions across a reload, a routine execution with a question, prompt market, compare, run review, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, skills library, Terminal (tmux).\n');
+    process.stdout.write('Smoke passed: keyboard use, pending decisions across a reload, a routine execution with a question, prompt market, compare, run review, draft recovery, prompt library, Find, input navigation, home, ghost-text suggestion, inline completion, suggestion chips, / commands, @ file mentions, saved messages, live reply with approval, elapsed time and background work, themed access and effort pickers, new conversation, model picker, settings, connector connect and disconnect, Overseer, local models (search, files, download, delete), connector presets, dark and light themes, rewind, suggested replies, questions, chat and projects, split panes, thread menu, delete dialog, focus mode, usage ring, drag to reorder, branches and pull requests, code snippet bar, copy, preview, Mermaid diagrams, and isolated Run, message edit, file cards, reply export to PDF and Word, conversation export and import, planner mode and run panel, desktop settings, voice input with live words, plan usage limits, tab memory, skills library, Terminal (tmux).\n');
     stopTmux();
     app.exit(0);
   } catch (error) {

@@ -78,14 +78,16 @@ export function useMenuItems(open, workspaceId, thread) {
 const ICONS = { builtin: SquareSlash, command: TerminalSquare, skill: Sparkles, file: FileText, folder: Folder };
 const SOURCE = { builtin: 'Orin', command: 'Command', skill: 'Skill' };
 
-export function CommandMenu({ open, items, index, onPick, onHover }) {
+// The message box keeps the focus and names the current option with aria-activedescendant.
+export const optionId = (list, i) => `${list}-${i}`;
+export function CommandMenu({ id, open, items, index, onPick, onHover }) {
   const list = useRef(null);
   useTopLayer(list, !!open, true);
   useLayoutEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [index]);
   if (!open) return null;
   const empty = open.kind === 'mention' ? 'No matching files in this workspace.' : 'No matching commands.';
   return (
-    <div popover="manual" className="popover cmd-menu" role="listbox" aria-label={open.kind === 'mention' ? 'Files' : 'Commands'} ref={list} onMouseDown={e => e.preventDefault()}>
+    <div popover="manual" id={id} className="popover cmd-menu" role="listbox" aria-label={open.kind === 'mention' ? 'Files' : 'Commands'} ref={list} onMouseDown={e => e.preventDefault()}>
       {!items.length ? <div className="cmd-empty">{empty}</div> : null}
       {items.map((item, i) => {
         const Icon = ICONS[item.kind];
@@ -93,7 +95,7 @@ export function CommandMenu({ open, items, index, onPick, onHover }) {
         const slash = path ? '' : '/';
         const cut = path ? item.name.replace(/\/$/, '').lastIndexOf('/') + 1 : 0;
         return (
-          <button key={`${item.kind}:${item.name}:${item.source || ''}`} role="option" aria-selected={i === index} className={`cmd-item ${i === index ? 'active' : ''}`}
+          <button key={`${item.kind}:${item.name}:${item.source || ''}`} id={optionId(id, i)} tabIndex={-1} role="option" aria-selected={i === index} className={`cmd-item ${i === index ? 'active' : ''}`}
             onMouseEnter={() => onHover(i)} onClick={() => onPick(item)}>
             <Icon size={14} className="cmd-icon" />
             {path

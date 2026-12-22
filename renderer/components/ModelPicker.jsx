@@ -4,21 +4,24 @@ import { ChevronDown, ChevronRight, Search, RefreshCw, Check, Terminal, KeyRound
 import { Mark } from './Mark.jsx';
 import { useStore, call, guard, setUi, toast } from '../store.js';
 import { routeLabel } from '../labels.js';
+import { listKeys, useReturnFocus } from '../focus.js';
 
 export const routeIcon = { subscription: Terminal, key: KeyRound, local: HardDrive };
 const OverseerIcon = ({ size }) => <Mark size={size} />;
 const ORDER = ['subscription', 'key', 'local'];
 
-// Closes a popover on Escape or a click outside it.
+// Closes a popover on Escape, a click outside it, or a move of the focus out of it. The focus goes back to its opener.
 export function useDismiss(open, close) {
   const ref = useRef(null);
+  useReturnFocus(open);
   useEffect(() => {
     if (!open) return;
     const onDown = e => { if (ref.current && !ref.current.contains(e.target)) close(); };
-    const onKey = e => { if (e.key === 'Escape') { close(); ref.current?.querySelector('button')?.focus(); } };
+    const onKey = e => { if (e.key === 'Escape') close(); };
     document.addEventListener('mousedown', onDown);
+    document.addEventListener('focusin', onDown);
     document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('focusin', onDown); document.removeEventListener('keydown', onKey); };
   }, [open, close]);
   return ref;
 }
@@ -75,7 +78,7 @@ function ConnectionGroup({ connection, query, current, onPick }) {
   const item = m => {
     const selected = isSelected(m);
     return (
-      <button key={m.id || 'default'} className={`pick-item ${selected ? 'selected' : ''}`} disabled={!connection.ready} onClick={() => onPick(connection.id, m.id)}>
+      <button key={m.id || 'default'} aria-current={selected || undefined} className={`pick-item ${selected ? 'selected' : ''}`} disabled={!connection.ready} onClick={() => onPick(connection.id, m.id)}>
         <span className="pick-label">{m.label}</span>
         {m.isNew ? <span className="pick-new">New</span> : null}
         {m.label !== m.id && m.id ? <span className="pick-id">{m.id}</span> : null}
@@ -90,7 +93,7 @@ function ConnectionGroup({ connection, query, current, onPick }) {
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<span>{connection.name}</span>
         </button>
         <span className="pick-group-actions">
-          {connection.ready ? <button className="icon-btn sm" title="Reload models" onClick={load}><RefreshCw size={12} className={loading ? 'spinning' : ''} /></button> : null}
+          {connection.ready ? <button className="icon-btn sm" title="Reload models" aria-label={`Reload ${connection.name} models`} onClick={load}><RefreshCw size={12} className={loading ? 'spinning' : ''} /></button> : null}
           {current.connectionId !== connection.id ? <button className="icon-btn sm pick-remove" title="Remove this family from the menu" aria-label={`Remove ${connection.name} from the menu`} onClick={remove}><X size={12} /></button> : null}
         </span>
       </div>
@@ -140,16 +143,17 @@ export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDism
   });
   return (
     <div className="picker model-picker" ref={ref}>
-      <button className="chip" disabled={disabled} onClick={() => (open ? close() : setOpen(true))} title={disabled ? 'Wait for the reply to finish' : onChoose ? 'Choose the model to compare with' : 'Choose a model'}>
+      <button className="chip" disabled={disabled} aria-haspopup="dialog" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))} title={disabled ? 'Wait for the reply to finish' : onChoose ? 'Choose the model to compare with' : 'Choose a model'}>
         <Icon size={13} /> <span className="chip-label">{chipLabel(label)}</span> <ChevronDown size={13} />
       </button>
       {open ? (
-        <div popover="manual" className="popover picker-pop">
-          <label className="pick-search"><Search size={14} /><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search models or type a model id" /></label>
+        <div popover="manual" className="popover picker-pop" role="dialog" aria-label={onChoose ? 'Choose the model to compare with' : 'Choose a model'}
+          onKeyDown={e => listKeys(e, e.currentTarget, { selector: 'input, .pick-item, .pick-group-toggle, .pick-foot' })}>
+          <label className="pick-search"><Search size={14} /><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search models or type a model id" aria-label="Search models or type a model id" /></label>
           <div className="pick-scroll">
             {/* The Overseer plans and reviews on the model chosen below; engineers make the changes. It needs a git workspace. */}
             {!query.trim() && code && !onChoose ? (
-              <button className={`pick-item overseer-item ${thread.planner ? 'selected' : ''}`} onClick={guard(async () => { close(); await call('thread:settings', thread.id, { planner: !thread.planner }); })}>
+              <button aria-pressed={!!thread.planner} className={`pick-item overseer-item ${thread.planner ? 'selected' : ''}`} onClick={guard(async () => { close(); await call('thread:settings', thread.id, { planner: !thread.planner }); })}>
                 <span className="option-text"><span className="pick-label"><Mark size={13} /> Overseer</span><span className="option-detail">{thread.planner ? 'On. The model you choose below plans and reviews. Select again to turn it off.' : 'The model you choose plans and reviews; engineers on your other plans make each change in its own git worktree.'} Claude Code, Codex, API, or local models can plan.</span></span>
                 {thread.planner ? <Check size={14} className="pick-check" /> : null}
               </button>
@@ -184,11 +188,12 @@ export function OptionPicker({ options, value, onPick, disabled, title, danger, 
   const current = options.find(o => o.id === value) || options[0];
   return (
     <div className="picker" ref={ref}>
-      <button className={`chip ${danger ? 'danger' : ''}`} disabled={disabled} onClick={() => setOpen(!open)} title={title} aria-haspopup="listbox" aria-expanded={open} aria-label={name}>
+      <button className={`chip ${danger ? 'danger' : ''}`} disabled={disabled} onClick={() => setOpen(!open)} title={title} aria-haspopup="listbox" aria-expanded={open} aria-label={name ? `${name}: ${current?.label}` : undefined} data-picker={name}>
         <span className="chip-label">{current?.label}</span> <ChevronDown size={13} />
       </button>
       {open ? (
-        <div popover="manual" className={`popover picker-pop option-pop ${align} ${options.some(o => o.detail) ? 'wide' : ''}`} role="listbox" aria-label={name}>
+        <div popover="manual" className={`popover picker-pop option-pop ${align} ${options.some(o => o.detail) ? 'wide' : ''}`} role="listbox" aria-label={name}
+          onKeyDown={e => listKeys(e, e.currentTarget)}>
           <div className="pick-scroll">
             {options.map(o => (
               <button key={o.id} role="option" aria-selected={o.id === value} className={`pick-item option-item ${o.id === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`} onClick={() => { close(); if (o.id !== value) onPick(o.id); }}>

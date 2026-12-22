@@ -88,6 +88,8 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
 - Unsent drafts (text and attachments) survive a restart or a crash. Orin saves them 300 ms after the last change and never sends them by itself.
 - Sidebar search shows an excerpt from matching message text. Selecting a result scrolls to that message and highlights the match.
 - Multiple windows and keyboard shortcuts (`⌘N`, `⌘D`, `⌘K` for sidebar search, `⇧⌘F`, `⌘,`, `⌘\`).
+- Every control works from the keyboard. **Tab** moves between controls, and the arrow keys, **Home**, and **End** move in menus and pickers. **Esc** closes the top window, dialog, or menu and returns to the control that opened it. **⌃Tab** and **⌃⇧Tab** move between the sidebar, the main view, and the side panel; use them to leave the terminal, where Tab belongs to the shell. **⌥↑** and **⌥↓** move a selected conversation or group in the sidebar.
+- Controls have names for VoiceOver, and Orin announces finished replies, approvals, and questions. Text and field borders meet the WCAG 2.2 AA contrast ratios in both themes. Orin has no outside accessibility audit yet; report a problem as a GitHub issue.
 
 ## Inline visuals and Artifacts
 

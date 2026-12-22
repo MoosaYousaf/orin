@@ -97,16 +97,14 @@ const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, id
   const open = guard(() => hit ? openSearchResult(thread.id, hit.messageId, query) : openThread(thread.id));
   const index = ids ? ids.indexOf(thread.id) : -1;
   return (
-    <div className={`thread-row ${active ? 'active' : ''} ${anchor ? 'menu-open' : ''} ${hit ? 'search-hit' : ''}`} role="button" tabIndex={0} title={thread.title}
-      aria-keyshortcuts={noDrag ? undefined : 'Alt+ArrowUp Alt+ArrowDown'} data-thread={thread.id}
-      onClick={open} onKeyDown={e => {
-        if (e.key === 'Enter' && e.target === e.currentTarget) open();
-        if (!noDrag && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorder(ids, thread.id, index + (e.key === 'ArrowUp' ? -1 : 1)); }
-      }}>
+    <div className={`thread-row ${active ? 'active' : ''} ${anchor ? 'menu-open' : ''} ${hit ? 'search-hit' : ''}`} title={thread.title} data-thread={thread.id} onClick={open}>
       {thread.pinned ? <Pin size={11} className="thread-pin" /> : null}
-      <span className="thread-title">{thread.title}{note ? <span className="thread-note">{note}</span> : null}{hit?.snippet ? <span className="thread-snippet">{hit.snippet}</span> : null}</span>
-      {running ? <span className="dot-live" aria-label="Running" /> : waiting ? <span className="dot-wait" title="Waiting for background work" aria-label="Waiting for background work" /> : <span className="thread-time">{ago(thread.updatedAt)}</span>}
-      <button ref={more} className="thread-more" aria-label={`Options for ${thread.title}`} onClick={e => {
+      {/* The row takes the mouse; this button is the keyboard and VoiceOver way in. Its click reaches the row. */}
+      <button className="thread-title" aria-current={active || undefined} aria-keyshortcuts={noDrag ? undefined : 'Alt+ArrowUp Alt+ArrowDown'} onKeyDown={e => {
+        if (!noDrag && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); reorder(ids, thread.id, index + (e.key === 'ArrowUp' ? -1 : 1)); }
+      }}>{thread.title}{note ? <span className="thread-note">{note}</span> : null}{hit?.snippet ? <span className="thread-snippet">{hit.snippet}</span> : null}</button>
+      {running ? <span className="dot-live" role="img" aria-label="Running" /> : waiting ? <span className="dot-wait" role="img" title="Waiting for background work" aria-label="Waiting for background work" /> : <span className="thread-time">{ago(thread.updatedAt)}</span>}
+      <button ref={more} className="thread-more" aria-label={`Options for ${thread.title}`} aria-haspopup="menu" aria-expanded={!!anchor} onClick={e => {
         e.stopPropagation();
         // A hidden button (opened from the keyboard or a script) has no size, so the row gives the position.
         const rect = e.currentTarget.getBoundingClientRect();
@@ -133,19 +131,19 @@ function Workspace({ workspace, threads, groups }) {
   const remove = guard(async () => { if (await askConfirm({ title: `Remove “${workspace.name}”?`, message: `Its ${threads.length} conversations are removed from Orin. The files on disk stay.`, confirmLabel: 'Remove', danger: true })) await call('workspace:remove', workspace.id); });
   return (
     <section className="ws" ref={section} data-ws={workspace.id}>
-      <div className="ws-head" tabIndex={0} title="Drag to move this group. Alt+Up or Alt+Down moves it from the keyboard." aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      <div className="ws-head" role="group" aria-label={workspace.name} tabIndex={0} title="Drag to move this group. Alt+Up or Alt+Down moves it from the keyboard." aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
         onKeyDown={e => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorderGroups(groups, workspace.id, groupIndex + (e.key === 'ArrowUp' ? -1 : 1)); } }}>
         {project
           ? <button className="ws-name link" title="Open project" onClick={() => openProject(workspace.id)}>{workspace.name}</button>
           : <span className="ws-name" title={workspace.path}>{workspace.name}</span>}
         <span className="ws-actions">
-          {workspace.kind === 'code' ? <button className="icon-btn sm" title="Show in Finder" onClick={guard(() => call('workspace:open', workspace.id))}><FolderOpen size={13} /></button> : null}
-          {workspace.kind === 'code' ? <button className="icon-btn sm" title="Remove workspace" onClick={remove}><X size={13} /></button> : null}
-          <button className="icon-btn sm" title={workspace.kind === 'code' ? 'New conversation here' : 'New chat here'} onClick={guard(() => newThread(workspace.id))}><Plus size={14} /></button>
+          {workspace.kind === 'code' ? <button className="icon-btn sm" title="Show in Finder" aria-label={`Show ${workspace.name} in Finder`} onClick={guard(() => call('workspace:open', workspace.id))}><FolderOpen size={13} /></button> : null}
+          {workspace.kind === 'code' ? <button className="icon-btn sm" title="Remove workspace" aria-label={`Remove workspace ${workspace.name}`} onClick={remove}><X size={13} /></button> : null}
+          <button className="icon-btn sm" title={workspace.kind === 'code' ? 'New conversation here' : 'New chat here'} aria-label={`${workspace.kind === 'code' ? 'New conversation' : 'New chat'} in ${workspace.name}`} onClick={guard(() => newThread(workspace.id))}><Plus size={14} /></button>
         </span>
       </div>
       {shown.map(t => <ThreadRow key={t.id} thread={t} ids={ids} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
-      {threads.length > LIMIT ? <button className="ws-more" onClick={() => setAll(!all)}>{all ? 'Show less' : `Show ${threads.length - LIMIT} more`}</button> : null}
+      {threads.length > LIMIT ? <button className="ws-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show ${threads.length - LIMIT} more`}</button> : null}
       {!threads.length ? <div className="ws-empty">No conversations yet</div> : null}
     </section>
   );
@@ -224,13 +222,13 @@ export function Sidebar() {
   const newWorkspace = guard(async () => { const w = await call('workspace:choose'); if (w) setUi({ workspaceId: w.id }); });
   const [query, setQuery] = useState('');
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" aria-label="Sidebar">
       <div className="sidebar-top drag">
         <button className="icon-btn no-drag" title="Hide sidebar (⌘\)" onClick={() => setUi({ sidebar: false })}><PanelLeftClose size={16} /></button>
       </div>
-      <div className="segmented view-switch" role="tablist">
-        <button role="tab" aria-selected={view === 'chat'} className={view === 'chat' ? 'on' : ''} onClick={() => switchView('chat')}><MessageSquare size={14} /> Chat</button>
-        <button role="tab" aria-selected={view === 'code'} className={view === 'code' ? 'on' : ''} onClick={() => switchView('code')}><Code2 size={14} /> Code</button>
+      <div className="segmented view-switch" role="group" aria-label="View">
+        <button aria-pressed={view === 'chat'} className={view === 'chat' ? 'on' : ''} onClick={() => switchView('chat')}><MessageSquare size={14} /> Chat</button>
+        <button aria-pressed={view === 'code'} className={view === 'code' ? 'on' : ''} onClick={() => switchView('code')}><Code2 size={14} /> Code</button>
       </div>
       {view === 'chat' ? <>
         <button className="new-chat" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>
@@ -246,7 +244,7 @@ export function Sidebar() {
         {query ? <button className="icon-btn sm" title="Clear" aria-label="Clear search" onClick={() => setQuery('')}><X size={12} /></button> : null}
       </label>
       <Hold.Provider value={hold}>
-      <nav className="ws-list" ref={nav}>
+      <nav className="ws-list" aria-label="Conversations" ref={nav}>
         {query.trim() ? <SearchResults query={query} threads={sorted} workspaces={workspaces} /> : <>
           {pinned.length ? <Pinned threads={pinned} /> : null}
           {shown.map(w => <Workspace key={w.id} workspace={w} groups={groups} threads={listed.filter(t => t.workspaceId === w.id && !t.pinned)} />)}

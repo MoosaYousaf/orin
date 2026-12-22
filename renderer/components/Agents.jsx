@@ -102,8 +102,8 @@ export function Agents() {
           }
           await call('automation:save', 'agents', agent.id, { active: !agent.active });
         })}>{agent.active ? 'Deactivate' : 'Activate'}</button>
-        <button className="icon-btn sm" title="Edit agent" disabled={locked} onClick={() => setEditing(agent)}><Pencil size={13} /></button>
-        <button className="icon-btn sm" title="Delete agent" disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${agent.name}?`, message: 'This deletes the saved profile and its notes.', confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'agents', agent.id); })}><Trash2 size={13} /></button></li>;
+        <button className="icon-btn sm" title="Edit agent" aria-label={`Edit ${agent.name}`} disabled={locked} onClick={() => setEditing(agent)}><Pencil size={13} /></button>
+        <button className="icon-btn sm" title="Delete agent" aria-label={`Delete ${agent.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${agent.name}?`, message: 'This deletes the saved profile and its notes.', confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'agents', agent.id); })}><Trash2 size={13} /></button></li>;
     })}</ul>
     {state && !state.agents.length && !editing && <p className="muted">No agent profiles yet.</p>}
     {state && !editing && <button className="btn" disabled={readOnly || busy} onClick={() => setEditing('new')}><Plus size={14} /> Add agent</button>}

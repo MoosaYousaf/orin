@@ -29,10 +29,10 @@ function Header({ thread, workspace, slots, filled, index }) {
       <div className="crumbs no-drag">
         <WorkspacePicker index={index} workspace={workspace} />
         <span className="crumb-sep">/</span>
-        <button className="crumb-title" onClick={rename} title="Rename">{thread.title}</button>
+        <h1><button className="crumb-title" onClick={rename} title="Rename">{thread.title}</button></h1>
       </div>
       <div className="top-actions no-drag">
-        <button className="icon-btn pane-more" aria-label="More pane actions" onClick={e => setMore(more ? null : e.currentTarget)}><MoreHorizontal size={16} /></button>
+        <button className="icon-btn pane-more" aria-label="More pane actions" aria-haspopup="menu" aria-expanded={!!more} onClick={e => setMore(more ? null : e.currentTarget)}><MoreHorizontal size={16} /></button>
         {more && <Menu trigger={more} anchor={more.getBoundingClientRect()} onClose={() => setMore(null)} label="Pane actions">
           {(thread.planner || thread.runId) && <MenuItem icon={Workflow} onClick={action(() => toggle('run'))}>Overseer run</MenuItem>}
           <MenuItem icon={FileCode} onClick={action(() => toggleArtifacts(thread))}>Artifacts</MenuItem>
@@ -41,10 +41,10 @@ function Header({ thread, workspace, slots, filled, index }) {
           <MenuItem icon={SquareTerminal} onClick={action(openTerminal)}>Terminal</MenuItem>
           <MenuItem icon={Maximize2} onClick={action(() => toggleFocus(true))}>Focus mode</MenuItem>
         </Menu>}
-        {thread.planner || thread.runId ? <button className={`icon-btn ${panel === 'run' ? 'on' : ''}`} title="Overseer run" onClick={() => toggle('run')}><Workflow size={15} /></button> : null}
+        {thread.planner || thread.runId ? <button className={`icon-btn ${panel === 'run' ? 'on' : ''}`} title="Overseer run" aria-pressed={panel === 'run'} onClick={() => toggle('run')}><Workflow size={15} /></button> : null}
         <button className="icon-btn" title="Artifacts" aria-pressed={panel === 'artifacts' && thread.id === active} onClick={() => toggleArtifacts(thread)}><FileCode size={15} /></button>
-        <button className={`icon-btn ${panel === 'skills' ? 'on' : ''}`} title="Skills" onClick={() => toggle('skills')}><Sparkles size={15} /></button>
-        <button className={`icon-btn ${panel === 'git' ? 'on' : ''}`} title="Changes" onClick={() => toggle('git')}><GitCompare size={15} /></button>
+        <button className={`icon-btn ${panel === 'skills' ? 'on' : ''}`} title="Skills" aria-pressed={panel === 'skills'} onClick={() => toggle('skills')}><Sparkles size={15} /></button>
+        <button className={`icon-btn ${panel === 'git' ? 'on' : ''}`} title="Changes" aria-pressed={panel === 'git'} onClick={() => toggle('git')}><GitCompare size={15} /></button>
         <span className="divider" />
         <button className="icon-btn" title="Terminal (tmux)" onClick={openTerminal}><SquareTerminal size={15} /></button>
         {filled < MAX_PANES ? <button className="icon-btn" title="New split pane (⌘D)" onClick={guard(() => newThread(workspace.id, { split: true }))}><Columns2 size={15} /></button> : null}

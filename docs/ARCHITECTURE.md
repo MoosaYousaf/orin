@@ -245,6 +245,19 @@ Thread presets reserve slots in the active thread’s workspace. Each automatic 
 
 Grid handles use scoped axis attributes, pointer capture and keyboard resizing. Terminal commands share a queue for the orin session. A directional split applies `select-layout -E` to its originating window. Border colors are window-local and track Orin-owned option values.
 
+## Keyboard and VoiceOver
+
+The target is WCAG 2.2 AA. `renderer/focus.js` has the shared parts:
+
+- `useModal` is for each modal box (Settings, dialogs, the file viewer). It moves the focus in, keeps Tab in, closes on Escape, and returns the focus. Only the newest modal acts. Native `<dialog>` elements do this by themselves.
+- `useReturnFocus` is for menus and pickers. It remembers the opener in the first render. After the close it focuses the opener, unless something else has the focus. A menu keeps its opener on its element, so a dialog that a menu item opens returns to the menu's button.
+- `listKeys` moves through a menu or picker with the arrow keys, Home, and End.
+- `moveArea` handles Next Area and Previous Area in the View menu. xterm lets Control+Tab through, so the terminal is not a keyboard trap.
+
+`Announcer.jsx` is the only live region for replies and requests. It does not announce streaming text. Approval and question cards are labeled groups in the reply; they never take the focus, because the user can be typing. The composer keeps the focus while the `/` and `@` menu is open and names the current option with `aria-activedescendant`. A conversation row takes the mouse, and the title in it is the button for the keyboard. xterm makes its text copy for VoiceOver only when macOS reports an assistive tool (`desktop.screenReader` in the state).
+
+`test/styles.test.js` computes the contrast of the color tokens on each surface. The smoke uses real key presses for Settings, a dialog, a menu, and a picker.
+
 ## Reply visuals and artifact history
 
 Orin recognizes two reserved opening lines at the left margin of assistant text. Each block needs a matching backtick fence. A longer outer fence can quote examples that contain shorter fences.

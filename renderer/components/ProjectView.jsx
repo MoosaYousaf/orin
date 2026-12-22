@@ -41,12 +41,12 @@ export function ProjectView({ projectId }) {
             <button className="btn primary" onClick={guard(() => newThread(projectId))}><Plus size={14} /> New chat</button>
           </div>
           <section className="project-section">
-            <h3>Instructions</h3>
-            <textarea className="system-prompt" rows={5} value={instructions} onChange={e => { setInstructions(e.target.value); guard(() => call('project:update', projectId, { instructions: e.target.value }))(); }} onBlur={save}
+            <h2>Instructions</h2>
+            <textarea className="system-prompt" aria-label="Project instructions" rows={5} value={instructions} onChange={e => { setInstructions(e.target.value); guard(() => call('project:update', projectId, { instructions: e.target.value }))(); }} onBlur={save}
               placeholder="What every chat in this project should know. For example: You review contracts for a small design studio. Answer in plain language." />
           </section>
           <section className="project-section">
-            <div className="project-files-head"><h3>Documents</h3><button className="btn" onClick={add}><Upload size={14} /> Add files</button></div>
+            <div className="project-files-head"><h2>Documents</h2><button className="btn" onClick={add}><Upload size={14} /> Add files</button></div>
             {files.length ? (
               <ul className="project-files">
                 {files.map(f => (
@@ -57,7 +57,7 @@ export function ProjectView({ projectId }) {
             ) : <p className="hint">No documents yet. API and local models get the text of text, PDF, Word, PowerPoint, and Excel documents. CLI agents open any document from the project folder.</p>}
           </section>
           <section className="project-section">
-            <h3>Chats</h3>
+            <h2>Chats</h2>
             {chats.length ? chats.map(t => <button key={t.id} className="thread-row" onClick={guard(() => openThread(t.id))}><span className="thread-title">{t.title}</span></button>) : <p className="hint">No chats yet.</p>}
           </section>
         </div>

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2, X } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, openInSplit, focusPane } from '../store.js';
-import { CommandMenu, useCommands, useMenuItems, trigger, builtin, BUILTINS } from './CommandMenu.jsx';
+import { CommandMenu, useCommands, useMenuItems, trigger, builtin, BUILTINS, optionId } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
 import { PromptLibrary } from './PromptLibrary.jsx';
 import { ModelPicker, OptionPicker } from './ModelPicker.jsx';
@@ -41,7 +41,8 @@ function UsageRing({ thread, preset }) {
   const share = session ? Math.max(0, Math.min(1, session.used / 100)) : contextShare;
   const tone = level(windows.length ? Math.max(...windows.map(w => w.used)) : contextShare * 100);
   const nearest = windows.filter(w => w.used >= WARN).sort((a, b) => b.used - a.used)[0];
-  const label = session ? `${session.label}: ${session.used}% used, ${leftText(session)}` : [limits?.note, context].filter(Boolean).join(' ');
+  // The label says all that the card shows, because the card opens only for the eye.
+  const label = [limits?.plan, ...windows.map(w => `${w.label}: ${w.used}% used, ${leftText(w)}`), limits?.note, context].filter(Boolean).join('. ').replaceAll('..', '.');
   const r = 6.5;
   return (
     <>
@@ -512,7 +513,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
 
   return (
     <div className="composer-wrap">
-      <CommandMenu open={menu} items={items} index={index} onPick={choose} onHover={setIndex} />
+      <CommandMenu id={`commands-${thread.id}`} open={menu} items={items} index={index} onPick={choose} onHover={setIndex} />
       {waiting ? <TaskStrip threadId={thread.id} tasks={tasks} running={running} /> : null}
       {thread.compare ? <CompareStrip thread={thread} running={running} /> : null}
       {suggestions.length && !text && !menu ? (
@@ -522,7 +523,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
         {artifact && <div className="composer-skills"><button className="skill-chip" onClick={removeArtifact}
           aria-label="Remove artifact reference">Artifact {artifact.slug} v{artifact.version || '?'}<X size={12} /></button></div>}
         {files.length ? <Attachments files={files} size="sm" onRemove={i => setFiles(list => list.filter((_, j) => j !== i))} /> : null}
-        {(selection.length > 0 || trial) && <div className="composer-skills" aria-label="Skills for next message">
+        {(selection.length > 0 || trial) && <div className="composer-skills" role="group" aria-label="Skills for next message">
           {selection.map(skill => {
             const choice = choices?.find(item => item.skillKey === skill.key);
             return <button className="skill-chip" key={skill.key} aria-label={'Remove skill ' + skill.name}
@@ -546,7 +547,8 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
           <textarea
             ref={input} autoFocus={getState().ui.threadId === thread.id} rows={1} value={text} className={ghost ? 'ghost' : ''}
             placeholder={ghost || `Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}… (/ for commands, @ for files)`}
-            aria-autocomplete="list" aria-expanded={!!menu}
+            aria-label={`Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}`} aria-autocomplete="list" aria-haspopup="listbox"
+            aria-controls={menu ? `commands-${thread.id}` : undefined} aria-activedescendant={menu && items[index] ? optionId(`commands-${thread.id}`, index) : undefined}
             onChange={e => { update(e.target.value); follow(e.target.value, e.target.selectionStart); }}
             onSelect={e => { setAtEnd(e.target.selectionStart === e.target.value.length); if (menu || e.target.value.includes('@') || e.target.value.startsWith('/')) follow(e.target.value, e.target.selectionStart); }}
             onBlur={() => setMenu(null)}
@@ -651,7 +653,7 @@ function SuggestionRow({ suggestions, onPick }) {
     document.fonts?.ready.then(fit).catch(() => {});
     return () => observer.disconnect();
   }, [suggestions.join('\0')]);
-  return <div ref={row} className="suggestions" aria-label="Suggested replies">
+  return <div ref={row} className="suggestions" role="group" aria-label="Suggested replies">
     {suggestions.map(s => <button key={s} className="suggestion" onClick={() => onPick(s)}>{s}</button>)}
   </div>;
 }

@@ -109,7 +109,7 @@ export function PromptLibrary({ draft, messages, insert }) {
           {tab === 'Community' && !market ? <p>Loading community prompts…</p> : null}
           {tab === 'Community' && market?.items.filter(i => `${i.title}\n${i.text}`.toLowerCase().includes(query.trim().toLowerCase())).map(item => <article key={`gh${item.number}`} className="market-prompt">
             <button className="prompt-body" title={`By ${item.author}. Add to the draft`} onClick={() => choose(item.text)}><strong>{item.title.replace(/^Prompt:\s*/i, '')}</strong>{'\n'}{item.text}</button>
-            <button className="icon-btn like-count" title="Like on GitHub" aria-label="Like on GitHub" aria-pressed={data.liked.includes(`gh#${item.number}`)} onClick={() => like(item)}><Heart size={15} /><span>{item.likes}</span></button>
+            <button className="icon-btn like-count" title="Like on GitHub" aria-label={`Like on GitHub, ${item.likes}`} aria-pressed={data.liked.includes(`gh#${item.number}`)} onClick={() => like(item)}><Heart size={15} /><span>{item.likes}</span></button>
             <button className="icon-btn" title="Favorite" aria-label="Favorite" aria-pressed={data.favorites.includes(item.text)} onClick={() => change('prompts:toggle', 'favorites', item.text)}><Star size={15} /></button>
             <button className="icon-btn" title="Save" aria-label="Save prompt" aria-pressed={data.saved.includes(item.text)} onClick={() => change('prompts:toggle', 'saved', item.text)}><Bookmark size={15} /></button>
             <button className="icon-btn" title="Report" aria-label="Report" onClick={() => report(item)}><Flag size={15} /></button>

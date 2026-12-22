@@ -27,7 +27,7 @@ function BranchMenu({ workspaceId, current, anchor, onClose }) {
 function Checks({ checks }) {
   if (!checks || !(checks.passed + checks.failed + checks.pending)) return null;
   return (
-    <span className="pr-checks tip tip-end" data-tip={`Checks: ${checks.passed} passed, ${checks.failed} failed, ${checks.pending} pending`}>
+    <span className="pr-checks tip tip-end" role="img" aria-label={`Checks: ${checks.passed} passed, ${checks.failed} failed, ${checks.pending} pending`} data-tip={`Checks: ${checks.passed} passed, ${checks.failed} failed, ${checks.pending} pending`}>
       {checks.failed ? <span className="bad"><X size={11} />{checks.failed}</span> : null}
       {checks.pending ? <span className="wait"><Circle size={9} />{checks.pending}</span> : null}
       {checks.passed ? <span className="good"><Check size={11} />{checks.passed}</span> : null}
@@ -46,8 +46,8 @@ function CreatePr({ workspaceId, branch, onDone, onCancel }) {
   };
   return (
     <form className="pr-form" onSubmit={submit}>
-      <input autoFocus placeholder="Title" {...field('title')} />
-      <textarea rows={4} placeholder="Description (Markdown)" {...field('body')} />
+      <input autoFocus aria-label="Pull request title" placeholder="Title" {...field('title')} />
+      <textarea rows={4} aria-label="Pull request description, Markdown" placeholder="Description (Markdown)" {...field('body')} />
       <label className="pr-base">Into <input placeholder="main" {...field('base')} /></label>
       <label className="check"><input type="checkbox" checked={form.draft} onChange={e => setForm({ ...form, draft: e.target.checked })} /> Draft</label>
       <div className="pr-actions">
@@ -94,7 +94,7 @@ function PullRequests({ workspaceId, status }) {
         <div className="panel-sub">Open pull requests</div>
         <ul className="pr-list">
           {others.map(pr => (
-            <li key={pr.number}><button className="pr-row" onClick={e => setMenu({ pr, anchor: e.currentTarget.getBoundingClientRect() })}>
+            <li key={pr.number}><button className="pr-row" aria-haspopup="menu" onClick={e => setMenu({ pr, anchor: e.currentTarget.getBoundingClientRect() })}>
               <span className="pr-num">#{pr.number}</span><span className="pr-row-title">{pr.title}</span>{pr.draft ? <span className="badge">Draft</span> : null}
             </button></li>
           ))}
@@ -136,12 +136,12 @@ function GitPanel({ workspaceId }) {
   return (
     <div className="git">
       <div className="git-branch">
-        <button className="branch-btn" title="Switch branch" disabled={!!syncing} onClick={e => setBranchMenu(e.currentTarget.getBoundingClientRect())}><GitBranch size={14} /><span>{status.branch}</span><ChevronDown size={12} /></button>
-        {status.upstream ? <span className="git-ab tip" data-tip={`${status.ahead} to push, ${status.behind} to pull`}>{status.ahead ? `↑${status.ahead}` : ''}{status.behind ? ` ↓${status.behind}` : ''}</span> : null}
+        <button className="branch-btn" title="Switch branch" aria-haspopup="menu" aria-expanded={!!branchMenu} disabled={!!syncing} onClick={e => setBranchMenu(e.currentTarget.getBoundingClientRect())}><GitBranch size={14} /><span>{status.branch}</span><ChevronDown size={12} /></button>
+        {status.upstream ? <span className="git-ab tip" role="img" aria-label={`${status.ahead} to push, ${status.behind} to pull`} data-tip={`${status.ahead} to push, ${status.behind} to pull`}>{status.ahead ? `↑${status.ahead}` : ''}{status.behind ? ` ↓${status.behind}` : ''}</span> : null}
         <span className="git-sync">
-          {status.upstream ? <button className="icon-btn sm tip tip-end" data-tip="Pull" disabled={!!syncing} onClick={sync('pull')}><ArrowDown size={13} /></button> : null}
-          {status.remote && !status.detached ? <button className="icon-btn sm tip tip-end" data-tip={status.upstream ? 'Push' : 'Publish branch'} disabled={!!syncing || (status.upstream && !status.ahead)} onClick={sync('push')}><ArrowUp size={13} /></button> : null}
-          {status.remote ? <button className="icon-btn sm tip tip-end" data-tip="Open on GitHub" onClick={guard(() => call('git:remote', workspaceId))}><ExternalLink size={13} /></button> : null}
+          {status.upstream ? <button className="icon-btn sm tip tip-end" data-tip="Pull" aria-label="Pull" disabled={!!syncing} onClick={sync('pull')}><ArrowDown size={13} /></button> : null}
+          {status.remote && !status.detached ? <button className="icon-btn sm tip tip-end" data-tip={status.upstream ? 'Push' : 'Publish branch'} aria-label={status.upstream ? 'Push' : 'Publish branch'} disabled={!!syncing || (status.upstream && !status.ahead)} onClick={sync('push')}><ArrowUp size={13} /></button> : null}
+          {status.remote ? <button className="icon-btn sm tip tip-end" data-tip="Open on GitHub" aria-label="Open on GitHub" onClick={guard(() => call('git:remote', workspaceId))}><ExternalLink size={13} /></button> : null}
         </span>
       </div>
       {branchMenu ? <BranchMenu workspaceId={workspaceId} current={status.branch} anchor={branchMenu} onClose={() => setBranchMenu(null)} /> : null}
@@ -152,16 +152,16 @@ function GitPanel({ workspaceId }) {
         {status.files.map(f => (
           <li key={f.path}>
             <div className="git-file">
-              <span className={`git-mark ${f.untracked ? 'new' : f.staged ? 'staged' : 'mod'}`}>{f.untracked ? 'U' : f.staged ? 'S' : 'M'}</span>
-              <button className="git-path" onClick={() => showDiff(f)} title={f.path}>{f.path}</button>
-              <button className="icon-btn sm" title={f.staged ? 'Unstage' : 'Stage'} onClick={guard(() => call('git:stage', workspaceId, f.path, f.staged))}>{f.staged ? <Minus size={13} /> : <Plus size={13} />}</button>
+              <span className={`git-mark ${f.untracked ? 'new' : f.staged ? 'staged' : 'mod'}`} role="img" aria-label={f.untracked ? 'Untracked' : f.staged ? 'Staged' : 'Modified'}>{f.untracked ? 'U' : f.staged ? 'S' : 'M'}</span>
+              <button className="git-path" aria-expanded={open?.path === f.path} onClick={() => showDiff(f)} title={f.path}>{f.path}</button>
+              <button className="icon-btn sm" title={f.staged ? 'Unstage' : 'Stage'} aria-label={`${f.staged ? 'Unstage' : 'Stage'} ${f.path}`} onClick={guard(() => call('git:stage', workspaceId, f.path, f.staged))}>{f.staged ? <Minus size={13} /> : <Plus size={13} />}</button>
             </div>
             {open?.path === f.path ? <pre className="diff">{open.text.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'hunk' : ''}>{line}{'\n'}</span>)}</pre> : null}
           </li>
         ))}
       </ul>
       <div className="commit">
-        <textarea rows={2} value={message} onChange={e => setMessage(e.target.value)} placeholder="Commit message" />
+        <textarea rows={2} value={message} onChange={e => setMessage(e.target.value)} aria-label="Commit message" placeholder="Commit message" />
         <button className="btn primary full" disabled={!staged || !message.trim()} onClick={commit}>Commit {staged ? `${staged} staged` : ''}</button>
       </div>
     </div>
@@ -198,11 +198,12 @@ export function SidePanel({ size }) {
   const workspaceId = useStore(s => s.ui.workspaceId);
   const threadId = useStore(s => s.ui.threadId);
   if (panel === 'artifacts') return <ArtifactPanel key={threadId} size={size} threadId={threadId} />;
+  const title = panel === 'git' ? 'Changes' : panel === 'run' ? 'Planner run' : 'Skills';
   return (
-    <aside className="panel">
+    <aside className="panel" aria-label={title}>
       <div className="panel-head drag">
-        <h2>{panel === 'git' ? 'Changes' : panel === 'run' ? 'Planner run' : 'Skills'}</h2>
-        <button className="icon-btn no-drag" title="Close" onClick={() => setUi({ panel: null })}><X size={15} /></button>
+        <h2>{title}</h2>
+        <button className="icon-btn no-drag" title="Close" aria-label={`Close ${title}`} onClick={() => setUi({ panel: null })}><X size={15} /></button>
       </div>
       <div className="panel-body">{panel === 'run' ? (threadId ? <RunPanel key={threadId} threadId={threadId} /> : null) : workspaceId ? (panel === 'git' ? <GitPanel key={workspaceId} workspaceId={workspaceId} /> : <QuickSkills key={threadId} threadId={threadId} workspaceId={workspaceId} />) : null}</div>
     </aside>

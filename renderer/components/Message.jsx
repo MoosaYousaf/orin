@@ -12,6 +12,7 @@ import { ChevronRight, Check, Copy, BookPlus, Bookmark, Wrench, CircleAlert, Ban
 import { Working } from './Mark.jsx';
 import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
+import { listKeys, useReturnFocus } from '../focus.js';
 import { useStore, answerApproval, answerQuestion, guard, call, toast, copyText } from '../store.js';
 
 const plugins = [remarkGfm, linkReferences];
@@ -66,7 +67,7 @@ function Thinking({ text, live }) {
   const [open, setOpen] = useDisclosure(text);
   return (
     <div className={`thinking ${open ? 'open' : ''}`}>
-      <button className="disclosure" onClick={() => setOpen(!open)}><ChevronRight size={13} />{live ? 'Thinking…' : 'Thought process'}</button>
+      <button className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}><ChevronRight size={13} />{live ? 'Thinking…' : 'Thought process'}</button>
       {open ? <div className="thinking-body">{text}</div> : null}
     </div>
   );
@@ -93,12 +94,12 @@ function ToolCall({ part, live }) {
   const preview = typeof part.input === 'string' ? part.input : part.input?.command || part.input?.query || part.input?.path || part.input?.file_path || '';
   return <>
     <div className={`tool tool-${part.status}`}>
-      <button className="tool-head" onClick={() => setOpen(!open)}>
+      <button className="tool-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronRight size={13} className="chev" />
         <Wrench size={13} />
         <span className="tool-name">{part.server ? `${part.server} · ` : ''}{part.name}</span>
         {preview ? <code className="tool-preview">{String(preview).slice(0, 120)}</code> : null}
-        <span className="tool-status" title={statusLabel[part.status]}>{part.status === 'running' ? <span className="mini-spin" /> : statusIcon[part.status]}</span>
+        <span className="tool-status" role="img" aria-label={statusLabel[part.status]} title={statusLabel[part.status]}>{part.status === 'running' ? <span className="mini-spin" /> : statusIcon[part.status]}</span>
       </button>
       {open ? (
         <div className="tool-body">
@@ -114,7 +115,7 @@ function ToolCall({ part, live }) {
 function Approval({ request }) {
   const act = decision => guard(() => answerApproval(request.id, decision));
   if (request.kind === 'sign-in') return (
-    <div className="approval" role="alertdialog" aria-label="Connector sign-in">
+    <div className="approval" role="group" aria-label="Connector sign-in">
       <div className="approval-title"><strong>{request.server}</strong> needs you to sign in.</div>
       <div className="approval-detail">Sign in opens its page in your browser. The reply continues after you approve. Skip continues without {request.server}.</div>
       <div className="approval-actions">
@@ -124,7 +125,7 @@ function Approval({ request }) {
     </div>
   );
   return (
-    <div className="approval" role="alertdialog" aria-label="Tool approval">
+    <div className="approval" role="group" aria-label="Tool approval">
       <div className="approval-title">Allow <strong>{request.server}</strong> to run <code>{request.tool}</code>?</div>
       {request.description ? <div className="approval-detail">{request.description}</div> : null}
       {request.blockedPath ? <div className="approval-detail">Path: <code>{request.blockedPath}</code></div> : null}
@@ -150,7 +151,7 @@ function Question({ request }) {
   const ready = request.questions.every(q => answers[q.id].length);
   const send = value => guard(() => answerQuestion(request.id, value))();
   return (
-    <div className="question" role="dialog" aria-label="Questions from the model">
+    <div className="question" role="group" aria-label="Questions from the model">
       {request.questions.map(q => (
         <fieldset key={q.id} className="question-item">
           <legend>{q.header ? <span className="question-header">{q.header}</span> : null}{q.question}</legend>
@@ -161,7 +162,7 @@ function Question({ request }) {
               </button>
             ))}
           </div>
-          <input className="question-other" placeholder={q.multiSelect ? 'Add your own answer' : 'Or type your own answer'} value={other[q.id] || ''}
+          <input className="question-other" aria-label={`Your own answer: ${q.question}`} placeholder={q.multiSelect ? 'Add your own answer' : 'Or type your own answer'} value={other[q.id] || ''}
             onChange={e => { const value = e.target.value; setOther(t => ({ ...t, [q.id]: value })); if (!q.multiSelect && value) setPicked(p => ({ ...p, [q.id]: [] })); }} />
         </fieldset>
       ))}
@@ -212,8 +213,16 @@ function Parts({ parts, live, artifacts = false, messageIndex, interrupted }) {
 // Rewind choices follow Claude Code: the conversation, the files, or both. Files need a checkpoint (Git workspaces).
 function RewindMenu({ message, onRewind, close }) {
   const pick = options => { close(); onRewind(message, options); };
+  const box = useRef(null);
+  const back = useReturnFocus(true);
+  useLayoutEffect(() => { box.current.opener = back.current; box.current.querySelector('button').focus(); }, []);
+  const keys = e => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Tab') close();
+    else listKeys(e, box.current);
+  };
   return (
-    <div className="rewind-menu" role="menu" onMouseLeave={close}>
+    <div className="rewind-menu" role="menu" aria-label="Rewind" ref={box} onKeyDown={keys} onMouseLeave={close}>
       <button role="menuitem" onClick={() => pick({ conversation: true })}>Rewind conversation<span>Remove this message and the replies after it.</span></button>
       {message.checkpoint ? <>
         <button role="menuitem" onClick={() => pick({ conversation: true, code: true })}>Rewind conversation and code<span>Also return the workspace files to how they were before this message.</span></button>
@@ -226,14 +235,14 @@ function RewindMenu({ message, onRewind, close }) {
 const textOf = message => message.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n');
 
 // An icon button whose name shows in a tooltip on hover.
-function Action({ label, onClick, children, pressed }) {
-  return <button className="msg-action tip" aria-label={label} data-tip={label} aria-pressed={pressed} onClick={onClick}>{children}</button>;
+function Action({ label, onClick, children, menu }) {
+  return <button className="msg-action tip" aria-label={label} data-tip={label} aria-haspopup={menu === undefined ? undefined : 'menu'} aria-expanded={menu} onClick={onClick}>{children}</button>;
 }
 
 function DownloadAction({ message }) {
   const [anchor, setAnchor] = useState(null);
   return <>
-    <Action label="Download" pressed={!!anchor} onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}><Download size={14} /></Action>
+    <Action label="Download" menu={!!anchor} onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}><Download size={14} /></Action>
     {anchor ? <ExportMenu text={textOf(message)} anchor={anchor} onClose={() => setAnchor(null)} /> : null}
   </>;
 }
@@ -259,7 +268,7 @@ function EditBox({ message, onSave, onCancel }) {
   const save = () => { if (text.trim()) onSave(message, text.trim()); };
   return (
     <div className="edit-box">
-      <textarea ref={box} autoFocus value={text} rows={2} onChange={e => setText(e.target.value)}
+      <textarea ref={box} autoFocus aria-label="Edit message" value={text} rows={2} onChange={e => setText(e.target.value)}
         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); } if (e.key === 'Escape') onCancel(); }} />
       <div className="edit-actions">
         <span className="hint">The replies after this message are replaced.</span>
@@ -318,7 +327,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, mo
         <div className="msg-actions">
           <CopyAction message={message} />
           {!busy ? <Action label="Edit" onClick={() => setEditing(true)}><Pencil size={14} /></Action> : null}
-          {!busy ? <Action label="Rewind" pressed={menu} onClick={() => setMenu(!menu)}><RotateCcw size={14} /></Action> : null}
+          {!busy ? <Action label="Rewind" menu={menu} onClick={() => setMenu(!menu)}><RotateCcw size={14} /></Action> : null}
           <Action label="Branch" onClick={() => onBranch(message)}><GitBranch size={14} /></Action>
           {textOf(message).trim() ? <Action label="Save as prompt" onClick={() => call('prompts:add', 'saved', textOf(message)).then(() => toast('Saved to the prompt library.'), toast)}><Bookmark size={14} /></Action> : null}
           {menu ? <RewindMenu message={message} onRewind={onRewind} close={() => setMenu(false)} /> : null}
@@ -411,7 +420,7 @@ function Activity({ parts, startedAt, waiting }) {
             : <div key={p.id || i} className={`activity-tool tool-${p.status}`}>
                 <Wrench size={12} /><span className="tool-name">{p.name}</span>
                 {(() => { const v = typeof p.input === 'string' ? p.input : p.input?.command || p.input?.query || p.input?.path || p.input?.file_path || p.input?.pattern || ''; return v ? <code>{String(v).slice(0, 160)}</code> : null; })()}
-                <span className="tool-status">{p.status === 'running' ? <span className="mini-spin" /> : statusIcon[p.status]}</span>
+                <span className="tool-status" role="img" aria-label={statusLabel[p.status]}>{p.status === 'running' ? <span className="mini-spin" /> : statusIcon[p.status]}</span>
               </div>)}
         </div>
       ) : null}

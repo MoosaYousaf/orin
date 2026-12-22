@@ -11,6 +11,7 @@ import { SidePanel } from './components/SidePanel.jsx';
 import { ProjectView } from './components/ProjectView.jsx';
 import { Dialog } from './components/Dialog.jsx';
 import { Viewer } from './components/Viewer.jsx';
+import { Announcer } from './components/Announcer.jsx';
 
 // Settings is opened rarely, so it loads on first use.
 const Settings = lazy(() => import('./components/Settings.jsx'));
@@ -90,7 +91,7 @@ function Panes() {
       ))}
       {handles.map((d, i) => (
         <div key={`${d.axis}-${d.index}-${d.from}`} className="pane-divider" data-axis={d.axis} data-handle={i} tabIndex={0} role="separator"
-          aria-orientation={d.axis === 'col' ? 'vertical' : 'horizontal'} aria-label="Resize panes"
+          aria-orientation={d.axis === 'col' ? 'vertical' : 'horizontal'} aria-label="Resize panes" aria-valuemin={0} aria-valuemax={100}
           title="Drag to resize. Double-click to make panes equal." style={dividerStyle(d, activeCols, activeRows)}
           aria-valuenow={Math.round(100 * (d.axis === 'col' ? activeCols : activeRows).slice(0, d.index + 1).reduce((a,b) => a+b, 0))}
           onPointerDown={startDrag} onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}
@@ -175,7 +176,7 @@ export function App() {
   useEffect(() => {
     const key = e => {
       if (e.key !== 'Escape' || !getState().ui.focus || getState().dialog) return;
-      if (document.activeElement?.closest('.edit-box, .menu, .dialog, .viewer, .settings, .rewind-menu, .find-bar')) return;
+      if (document.activeElement?.closest('.edit-box, .menu, .dialog, .viewer, .settings, .rewind-menu, .picker-pop, .find-bar')) return;
       toggleFocus(false);
     };
     document.addEventListener('keydown', key);
@@ -194,7 +195,8 @@ export function App() {
       <Viewer />
       <Dialog />
       {finding ? <FindBar onDetails={setDetails} onClose={() => setFinding(false)} /> : null}
-      {toast ? <div className="toast" role="status">{toast}</div> : null}
+      <div className="toast-region" role="status">{toast ? <div className="toast">{toast}</div> : null}</div>
+      <Announcer />
     </div>
     </PanelReturn>
   );

@@ -26,7 +26,7 @@ function inSize(params, range) {
   return params >= (low ?? 0) && (high == null || params < high);
 }
 
-function Bar({ value }) { return <div className="bar" role="progressbar" aria-valuenow={Math.round(value * 100)}><i style={{ width: `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%` }} /></div>; }
+function Bar({ value, label }) { return <div className="bar" role="progressbar" aria-label={label} aria-valuenow={Math.round(value * 100)}><i style={{ width: `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%` }} /></div>; }
 
 function Files({ repo, files, installed, active }) {
   if (!files) return <div className="hint">Loading files…</div>;
@@ -96,8 +96,8 @@ export function OpenModels() {
           {jobs.map(j => (
             <li key={j.id} className="row">
               <Download size={15} />
-              <div className="row-main"><strong>{j.name}</strong>{j.state === 'failed' ? <span className="hint warn">{j.error}</span> : <><span>{size(j.done)} of {size(j.size)}</span><Bar value={j.size ? j.done / j.size : 0} /></>}</div>
-              <button className="icon-btn sm" title={j.state === 'failed' ? 'Dismiss' : 'Cancel the download'} onClick={guard(() => call('local:cancel', j.id))}><X size={13} /></button>
+              <div className="row-main"><strong>{j.name}</strong>{j.state === 'failed' ? <span className="hint warn">{j.error}</span> : <><span>{size(j.done)} of {size(j.size)}</span><Bar label={`Download of ${j.name}`} value={j.size ? j.done / j.size : 0} /></>}</div>
+              <button className="icon-btn sm" title={j.state === 'failed' ? 'Dismiss' : 'Cancel the download'} aria-label={`${j.state === 'failed' ? 'Dismiss' : 'Cancel the download of'} ${j.name}`} onClick={guard(() => call('local:cancel', j.id))}><X size={13} /></button>
             </li>
           ))}
         </ul>
@@ -110,7 +110,7 @@ export function OpenModels() {
         <label className="check market-check"><input type="checkbox" aria-label="Fits this Mac" checked={fits} onChange={e => setFits(e.target.checked)} /> Fits this Mac</label>
         <button className="btn" type="submit"><Search size={14} /> Search</button>
       </form>
-      <div className="market-count">{busy && !results ? 'Searching Hugging Face…' : `${shown.length} models`}{results && shown.length < results.length ? ` (${results.length - shown.length} hidden by the size or fit filter)` : ''}</div>
+      <div className="market-count" role="status">{busy && !results ? 'Searching Hugging Face…' : `${shown.length} models`}{results && shown.length < results.length ? ` (${results.length - shown.length} hidden by the size or fit filter)` : ''}</div>
       <ul className="rows finder-results">
         {shown.map(m => (
           <li key={m.id} className={`finder-item ${open === m.id ? 'open' : ''}`}>
