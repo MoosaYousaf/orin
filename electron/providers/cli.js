@@ -35,6 +35,9 @@ function claudeMcpConfig(servers) {
   for (const s of servers) {
     if (s.transport === 'stdio') mcpServers[s.name] = { command: s.command, args: s.args || [], env: s.env || {} };
     else if (!s.oauth) mcpServers[s.name] = { type: 'http', url: s.url, headers: s.headers || {} };
+    // Claude Code shows only the names of MCP tools until the model searches for them. The planner uses its few tools in
+    // every run, and without their arguments its first calls fail.
+    if (s.alwaysLoad && mcpServers[s.name]) mcpServers[s.name].alwaysLoad = true;
   }
   return { mcpServers };
 }

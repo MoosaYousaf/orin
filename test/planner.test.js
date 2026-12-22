@@ -300,6 +300,17 @@ test('planner: an API model can be the Overseer; it gets only the planner tools 
 });
 const textOfReply = message => message.parts.filter(p => p.type === 'text').map(p => p.text).join('');
 
+test('planner: Claude Code gets the planner tool definitions up front; other connectors stay deferred', async t => {
+  const planner = new Planner({ dir: tmp('orin-load-') });
+  t.after(() => planner.close());
+  const own = await planner.connector({ token: 'a'.repeat(48) });
+  const { orin, Docs } = cli.claudeMcpConfig([own, { name: 'Docs', transport: 'http', url: 'https://x' }]).mcpServers;
+  assert.equal(orin.alwaysLoad, true);
+  assert.equal(orin.headers.Authorization, `Bearer ${'a'.repeat(48)}`);
+  assert.equal('alwaysLoad' in Docs, false);
+  assert.equal('alwaysLoad' in await planner.connector({ token: 'a' }, { codex: true }), false);
+});
+
 test('planner: a Codex Overseer gets the planner connector without prompts and a long tool timeout', () => {
   const { args, env } = cli.codexMcp([{ name: 'orin', transport: 'http', url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer secret' }, approve: true, toolTimeout: 2700 }], 'read');
   assert.ok(args.includes('mcp_servers.orin_orin.default_tools_approval_mode="approve"'));

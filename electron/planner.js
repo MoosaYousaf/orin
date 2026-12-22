@@ -143,7 +143,7 @@ class Planner {
   async connector(run, { codex = false } = {}) {
     await this.listen();
     return { id: 'orin-planner', name: 'orin', transport: 'http', url: `http://127.0.0.1:${this.port}/mcp`, headers: { Authorization: `Bearer ${run.token}` }, oauth: false, enabled: true,
-      ...(codex ? { approve: true, toolTimeout: TOOL_MS / 1000 } : {}) };
+      ...(codex ? { approve: true, toolTimeout: TOOL_MS / 1000 } : { alwaysLoad: true }) };
   }
 
   // The planner tools for an API or local planner model, in process (no HTTP, no token). A stop ends the engineer at once,
