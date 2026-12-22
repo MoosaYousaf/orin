@@ -386,7 +386,10 @@ class SkillLibrary {
         const source = this.folder(record.name), hash = treeHash(source);
         fs.mkdirSync(path.dirname(folder), { recursive: true });
         fs.mkdirSync(folder);
-        fs.cpSync(source, folder, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        // Entry by entry: with errorOnExist, cpSync also refuses the folder that mkdirSync just claimed.
+        for (const entry of fs.readdirSync(source)) {
+          fs.cpSync(path.join(source, entry), path.join(folder, entry), { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        }
         if (treeHash(folder) !== hash) throw new Error(`Copy changed during install: ${folder}`);
         record.placed.push({ path: folder, hash });
         this.write();

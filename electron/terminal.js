@@ -79,10 +79,12 @@ class Terminal {
 
   borders(dark) {
     return this.enqueue(async () => {
+      // The defaults of tmux up to 3.7, then of 3.8. Any other value is the user's own and stays.
       const defaults = {
-        'pane-border-style': 'default',
-        'pane-active-border-style': '#{?pane_in_mode,fg=yellow,#{?synchronize-panes,fg=red,fg=green}}',
-        'pane-border-indicators': 'colour'
+        'pane-border-style': ['default', 'fg=themelightgrey'],
+        'pane-active-border-style': ['#{?pane_in_mode,fg=yellow,#{?synchronize-panes,fg=red,fg=green}}',
+          'fg=#{?pane_modal_flag,themeblue,#{?pane_marked,thememagenta,#{?synchronize-panes,themered,#{?pane_in_mode,themeyellow,themegreen}}}}'],
+        'pane-border-indicators': ['colour']
       };
       const colors = {
         'pane-border-style': dark ? 'fg=#202327' : 'fg=#eceff1',
@@ -93,7 +95,7 @@ class Terminal {
       const hook = [];
       for (const [key, value] of Object.entries(colors)) {
         const global = await tmuxCmd('show-options', '-gwv', key).catch(() => null);
-        if (global !== defaults[key]) continue;
+        if (!defaults[key].includes(global)) continue;
         hook.push(`set -w ${key} ${value}`, `set -w @orin-${key} ${value}`);
         for (const line of windows.split('\n')) {
           const [id, linked] = line.split(' ');
