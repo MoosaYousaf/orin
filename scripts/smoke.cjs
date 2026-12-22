@@ -945,6 +945,8 @@ app.whenReady().then(async () => {
     await until(win, `(() => { const items = [...document.querySelectorAll('.menu .menu-item')].map(b => b.textContent); return items[0] === 'Commands' && items.includes('/rename'); })()`, 'Commands opens in place with a Back row');
     await clickText(win, '.menu .menu-item', '/rename');
     await until(win, `document.querySelector('.composer textarea').value === '/rename '`, 'a command with an argument goes into the message box');
+    // The focus follows on the next frame. A menu that opens before it would lose the focus and close.
+    await until(win, `document.activeElement === document.querySelector('.composer textarea')`, 'the message box takes the focus');
     await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await click(win, '.composer-row [aria-label="Add files and more"]');
     await clickText(win, '.menu .menu-item', 'Add from workspace');
