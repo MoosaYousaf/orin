@@ -1,6 +1,6 @@
 # Orin
 
-Desktop harness for any LLM (CLI subscriptions, API keys, local models, MCP). Electron 43.10.1 (pinned for macOS 12) + React/Vite renderer. Read `docs/ARCHITECTURE.md` first.
+Desktop harness for any LLM (CLI subscriptions, API keys, local models, MCP). Electron 43.10.1 (pinned for macOS 12) + React/Vite renderer. Before you edit an area, read its section in `docs/ARCHITECTURE.md` (list them with `grep -n '^#'`). The module map at the top shows where each part is. Do not read the whole file.
 
 Work that can start now is in `docs/BACKLOG.md` (with a loop protocol for `/loop`). Plans that need decisions are in `docs/ROADMAP.md`.
 
@@ -9,6 +9,7 @@ Work that can start now is in `docs/BACKLOG.md` (with a loop protocol for `/loop
 ```sh
 npm start            # build renderer, open "Orin Dev" (own data folder; runs next to the installed app)
 npm test             # node --test test/*.test.js (fake model servers + a real stdio MCP server)
+node --test test/<area>.test.js  # one file, while you work
 npm run smoke        # real app, throwaway data; SMOKE_SHOTS=<dir> saves light/dark screenshots
 npm run icons        # build/icon.svg -> icon.icns/png, docs/cover.html -> cover.png
 npm run package:mac  # DMG/ZIP in dist/release (unsigned without a Developer ID cert)
@@ -18,7 +19,8 @@ npm run install:mac  # build, ad-hoc sign, install in /Applications (the user's 
 
 ## Rules
 
-- All data, secrets, model calls, and tools stay in `electron/`. The renderer only displays state and invokes IPC handlers listed in `electron/main.js`.
+- `test/rules.test.js` and `test/styles.test.js` enforce the layer, IPC, window, and style rules. When you add a rule that a scan can check, add it there, not here.
+- All data, secrets, model calls, and tools stay in `electron/`. The renderer only displays state and invokes IPC handlers.
 - `electron/draft.js` is the only stream reducer. Adapters write parts into it.
 - CLI prompts go through stdin, never argv.
 - Secrets go through `electron/secrets.js` (Keychain via safeStorage). Never send them to the renderer or commit them.
