@@ -291,6 +291,7 @@ const shortcutLabel = a => a.replace(/Command\+?/g, '⌘').replace(/Control\+?/g
 
 function DesktopSection() {
   const desk = useStore(s => s.app.desktop);
+  const prefs = useStore(s => s.app.preferences);
   const [recording, setRecording] = useState(false);
   const [checking, setChecking] = useState(false);
   const setPref = patch => guard(() => call('prefs:set', patch))();
@@ -318,7 +319,7 @@ function DesktopSection() {
         {u?.newer ? <button className="btn sm" onClick={guard(() => call('update:open'))}>Get {u.latest}</button> : null}
         <button className="btn sm" disabled={checking} onClick={check}>{checking ? 'Checking…' : 'Check now'}</button>
       </div>
-      <p className="hint">{u?.error ? `${u.error} ` : ''}Orin checks GitHub Releases when it starts and once a day. It does not install updates itself, because unsigned apps cannot update in place. From source, run <code>git pull</code> and <code>npm run install:mac</code>.</p>
+      <p className="hint">{u?.error ? `${u.error} ` : ''}{prefs.autoConnect !== false ? 'Orin checks GitHub Releases when it starts and once a day.' : 'Automatic checks are off (see Privacy).'} It does not install updates itself, because unsigned apps cannot update in place. From source, run <code>git pull</code> and <code>npm run install:mac</code>.</p>
     </>
   );
 }
@@ -400,7 +401,8 @@ function GeneralPane() {
       <h3>Privacy</h3>
       <p className="hint">Orin has no account, no server of its own, and no analytics. Conversations, attached files, and settings stay in this Mac’s Application Support folder. Orin encrypts only keys and sign-ins, so turn on FileVault to protect the rest.</p>
       <p className="hint">Your messages, attached files, and tool results go to the model you choose. If you change the model, the new one can get the earlier conversation. The Overseer also sends tasks to its engineers. Connectors that are on get the requests the model makes to them. Each provider, CLI, and connector has its own privacy policy.</p>
-      <p className="hint">While Orin is open, it also connects on its own. It asks GitHub for new versions of Orin and for skill listings and updates, and models.dev for the model list. It asks the Codex and Antigravity CLIs for their models. These requests contain no conversations. Skill requests use your GitHub CLI sign-in if you have one.</p>
+      <label className="check"><input type="checkbox" checked={prefs.autoConnect !== false} onChange={e => setPref({ autoConnect: e.target.checked })} /> Connect automatically for updates, skills, and model lists</label>
+      <p className="hint">With this on, Orin asks GitHub for new versions of Orin and for skill listings and updates, and models.dev for the model list. It asks the Codex and Antigravity CLIs for their models. These requests contain no conversations. Skill requests use your GitHub CLI sign-in if you have one. With this off, Orin does not tell you about new versions: use Check now above. Orin still connects when you use a feature that needs it.</p>
       <p className="hint">If you delete a conversation, Orin deletes its copy and its attached files. CLIs and providers keep their own history. The README lists every connection.</p>
     </>
   );

@@ -1133,6 +1133,10 @@ app.whenReady().then(async () => {
     await shot(win, '5-theme');
     await until(win, `[...document.querySelectorAll('.settings .shortcut-row')].map(r => r.textContent).join('|').match(/Show Orin from any app.*⌥ Space.*\\|Orin 0\\.\\d+\\.\\d+.*Check now/) !== null`, 'desktop settings show the shortcut and the version');
     await until(win, `document.querySelector('.voice-language select')?.value === 'en' && !document.querySelector('.settings .hint.warn')`, 'voice settings show the language and a ready helper');
+    const autoConnect = `[...document.querySelectorAll('.settings label.check')].find(l => l.textContent.includes('Connect automatically'))?.querySelector('input')`;
+    await until(win, `${autoConnect}?.checked === true`, 'automatic connections are on at first');
+    await win.webContents.executeJavaScript(`${autoConnect}.click()`);
+    await until(win, `${autoConnect}?.checked === false && document.querySelector('.settings').textContent.includes('Automatic checks are off')`, 'automatic connections turn off');
     await clickText(win, '.settings .shortcut-row .btn', 'Turn off');
     await until(win, `[...document.querySelectorAll('.settings .shortcut-row .btn.shortcut')][0]?.textContent === 'Off'`, 'the shortcut turns off');
     await clickText(win, '.settings .shortcut-row .btn', 'Use ⌥ Space');

@@ -58,7 +58,7 @@ Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron
   - Notifications, a Dock badge, and a Dock bounce when a reply finishes or needs your approval while Orin is in the background. Click a notification to open the conversation.
   - **⌥ Space** shows Orin from any app and hides it again. Change or turn off the shortcut in **Settings → General**.
   - Open at login, one Orin at a time, the window size and place from last time, and a Dock menu with New Conversation and New Window.
-  - A free daily check of GitHub Releases for a newer version. Orin links to the release; it does not install it.
+  - A free daily check of GitHub Releases for a newer version, which you can turn off. Orin links to the release; it does not install it.
 - Git panel: status, diffs, stage, unstage, and commit. Switch or create branches, see commits to push and pull, push, publish a new branch, and pull (fast-forward only).
 - GitHub pull requests through the GitHub CLI (`gh`): the pull request of the current branch with its state, review decision, and checks; create one (title, Markdown description, base branch, draft); list open pull requests, open them on GitHub, or check them out. Run `gh auth login` once. Orin stores no GitHub token.
 - **Skills → My Skills** manages installed skills and external copies. Add a folder, ZIP or `.skill` archive, public GitHub URL, or marketplace JSON file. Review the files and permissions before installing. New skills default to the current workspace and all compatible models.
@@ -167,7 +167,7 @@ Orin no longer supports Gemini CLI, because Google moved personal Google AI plan
 
 ### Connections
 
-Each server that Orin contacts sees your IP address. Orin sends no conversation text in the automatic requests. They have no off switch yet.
+Each server that Orin contacts sees your IP address. Orin sends no conversation text in the automatic requests (the "At launch" rows). To stop them, turn off **Settings → General → Privacy → Connect automatically**. A check that already started can finish. Then look for new versions with **Check now**.
 
 | When | Server | What for |
 | --- | --- | --- |

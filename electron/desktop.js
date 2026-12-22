@@ -68,4 +68,19 @@ class Attention {
   clear() { this.pending.clear(); this.app.dock?.setBadge(''); }
 }
 
-module.exports = { restoreBounds, compareVersions, checkForUpdate, Attention, DEFAULT_SHORTCUT, RELEASES };
+// Requests that Orin makes on its own (updates, skills, model lists). Every timer goes through here, so one setting
+// stops all of them. enabled() is read again on each run. Requests that the user starts do not use this class.
+class BackgroundChecks {
+  constructor(enabled) { this.enabled = enabled; this.jobs = []; }
+  // Runs job after delay ms, then every `every` ms. Returns a function that runs it now, if the setting allows it.
+  add(job, { delay = 0, every }) {
+    const run = () => { if (this.enabled()) job(); };
+    this.jobs.push(run);
+    if (delay) setTimeout(run, delay).unref(); else run();
+    setInterval(run, every).unref();
+    return run;
+  }
+  runAll() { for (const run of this.jobs) run(); }
+}
+
+module.exports = { restoreBounds, compareVersions, checkForUpdate, Attention, BackgroundChecks, DEFAULT_SHORTCUT, RELEASES };

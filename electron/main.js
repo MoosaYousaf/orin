@@ -118,6 +118,8 @@ function registerShortcut() {
   try { if (!globalShortcut.register(accelerator, () => (BrowserWindow.getFocusedWindow() ? app.hide() : showWindow()))) shortcutError = `${accelerator} is in use by another app.`; }
   catch { shortcutError = `${accelerator} is not a valid shortcut.`; }
 }
+// Settings > General > Privacy: "Connect automatically" (preferences.autoConnect) stops all of these.
+const backgroundChecks = new desktop.BackgroundChecks(() => store.data.preferences.autoConnect !== false);
 async function checkUpdate() { update = await desktop.checkForUpdate(VERSION, undefined, require('../package.json').orinEdition === 'official'); changed(); return update; }
 const changed = () => send('changed');
 const automationKind = kind => (AUTOMATION_KINDS.includes(kind) ? kind : (() => { throw new Error('Unknown automation collection.'); })());
@@ -639,6 +641,7 @@ const handlers = {
     const allowed = ['theme', 'systemPrompt']; for (const k of allowed) if (k in patch) store.data.preferences[k] = String(patch[k]).slice(0, 20000);
     if ('suggestReplies' in patch) store.data.preferences.suggestReplies = !!patch.suggestReplies;
     if ('notify' in patch) store.data.preferences.notify = !!patch.notify;
+    if ('autoConnect' in patch) { store.data.preferences.autoConnect = !!patch.autoConnect; if (patch.autoConnect) backgroundChecks.runAll(); }
     if ('overseer' in patch) {
       const o = { ...(store.data.preferences.overseer || {}), ...patch.overseer };
       store.data.preferences.overseer = { allowPaid: !!o.allowPaid, allowUnknownUsage: o.allowUnknownUsage === true, ...Object.fromEntries(['exclude', 'include'].map(k => [k, (Array.isArray(o[k]) ? o[k] : []).map(String).slice(0, 500)])) };
@@ -1076,9 +1079,8 @@ app.whenReady().then(() => {
     })().finally(() => { skillTick = null; });
     return skillTick;
   };
-  checkSkills();
-  setInterval(checkSkills, 5 * 60 * 1000).unref();
-  app.on('browser-window-focus', () => { if (Date.now() - lastSkillTick > 60 * 1000) checkSkills(); });
+  const autoCheckSkills = backgroundChecks.add(checkSkills, { every: 5 * 60 * 1000 });
+  app.on('browser-window-focus', () => { if (Date.now() - lastSkillTick > 60 * 1000) autoCheckSkills(); });
   // Edits to the skill files on disk (in Orin's library folder) reload the Skills views at once.
   let skillWatchTimer = null;
   try {
@@ -1236,9 +1238,9 @@ app.whenReady().then(() => {
   fnKey.start();
   createWindow();
   // A free check against GitHub Releases, once at launch and then once a day. Smoke runs skip it.
-  if (!process.env.ORIN_USER_DATA) { setTimeout(checkUpdate, 5000); setInterval(checkUpdate, 24 * 60 * 60 * 1000).unref(); }
+  if (!process.env.ORIN_USER_DATA) backgroundChecks.add(checkUpdate, { delay: 5000, every: 24 * 60 * 60 * 1000 });
   // New models show up in the menus without an app update: the catalog and the CLI model lists refresh once a day.
-  if (!process.env.ORIN_USER_DATA) { const models = () => runner.refreshCatalog().then(changed); setTimeout(models, 8000); setInterval(models, 6 * 60 * 60 * 1000).unref(); }
+  if (!process.env.ORIN_USER_DATA) backgroundChecks.add(() => runner.refreshCatalog().then(changed), { delay: 8000, every: 6 * 60 * 60 * 1000 });
   app.on('activate', () => { if (windows.size === 0) createWindow(); });
 });
 

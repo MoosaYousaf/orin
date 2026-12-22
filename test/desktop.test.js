@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { restoreBounds, compareVersions, checkForUpdate, Attention } = require('../electron/desktop');
+const { restoreBounds, compareVersions, checkForUpdate, Attention, BackgroundChecks } = require('../electron/desktop');
 
 test('desktop: saved window bounds come back only on a display that still shows them', () => {
   const displays = [{ workArea: { x: 0, y: 25, width: 1440, height: 875 } }];
@@ -61,4 +61,27 @@ test('desktop: official updates require an official release asset regardless of 
   assert.match((await check()).error, /official/);
   release.assets.push({ name: 'Orin-official.json' });
   assert.equal((await check()).newer, true);
+});
+
+test('desktop: one setting stops every automatic check, and turning it on runs them again', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let on = false;
+  const ran = [];
+  const checks = new BackgroundChecks(() => on);
+  const now = checks.add(() => ran.push('skills'), { every: 1000 });
+  checks.add(() => ran.push('update'), { delay: 500, every: 5000 });
+  now();
+  t.mock.timers.tick(10000);
+  assert.deepEqual(ran, []);
+  on = true;
+  checks.runAll();
+  assert.deepEqual(ran, ['skills', 'update']);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(ran, ['skills', 'update', 'skills']);
+});
+
+test('desktop: main starts no automatic request outside BackgroundChecks', () => {
+  const main = require('node:fs').readFileSync(require.resolve('../electron/main.js'), 'utf8');
+  assert.doesNotMatch(main, /set(Interval|Timeout)\((checkUpdate|checkSkills|models)\b/);
+  assert.equal(main.match(/backgroundChecks\.add\(/g).length, 3);
 });

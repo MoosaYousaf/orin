@@ -29,7 +29,7 @@ electron/main.js
   ├─ git.js            async git with porcelain v2 -z, run from the repository root; branches, push, pull; checkpoints through a private index
   ├─ github.js         pull requests through the gh CLI (view, list, create with the body on stdin, checkout); no token in Orin
   ├─ projects.js       project folders: instructions files, knowledge/ documents, API context
-  ├─ desktop.js        window bounds, background notifications and Dock badge, update check against GitHub Releases
+  ├─ desktop.js        window bounds, background notifications and Dock badge, update check against GitHub Releases, BackgroundChecks (all automatic requests; preferences.autoConnect stops them)
   ├─ speech.js         voice input through native/speech.swift (Apple speech recognition, on-device): start, partial text, stop, cancel
   ├─ limits.js         plan limits of the CLI subscriptions: Claude Code rate_limit_event, Codex account/rateLimits/read, Copilot account.getQuota
   ├─ files.js          conversation files: attachments (Files/<thread>/in), model files (out), tile thumbnails (thumbs), viewer data, HTML to docx/rtf/odt/pdf, path checks
