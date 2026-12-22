@@ -3,7 +3,7 @@ import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { useStore, call, askConfirm } from '../store.js';
 
-const message = error => String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+export const message = error => String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 function AgentForm({ initial, connections, presets, modes, workspaces, onCancel, onSave }) {
   const [form, setForm] = useState(() => initial ? { ...initial } : { name: '', connectionId: '', model: null, mode: '', workspaceId: '', instructions: '', active: false });

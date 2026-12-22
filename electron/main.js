@@ -53,7 +53,7 @@ const { startExtensions } = require('./extensions');
 const { PendingDecisions } = require('./pending-decisions');
 const { AutomationStore, FREE: FREE_LIMITS } = require('./automation/store');
 const { ExecutionLog } = require('./automation/executions');
-const { Coordinator } = require('./automation/coordinator');
+const { Coordinator, OPEN: OPEN_EXECUTIONS } = require('./automation/coordinator');
 const { KINDS: AUTOMATION_KINDS } = require('./automation/schema');
 const { CliUpdates, configure: configureClis } = require('./cli-updates');
 // From package.json, not from Electron: a script started with `electron <file>` reports Electron's version.
@@ -121,11 +121,14 @@ function registerShortcut() {
 async function checkUpdate() { update = await desktop.checkForUpdate(VERSION, undefined, require('../package.json').orinEdition === 'official'); changed(); return update; }
 const changed = () => send('changed');
 const automationKind = kind => (AUTOMATION_KINDS.includes(kind) ? kind : (() => { throw new Error('Unknown automation collection.'); })());
-// Settings, the latest executions, and any file that could not be read. Limits come from the edition's policy.
+// Settings, the open and the latest executions, and any file that could not be read. Limits come from the edition's policy.
 function automationView() {
+  const all = executions.list();
   return {
     ...Object.fromEntries(AUTOMATION_KINDS.map(kind => [kind, automation.list(kind)])),
-    executions: executions.list().slice(-100),
+    routines: automation.list('routines').map(r => ({ ...r, nextAt: coordinator.nextRun(r) })),
+    // Open work always shows, also when it is older than the latest 100.
+    executions: all.filter((e, i) => i >= all.length - 100 || OPEN_EXECUTIONS.includes(e.state)),
     limits: extensions?.snapshot().limits || FREE_LIMITS,
     readOnly: [...automation.readOnly],
     warnings: [...automation.warnings, ...executions.warnings]
@@ -529,8 +532,7 @@ const handlers = {
   'run:answer': (questionId, answers) => runner.answer(questionId, answers),
   // The requests that wait for the user, for a window that opened or reloaded after they were sent.
   'decisions:pending': () => decisions.snapshot(),
-  // Agents, routines, and their executions (electron/automation). The full management screens come later; these
-  // handlers are the stable surface for them.
+  // Agents, routines, and their executions (electron/automation), for Settings → Agents and Settings → Routines.
   'automation:state': () => automationView(),
   'automation:save': (kind, id, input) => {
     const collection = automationKind(kind);
@@ -538,7 +540,11 @@ const handlers = {
     coordinator.tick();
     return record;
   },
-  'automation:remove': (kind, id) => { automation.remove(automationKind(kind), String(id)); coordinator.pump(); },
+  'automation:remove': (kind, id) => {
+    automation.remove(automationKind(kind), String(id));
+    if (kind === 'routines') coordinator.forgetRoutine(String(id));
+    coordinator.pump();
+  },
   'automation:export': () => automation.export(),
   'automation:import': data => automation.import(data),
   'automation:run': routineId => coordinator.runNow(String(routineId)),

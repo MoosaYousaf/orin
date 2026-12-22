@@ -45,6 +45,22 @@ function latestOccurrence(schedule, anchor, now) {
   return null;
 }
 
+// The first scheduled time after now, by the same rules as latestOccurrence.
+function nextOccurrence(schedule, anchor, now) {
+  if (schedule?.kind === 'interval') {
+    const step = schedule.minutes * 60 * 1000;
+    return anchor + (Math.max(0, Math.floor((now - anchor) / step)) + 1) * step;
+  }
+  if (schedule?.kind !== 'daily' && schedule?.kind !== 'weekly') return null;
+  const [hour, minute] = schedule.at.split(':').map(Number);
+  const today = new Date(now);
+  for (let ahead = 0; ahead <= 7; ahead++) {
+    const at = new Date(today.getFullYear(), today.getMonth(), today.getDate() + ahead, hour, minute).getTime();
+    if (at > now && (schedule.kind === 'daily' || new Date(at).getDay() === schedule.day)) return at;
+  }
+  return null;
+}
+
 class Coordinator {
   // automation: AutomationStore. log: ExecutionLog. store: the main store (threads, workspaces, spend). limits: plan usage
   // (electron/limits.js), optional. decisions: PendingDecisions, so the coordinator sees approvals of its runs.
@@ -78,7 +94,9 @@ class Coordinator {
 
   submit(routine, trigger, key = `${routine.id}@${trigger.scheduledFor}`) {
     const agent = this.automation.get('agents', routine.agentId);
-    return this.log.create({ key, source: { kind: 'routine', id: routine.id }, workspaceId: routine.workspaceId, connectionId: agent?.connectionId || null, model: agent?.model || '', trigger });
+    const result = this.log.create({ key, source: { kind: 'routine', id: routine.id }, workspaceId: routine.workspaceId, connectionId: agent?.connectionId || null, model: agent?.model || '', trigger });
+    if (!result.duplicate) this.send('automation-changed', { executionId: result.record.id, state: result.record.state });
+    return result;
   }
   // The user's "Run now". A routine that is turned off can still run by hand; its agent must be on.
   runNow(routineId) {
@@ -106,11 +124,17 @@ class Coordinator {
     if (queued.length || this.log.list({ states: ['queued'] }).length) this.pump();
     return queued;
   }
+  // Whether the routine's schedule can start it: it is on and in the plan, with a workspace and an agent that is on.
+  scheduled(routine) {
+    if (!routine.enabled || routine.held || !routine.workspaceId || routine.schedule.kind === 'manual') return false;
+    const agent = this.automation.get('agents', routine.agentId);
+    return !!agent?.active && !agent.held;
+  }
+  // The routine's next scheduled time, or null when its schedule does not run.
+  nextRun(routine, now = this.now()) { return this.scheduled(routine) ? nextOccurrence(routine.schedule, routine.createdAt, now) : null; }
   // The new execution for the routine's latest due time, or null.
   due(routine, now) {
-    if (!routine.enabled || routine.held || !routine.workspaceId || routine.schedule.kind === 'manual') return null;
-    const agent = this.automation.get('agents', routine.agentId);
-    if (!agent?.active || agent.held) return null;
+    if (!this.scheduled(routine)) return null;
     const at = latestOccurrence(routine.schedule, routine.createdAt, now);
     if (at == null || at <= routine.updatedAt || (routine.missed === 'skip' && now - at > GRACE_MS)) return null;
     if (this.log.byKey(`${routine.id}@${at}`) || this.active(routine.id)) return null;
@@ -272,6 +296,10 @@ class Coordinator {
     this.pump();
     return this.log.get(id);
   }
+  // The routine was deleted: its open work ends too, because nothing could resume it.
+  forgetRoutine(routineId) {
+    for (const execution of this.log.list({ states: OPEN, source: routineId })) this.cancel(execution.id);
+  }
   // The workspace was removed: work that waits for it ends.
   forgetWorkspace(workspaceId) {
     for (const execution of this.log.list({ states: ['queued', 'paused'] })) {
@@ -303,4 +331,4 @@ class Coordinator {
   }
 }
 
-module.exports = { Coordinator, latestOccurrence, GRACE_MS, PLAN_CEILING };
+module.exports = { Coordinator, OPEN, latestOccurrence, nextOccurrence, GRACE_MS, PLAN_CEILING };

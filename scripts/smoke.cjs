@@ -1469,6 +1469,61 @@ app.whenReady().then(async () => {
     if (routineThread.automation?.routineId !== routineRun.routineId || !JSON.stringify(routineThread.messages).includes('Answer recorded')) throw new Error('the routine conversation is not saved with its reply');
     const automationFile = await win.webContents.executeJavaScript(`window.orin.invoke('automation:export')`);
     if (automationFile.agents.length !== 1 || JSON.stringify(automationFile).includes('sk-smoke')) throw new Error('the automation export is wrong or holds a credential');
+    // Settings → Routines: create, run, answer a pause with Resume, cancel, open the conversation, edit, turn off, delete.
+    {
+      const savedRoutine = `window.orin.invoke('automation:state').then(s => s.routines.find(r => r.name.startsWith('Settings routine')))`;
+      const inRow = (list, name, label) => `[...([...document.querySelectorAll('.${list} .row')].find(r => r.querySelector('strong')?.textContent === '${name}')?.querySelectorAll('button') || [])].find(b => (b.title || b.textContent) === '${label}' && !b.disabled)`;
+      const press = async (list, name, label) => { await until(win, `!!${inRow(list, name, label)}`, `${label} is ready for ${name}`); await win.webContents.executeJavaScript(`${inRow(list, name, label)}.click()`); };
+      const runState = (state, label) => until(win, `[...document.querySelectorAll('.run-rows .row')].find(r => r.querySelector('strong').textContent === 'Settings routine')?.querySelector('.status').textContent === '${state}'`, label, 10000);
+      const openRoutines = async () => { await click(win, '.sidebar-foot .foot-btn:last-child'); await until(win, `!!document.querySelector('.settings-nav')`, 'settings opens for routines'); await clickText(win, '.settings-nav button', 'Routines'); await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Routines' && !!document.querySelector('.routine-rows .row')`, 'the Routines page loads'); };
+      await win.webContents.executeJavaScript(`window.orin.invoke('automation:save', 'routines', ${JSON.stringify(routineRun.routineId)}, { enabled: false })`);
+      await openRoutines();
+      await clickText(win, '.settings-body button', 'Add routine');
+      await setAgentField('.routine-form input', 'Settings routine');
+      await setAgentField('.routine-form [aria-label="Agent"]', routineRun.agentId);
+      await until(win, `document.querySelector('.routine-form [aria-label="Workspace"]').value === 'w1'`, 'the routine takes the workspace of its agent');
+      await setAgentField('.routine-form [aria-label="Task"]', 'ASK-ME settings routine colour');
+      await setAgentField('.routine-form [aria-label="Schedule"]', 'interval');
+      await until(win, `!!document.querySelector('.routine-form [aria-label="Interval unit"]')`, 'the interval fields show');
+      await setAgentField('.routine-form [aria-label="Interval unit"]', '1');
+      await shot(win, '8-routine-form');
+      await clickText(win, '.routine-form button', 'Save routine');
+      await until(win, `/15 minutes to 7 days/.test(document.querySelector('.routine-form [role="alert"]')?.textContent)`, 'a too short interval shows its error in the form');
+      await setAgentField('.routine-form [aria-label="Schedule"]', 'weekly');
+      await until(win, `!!document.querySelector('.routine-form [aria-label="Day"]')`, 'the weekly fields show');
+      await setAgentField('.routine-form [aria-label="Day"]', '3');
+      await clickText(win, '.routine-form button', 'Save routine');
+      await until(win, `${savedRoutine}.then(r => r?.enabled && r.schedule.kind === 'weekly' && r.schedule.day === 3 && r.schedule.at === '09:00' && new Date(r.nextAt).getDay() === 3 && r.nextAt > Date.now())`, 'the routine is saved with its next time');
+      await until(win, `!document.querySelector('.routine-form') && [...document.querySelectorAll('.routine-rows .row')].some(r => /Wednesday at 09:00.*Next: Wed/.test(r.textContent))`, 'the row shows the schedule and the next time');
+      // A budget pause before dispatch, then Resume. The coordinator reads spend.over from the same module.
+      const spend = require('../electron/spend.js'), realOver = spend.over;
+      spend.over = () => true;
+      try { await press('routine-rows', 'Settings routine', 'Run now'); await runState('Paused', 'a run over budget pauses'); } finally { spend.over = realOver; }
+      if (await win.webContents.executeJavaScript(`!!${inRow('routine-rows', 'Settings routine', 'Run now')}`)) throw new Error('Run now is on while a run is open');
+      await press('run-rows', 'Settings routine', 'Resume');
+      await runState('Waiting for you', 'a resumed run starts and asks, and the page follows without a reload');
+      await shot(win, '8-routines');
+      await press('run-rows', 'Settings routine', 'Cancel');
+      await runState('Canceled', 'Cancel ends the live run');
+      const settingsRunThread = await win.webContents.executeJavaScript(`window.orin.invoke('automation:state').then(s => s.executions.at(-1).threadId)`);
+      await press('run-rows', 'Settings routine', 'Open');
+      await until(win, `!document.querySelector('.settings') && document.querySelector('.thread')?.textContent.includes('settings routine colour')`, 'Open shows the conversation of the run');
+      await openRoutines();
+      await press('routine-rows', 'Settings routine', 'Edit routine');
+      await until(win, `document.querySelector('.routine-form [aria-label="Day"]')?.value === '3'`, 'the form loads the saved schedule');
+      await setAgentField('.routine-form input', 'Settings routine edited');
+      await clickText(win, '.routine-form button', 'Save routine');
+      await press('routine-rows', 'Settings routine edited', 'Turn off');
+      await until(win, `${savedRoutine}.then(r => r.name === 'Settings routine edited' && !r.enabled && r.nextAt === null && r.schedule.day === 3)`, 'the edit is saved and the routine is off');
+      await press('routine-rows', 'Settings routine edited', 'Delete routine');
+      await until(win, `document.querySelector('.dialog-title')?.textContent === 'Delete Settings routine edited?'`, 'routine deletion asks for confirmation');
+      await click(win, '.dialog .btn.danger');
+      await until(win, `${savedRoutine}.then(r => !r)`, 'the routine is deleted');
+      await until(win, `[...document.querySelectorAll('.run-rows strong')].some(e => e.textContent === 'Deleted routine')`, 'the run history stays');
+      await click(win, '.settings-close');
+      await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(settingsRunThread)})`);
+      process.stdout.write('Routine settings smoke passed: create, validate, next time, pause, resume, cancel, open, edit, turn off, delete.\n');
+    }
     await win.webContents.executeJavaScript(`(async () => {
       await window.orin.invoke('thread:delete', ${JSON.stringify(routineThread.id)});
       await window.orin.invoke('automation:remove', 'routines', ${JSON.stringify(routineRun.routineId)});

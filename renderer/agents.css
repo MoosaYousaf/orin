@@ -11,3 +11,6 @@
 .agent-rows .row { flex-wrap: wrap; }
 .agent-rows .row-main { flex: 1 1 180px; overflow-wrap: anywhere; }
 .agent-rows .row-main span { white-space: normal; overflow-wrap: anywhere; }
+.schedule-line { display: flex; flex-wrap: wrap; gap: 8px; }
+.schedule-line > * { flex: 1 1 120px; }
+.agent-rows .row-main .warn { color: var(--warning); }

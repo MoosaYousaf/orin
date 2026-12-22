@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { AutomationStore, FREE } = require('../electron/automation/store');
 const { ExecutionLog } = require('../electron/automation/executions');
-const { Coordinator, latestOccurrence, GRACE_MS } = require('../electron/automation/coordinator');
+const { Coordinator, latestOccurrence, nextOccurrence, GRACE_MS } = require('../electron/automation/coordinator');
 const { PendingDecisions } = require('../electron/pending-decisions');
 
 const MIN = 60 * 1000;
@@ -68,6 +68,46 @@ test('schedules: the latest time at or before now, in local time', () => {
   assert.equal(latestOccurrence({ kind: 'daily', at: '01:00' }, anchor, now), new Date(2026, 11, 20, 1, 0).getTime());
   assert.equal(latestOccurrence({ kind: 'weekly', day: 3, at: '09:15' }, anchor, now), new Date(2026, 11, 16, 9, 15).getTime());
   assert.equal(latestOccurrence({ kind: 'manual' }, anchor, now), null);
+});
+
+test('schedules: the next time after now, in local time, and only for a routine that can run', () => {
+  const anchor = new Date(2026, 11, 1, 9, 0).getTime();
+  assert.equal(nextOccurrence({ kind: 'interval', minutes: 60 }, anchor, anchor), anchor + 60 * MIN);
+  assert.equal(nextOccurrence({ kind: 'interval', minutes: 60 }, anchor, anchor + 60 * MIN), anchor + 120 * MIN, 'a time that is now is not the next one');
+  const now = new Date(2026, 11, 20, 1, 30).getTime(); // A Sunday, 01:30.
+  assert.equal(nextOccurrence({ kind: 'daily', at: '02:00' }, anchor, now), new Date(2026, 11, 20, 2, 0).getTime());
+  assert.equal(nextOccurrence({ kind: 'daily', at: '01:30' }, anchor, now), new Date(2026, 11, 21, 1, 30).getTime());
+  assert.equal(nextOccurrence({ kind: 'weekly', day: 0, at: '01:00' }, anchor, now), new Date(2026, 11, 27, 1, 0).getTime(), 'the same weekday, a week later');
+  assert.equal(nextOccurrence({ kind: 'weekly', day: 3, at: '09:15' }, anchor, now), new Date(2026, 11, 23, 9, 15).getTime());
+  assert.equal(nextOccurrence({ kind: 'manual' }, anchor, now), null);
+
+  const s = setup({ now: () => now });
+  const a = s.agent(), r = s.routine(a.id, { schedule: { kind: 'daily', at: '02:00' } });
+  const next = () => s.coordinator.nextRun(s.automation.get('routines', r.id));
+  assert.equal(next(), new Date(2026, 11, 20, 2, 0).getTime());
+  s.automation.update('agents', a.id, { active: false });
+  assert.equal(next(), null, 'an agent that is off');
+  s.automation.update('agents', a.id, { active: true });
+  s.automation.update('routines', r.id, { enabled: false });
+  assert.equal(next(), null, 'a routine that is off');
+});
+
+test('coordinator: a deleted routine takes its open work with it', async () => {
+  const s = setup();
+  const a = s.agent(), live = s.routine(a.id), paused = s.routine(a.id, { name: 'Paused', workspaceId: 'ws2' });
+  s.setReading({ status: 'exhausted', windows: [] });
+  const stuck = s.coordinator.runNow(paused.id);
+  await flush();
+  assert.equal(s.log.get(stuck.id).state, 'paused');
+  s.setReading(null);
+  const run = s.coordinator.runNow(live.id);
+  await flush();
+  assert.equal(s.log.get(run.id).state, 'running');
+  for (const r of [live, paused]) { s.automation.remove('routines', r.id); s.coordinator.forgetRoutine(r.id); }
+  await flush();
+  assert.equal(s.log.get(run.id).state, 'canceled');
+  assert.equal(s.log.get(stuck.id).state, 'canceled');
+  assert.equal(s.runner.runs.size, 0);
 });
 
 test('coordinator: a scheduled time runs once; missed times follow the routine; Free holds the second routine', async () => {
