@@ -184,12 +184,14 @@ test('a planner run token is never written to disk', t => {
 test('two dispatch calls at once cannot both start an engineer', async t => {
   const planner = new Planner({ dir: temporary(t) });
   let release;
-  t.mock.method(planner, 'dispatchTask', () => new Promise(resolve => { release = resolve; }));
+  const start = t.mock.method(planner, 'startEngineer', () => new Promise(resolve => { release = resolve; }));
+  t.mock.method(planner, 'outcome', async (_, task) => task);
   const run = { id: 'r' };
   const first = planner.dispatch(run, {});
   await assert.rejects(planner.dispatch(run, {}), /already working/);
   release('done');
   assert.equal(await first, 'done');
+  assert.equal(start.mock.callCount(), 1);
   assert.equal(planner.starting.size, 0);
 });
 

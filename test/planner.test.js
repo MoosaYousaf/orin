@@ -22,7 +22,10 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
   sh(repo, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(repo, 'big.txt'), 'x'.repeat(40000));
   sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'base');
-  process.env.HOME = home; process.env.FAKE_ORIN_ROOT = path.join(__dirname, '..');
+  const project = path.join(__dirname, '..');
+  const modules = fs.existsSync(path.join(project, 'node_modules')) ? path.join(project, 'node_modules') : process.env.NODE_PATH?.split(path.delimiter)[0];
+  if (modules) fs.symlinkSync(modules, path.join(home, 'node_modules'), 'dir');
+  process.env.HOME = home; process.env.FAKE_ORIN_ROOT = home;
   let planner;
   try {
     cli.cliPath('claude', true); cli.cliPath('codex', true);
@@ -87,7 +90,7 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
   } finally { planner?.close(); process.env.HOME = savedHome; delete process.env.FAKE_ORIN_ROOT; cli.cliPath('claude', true); cli.cliPath('codex', true); }
 });
 
-test('planner: engineer choice takes the strength or the next stronger one, avoids full plans, and ranks the planner plan last', async () => {
+test('planner: engineer choice bounds fallback, avoids full plans, and ranks the planner plan last', async () => {
   const list = [
     { connectionId: 'claude-code', model: 'claude-haiku-5-5', cli: 'claude', tier: 'fast', label: 'Haiku', price: 4 },
     { connectionId: 'codex', model: 'gpt-6-luna', cli: 'codex', tier: 'fast', label: 'Luna', price: 2 },
@@ -101,7 +104,111 @@ test('planner: engineer choice takes the strength or the next stronger one, avoi
   assert.equal((await planner.pick('mid', 'claude')).model, 'gpt-6.1-sol');
   assert.equal((await planner.pick('top', 'claude')).model, 'claude-opus-5-5', 'Opus is an engineer for top tasks');
   list.splice(2, 1);
-  assert.equal((await planner.pick('mid', 'claude')).model, 'claude-opus-5-5', 'no mid model: the next stronger one');
+  assert.equal(await planner.pick('mid', 'claude'), null, 'mid never falls back to top');
+  list.splice(0, 2);
+  list.unshift({ connectionId: 'codex', model: 'gpt-6.1-sol', cli: 'codex', tier: 'mid', price: 10 });
+  assert.equal((await planner.pick('fast', 'claude')).model, 'gpt-6.1-sol', 'fast can fall back to mid');
+});
+
+test('planner: explicit engineer routes constrain candidates before quota reads', async () => {
+  const list = [
+    { connectionId: 'codex', cli: 'codex', model: 'gpt-fast', tier: 'fast', price: 1 },
+    { connectionId: 'claude-code', cli: 'claude', model: 'claude-fast', tier: 'fast' },
+    { connectionId: 'antigravity', cli: 'agy', model: 'claude-sonnet', tier: 'fast', price: 5 },
+    { connectionId: 'antigravity', cli: 'agy', model: 'gemini-flash', tier: 'fast' }];
+  const reads = [];
+  const readings = { codex: { windows: [{ id: 'week', used: 10 }] }, claude: { windows: [{ id: 'week', used: 20 }] }, agy: { status: 'unknown', windows: [] } };
+  const prefs = { allowUnknownUsage: false };
+  const planner = new Planner({ store: { data: { preferences: { overseer: prefs } } }, runner: { overseerCandidates: () => list }, limits: { supports: () => true, get: async cli => { reads.push(cli); return readings[cli]; } }, dir: tmp('orin-routes-') });
+  const pick = cli => planner.pick('fast', null, null, null, null, cli);
+  assert.equal((await pick('claude')).model, 'claude-fast');
+  assert.deepEqual(reads.splice(0), ['claude']);
+  assert.equal(await pick('agy'), null);
+  prefs.allowUnknownUsage = true;
+  assert.equal((await pick('agy')).model, 'gemini-flash');
+  assert.deepEqual(reads.splice(0), ['agy', 'agy']);
+  readings.agy = { status: 'unknown', windows: [], blocked: true };
+  assert.equal(await pick('agy'), null);
+  readings.agy = { windows: [{ id: 'week', used: 95 }] };
+  assert.equal(await pick('agy'), null);
+  readings.agy = { windows: [{ id: 'week', used: 10 }] };
+  list[3].tier = 'top';
+  assert.equal(await pick('agy'), null, 'no implicit escalation to top');
+  list.pop();
+  assert.equal(await pick('agy'), null, 'non-Gemini Antigravity models do not match');
+  assert.equal(await pick('copilot'), null);
+  assert.equal((await planner.pick('fast', null)).model, 'gpt-fast', 'automatic ranking is unchanged');
+  reads.length = 0;
+  await pick('claude');
+  assert.deepEqual(reads, ['claude']);
+  reads.length = 0;
+  await planner.pick('fast', null, { start: { codex: 10 }, used: {}, limits: { week: 20 } }, null, null, 'claude');
+  assert.deepEqual(reads.sort(), ['claude', 'codex'], 'run budget readings are retained');
+});
+
+test('planner: shared dispatch schema exposes the engineer selector', async () => {
+  const planner = new Planner({ dir: tmp('orin-schema-') });
+  const api = await planner.apiTools({ state: 'running' });
+  try {
+    const dispatch = api.tools.find(t => t.name === 'dispatch');
+    assert.deepEqual(dispatch.inputSchema.properties.engineerCli.enum, ['claude', 'agy', 'codex', 'copilot']);
+    assert.ok(!dispatch.inputSchema.required.includes('engineerCli'));
+  } finally { await api.close(); }
+});
+
+test('planner: search handles literal queries, limits output, and reports Git failures', async t => {
+  const dir = tmp('orin-search-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  sh(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'literal.txt'), 'needle [literal]\n-leading\n');
+  fs.writeFileSync(path.join(repo, 'many:1.txt'), 'repeated\n'.repeat(25));
+  fs.writeFileSync(path.join(repo, 'other.txt'), 'repeated\n');
+  fs.writeFileSync(path.join(repo, 'large.txt'), (`common ${'x'.repeat(500)}\n`).repeat(20000));
+  sh(repo, 'add', '-A');
+  const planner = new Planner({ dir });
+  planner.changed = () => {};
+  const run = { state: 'running', integration: repo, start: {}, tasks: [], limits: { plannerRead: 200000 }, used: { plannerRead: 0 } };
+  const api = await planner.apiTools(run);
+  t.after(() => api.close());
+  const search = query => api.tools.find(tool => tool.name === 'search').call({ query });
+
+  await t.test('returns a fixed-string match', async () => {
+    const result = await search('needle [literal]');
+    assert.equal(result.isError, false);
+    assert.match(result.output, /^literal\.txt:1:needle \[literal\]/);
+  });
+  await t.test('reports no matches for a clean miss', async () => {
+    const result = await search('absent');
+    assert.equal(result.isError, false);
+    assert.match(result.output, /^No matches\./);
+  });
+  await t.test('treats a leading dash as part of the query', async () => {
+    const result = await search('-leading');
+    assert.equal(result.isError, false);
+    assert.match(result.output, /^literal\.txt:2:-leading/);
+  });
+  await t.test('keeps at most 20 lines per file and still includes later files', async () => {
+    const result = await search('repeated');
+    assert.equal(result.isError, false);
+    assert.equal(result.output.match(/^many:1\.txt:\d+:repeated$/gm)?.length, 20);
+    assert.match(result.output, /^many:1\.txt:20:repeated$/m);
+    assert.match(result.output, /^other\.txt:1:repeated$/m);
+  });
+  await t.test('caps the result even when Git writes more than 8 MiB', async () => {
+    const result = await search('common');
+    assert.equal(result.isError, false);
+    assert.match(result.output, /^large\.txt:1:common /);
+    assert.equal(result.output.split('\n\n')[0].length, 8000);
+  });
+  await t.test('reports a Git failure as a tool error', async () => {
+    run.integration = dir;
+    const result = await search('needle');
+    assert.equal(result.isError, true);
+    assert.match(result.output, /^Git search failed: /);
+    assert.doesNotMatch(result.output, /No matches\./);
+  });
 });
 
 test('planner: unknown plan usage is not zero; it is opt-in, ranks last, and a blocked plan stays off', async () => {
@@ -182,10 +289,11 @@ test('planner: an API model can be the Overseer; it gets only the planner tools 
     runner.start(thread.id, { text: 'Check the repo.' });
     assert.equal((await end).error, undefined);
     const names = requests[0].tools.map(t => t.function.name).sort();
-    assert.deepEqual(names, ['orin__ask_user', 'orin__dispatch', 'orin__finish', 'orin__merge', 'orin__read_file', 'orin__search', 'orin__status', 'orin__write_plan']);
+    assert.deepEqual(names, ['orin__ask_user', 'orin__dispatch', 'orin__finish', 'orin__merge', 'orin__read_file', 'orin__search', 'orin__status', 'orin__wait', 'orin__write_plan']);
     assert.match(requests[0].messages[0].content, /Overseer/);
     const [run] = planner.list(thread.id);
     assert.equal(run.plan, 'Goal: nothing to change.');
+    assert.equal(planner.runs.get(run.id).token, null, 'the end of the reply ends the run token');
     assert.equal(run.state, 'finished');
     assert.equal(textOfReply(store.thread(thread.id).messages.at(-1)), 'Done.');
   } finally { server.close(); planner?.close(); }
@@ -198,4 +306,201 @@ test('planner: a Codex Overseer gets the planner connector without prompts and a
   assert.ok(args.includes('mcp_servers.orin_orin.tool_timeout_sec=2700'));
   assert.ok(!args.join(' ').includes('secret'), 'the token stays out of argv');
   assert.equal(Object.values(env)[0], 'Bearer secret');
+});
+
+test('planner: exact planner identity is excluded at every tier', async () => {
+  const list = [
+    { connectionId: 'a', model: 'shared', tier: 'fast', price: 0 },
+    { connectionId: 'b', model: 'shared', tier: 'mid', price: 1 }];
+  const planner = new Planner({ runner: { overseerCandidates: () => list }, dir: tmp('orin-identity-') });
+  const identity = { connectionId: 'a', model: 'shared' };
+  assert.equal((await planner.pick('fast', null, null, null, identity)).connectionId, 'b');
+  list.pop();
+  await assert.rejects(planner.pick('fast', null, null, null, identity), /Enable another engineer/);
+  await assert.rejects(planner.pick('fast', null, null, identity, identity), /Enable another engineer/);
+  list[0].tier = 'top';
+  await assert.rejects(planner.pick('top', null, null, null, identity), /Enable another engineer/);
+  await assert.rejects(planner.pick('top', null, null, identity, identity), /Enable another engineer/);
+});
+
+test('planner: follow-ups retain original scope and checks, and legacy top selections count', async () => {
+  const repo = tmp('orin-contract-repo-'), dir = tmp('orin-contract-run-');
+  sh(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'base'), 'base');
+  sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'base');
+  const git = await require('../electron/worktree').startRun(repo, path.join(dir, 'work'), 'contract');
+  const packets = [];
+  const threads = { planner: { connectionId: 'planner', model: 'p', mode: 'auto' } };
+  const candidate = { connectionId: 'engineer', cli: 'claude', model: 'fast', tier: 'fast', label: 'Fast' };
+  const store = { data: { preferences: { overseer: {} } }, thread: id => threads[id], addThread: (workspace, t) => (threads.engineer = { ...t, id: 'engineer' }) };
+  const runner = { overseerCandidates: () => [candidate], resolve: () => ({ preset: {} }), setThreadSettings: (id, settings) => Object.assign(threads[id], settings), start: (id, { text }) => packets.push(text), done: async () => ({ parts: [] }) };
+  const planner = new Planner({ store, runner, dir, limits: { supports: () => true, get: async () => ({ windows: [{ id: 'week', used: 10 }] }) } });
+  planner.changed = () => {};
+  const run = { id: 'contract', dir, threadId: 'planner', workspaceId: 'w', ...git, plan: '', start: {}, tasks: [], used: { top: 0, plannerRead: 0 }, limits: { top: 1, week: 20, dispatches: 5, engineerMinutes: 1, plannerRead: 100 } };
+  await assert.rejects(planner.dispatch(run, { title: 'Top', task: 'x', strength: 'top', reason: '  ' }), /top task needs a reason/);
+  await assert.rejects(planner.dispatch(run, { title: 'Unavailable', task: 'x', strength: 'fast', engineerCli: 'agy' }), /No eligible Antigravity Gemini engineer/);
+  assert.equal(run.tasks.length, 0);
+  await planner.dispatch(run, { title: 'Fix', task: 'original task', strength: 'fast', engineerCli: 'claude', files: ['src/'], checks: 'run original check' });
+  await assert.rejects(planner.dispatch(run, { title: 'Conflict', task: 'x', strength: 'fast', followup_of: 1, engineerCli: 'codex' }), /conflicts with the original/);
+  assert.equal(packets.length, 1);
+  run.limits.dispatches = 1;
+  await assert.rejects(planner.dispatch(run, { title: 'Extra', task: 'x', strength: 'fast' }), /dispatch limit/);
+  await planner.dispatch(run, { title: 'Review', task: 'review notes', strength: 'fast', followup_of: 1, files: ['outside'], checks: 'run review check' });
+  assert.match(packets[1], /Original acceptance checks:\nrun original check/);
+  assert.match(packets[1], /Additional review checks:\nrun review check/);
+  assert.match(packets[1], /Files you may change: src\//);
+  assert.doesNotMatch(packets[1], /outside/);
+  assert.equal(run.tasks[0].checks, 'run original check');
+  run.limits.dispatches = 5;
+  candidate.tier = 'top';
+  for (const strength of ['fast', 'mid']) {
+    await assert.rejects(planner.dispatch(run, { title: 'No escalation', task: 'x', strength }), /No eligible engineer/);
+  }
+  threads.planner.connectionId = candidate.connectionId;
+  threads.planner.model = candidate.model;
+  await assert.rejects(planner.dispatch(run, { title: 'Top', task: 'x', strength: 'top', reason: 'complex' }), /Enable another engineer/);
+  assert.equal(run.used.top, 0);
+  threads.planner.connectionId = 'planner';
+  threads.planner.model = 'p';
+  await planner.dispatch(run, { title: 'Top', task: 'complex work', strength: 'top', reason: 'requires top' });
+  assert.equal(run.used.top, 1, 'an explicitly justified top task is counted');
+  run.tasks.pop();
+  run.used.top = 0;
+  run.tasks.push({ n: 2, strength: 'mid', engineer: { connectionId: candidate.connectionId, model: candidate.model } });
+  await assert.rejects(planner.dispatch(run, { title: 'Review legacy', task: 'x', strength: 'mid', followup_of: 2 }), /older non-top task used a top engineer/);
+  run.tasks[1].engineer.tier = 'fast';
+  await assert.rejects(planner.dispatch(run, { title: 'Review legacy', task: 'x', strength: 'mid', followup_of: 2 }), /older non-top task used a top engineer/);
+  run.tasks[1].engineer.tier = 'top';
+  candidate.tier = 'mid';
+  await assert.rejects(planner.dispatch(run, { title: 'Review legacy', task: 'x', strength: 'mid', followup_of: 2 }), /older non-top task used a top engineer/);
+  await assert.rejects(planner.dispatch(run, { title: 'Top', task: 'x', strength: 'top', reason: 'complex' }), /used its 1 top tasks/);
+  assert.equal(run.used.top, 1);
+});
+
+
+test('planner: ledger resolves legacy tiers lazily and tolerates a missing runner', () => {
+  const run = { tasks: [{ strength: 'fast', engineer: { model: 'fast', tier: 'fast' } }], start: {}, used: { top: 0, plannerRead: 0 }, limits: { top: 2, plannerRead: 100, dispatches: 5 } };
+  let calls = 0;
+  const planner = new Planner({ runner: { overseerCandidates: () => { calls++; return [{ connectionId: 'old', model: 'custom', tier: 'top' }]; } }, dir: tmp('orin-ledger-') });
+  assert.match(planner.ledger(run), /top tasks 0\/2/);
+  assert.equal(calls, 0);
+  run.tasks.push({ strength: 'mid', engineer: { connectionId: 'old', model: 'custom' } });
+  assert.match(planner.ledger(run), /top tasks 1\/2/);
+  assert.equal(calls, 1);
+  planner.runner = undefined;
+  run.tasks = [{ strength: 'fast', engineer: { model: 'claude-opus-5-5' } }];
+  run.used.top = 0;
+  assert.match(planner.ledger(run), /top tasks 1\/2/);
+});
+
+// A planner with a real repository and MCP server, and an engineer that the test ends by hand.
+async function heldEngineer(t) {
+  const { startRun } = require('../electron/worktree');
+  const repo = tmp('orin-wait-repo-'), dir = tmp('orin-wait-run-');
+  sh(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'base'), 'base');
+  sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'base');
+  const threads = [{ id: 'planner', connectionId: 'planner', model: 'p', mode: 'auto' }];
+  const store = { data: { preferences: { overseer: {} }, threads }, thread: id => threads.find(x => x.id === id), addThread: (_, x) => { const thread = { ...x, id: `engineer-${threads.length}` }; threads.push(thread); return thread; } };
+  const candidate = { connectionId: 'engineer', cli: null, model: 'fast', tier: 'fast', label: 'Fast' };
+  const engineer = { stops: 0, starts: 0, end: null };
+  const runner = {
+    overseerCandidates: () => [candidate], resolve: () => ({ preset: {} }), setThreadSettings() {},
+    start: () => { engineer.starts++; engineer.ended = new Promise(resolve => { engineer.end = resolve; }); },
+    done: () => engineer.ended,
+    stop: () => { engineer.stops++; engineer.end({ stopped: true, parts: [{ type: 'text', text: 'partial' }] }); }
+  };
+  const planner = new Planner({ store, runner, dir });
+  planner.waitMs = 60;
+  const run = { id: 'held', dir: path.join(dir, 'held'), threadId: 'planner', workspaceId: 'w', token: 'a'.repeat(48), state: 'running', createdAt: 1, ...await startRun(repo, path.join(dir, 'held', 'work'), 'held'),
+    plan: '', start: {}, tasks: [], used: { top: 0, plannerRead: 0 }, limits: { top: 1, week: 20, dispatches: 5, engineerMinutes: 1, plannerRead: 1000 } };
+  planner.runs.set(run.id, run);
+  await planner.listen();
+  const post = (name, args = {}, signal) => fetch(`http://127.0.0.1:${planner.port}/mcp`, { method: 'POST', signal,
+    headers: { Authorization: `Bearer ${run.token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+  const call = async (name, args) => { const { result } = await (await post(name, args)).json(); return { text: result.content[0].text, isError: !!result.isError }; };
+  t.after(() => { planner.close(); for (const d of [repo, dir]) fs.rmSync(d, { recursive: true, force: true }); });
+  return { planner, run, engineer, post, call, dir };
+}
+const until = async check => { for (let i = 0; i < 500; i++) { if (check()) return; await new Promise(r => setTimeout(r, 10)); } assert.fail('timed out'); };
+const TASK = { title: 'Fix', task: 'x', strength: 'fast', files: ['src/'] };
+
+test('planner: dispatch answers before the client limit, and wait returns the full result as often as needed', async t => {
+  const { WAIT_MS } = require('../electron/planner');
+  assert.ok(WAIT_MS <= 240000, 'Claude Code drops an HTTP tool call after 300 seconds');
+  const { run, engineer, planner, call } = await heldEngineer(t);
+  assert.match((await call('wait')).text, /No tasks yet/);
+  const first = await call('dispatch', TASK);
+  assert.equal(first.isError, false);
+  assert.match(first.text, /^Task 1 \(Fast\) still runs\. Call wait/);
+  assert.match((await call('wait', { task: 1 })).text, /still runs/);
+  for (const [name, args, message] of [['dispatch', TASK, /already working/], ['merge', { task: 1 }, /still runs/], ['finish', { summary: 's' }, /still works/], ['wait', { task: 9 }, /does not exist/]]) {
+    const refused = await call(name, args);
+    assert.equal(refused.isError, true, name);
+    assert.match(refused.text, message);
+  }
+  assert.equal(engineer.stops, 0);
+  fs.writeFileSync(path.join(run.tasks[0].worktree, 'outside.txt'), 'work\n');
+  planner.waitMs = 60000; // the commit after the engineer takes longer than the short limit above
+  engineer.end({ parts: [{ type: 'text', text: 'report' }] });
+  const result = await call('wait');
+  assert.match(result.text, /Task 1 \(Fast\): done/);
+  assert.match(result.text, /report/);
+  assert.match(result.text, /\+work/);
+  assert.match(result.text, /Outside the allowed files: outside\.txt/);
+  assert.equal((await call('wait', { task: 1 })).text, result.text);
+  assert.match((await call('merge', { task: 1 })).text, /outside its allowed list/);
+});
+
+test('planner: a dropped connection leaves the engineer working and keeps its result', async t => {
+  const { run, engineer, planner, post, call } = await heldEngineer(t);
+  planner.waitMs = 60000;
+  const drop = new AbortController();
+  const lost = post('dispatch', TASK, drop.signal).catch(error => error.name);
+  await until(() => engineer.starts === 1);
+  drop.abort();
+  assert.equal(await lost, 'AbortError');
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(engineer.stops, 0);
+  fs.mkdirSync(path.join(run.tasks[0].worktree, 'src'));
+  fs.writeFileSync(path.join(run.tasks[0].worktree, 'src/a.txt'), 'kept\n');
+  engineer.end({ parts: [{ type: 'text', text: 'kept report' }] });
+  const result = await call('wait', { task: 1 });
+  assert.match(result.text, /kept report[\s\S]*\+kept/);
+  assert.match((await call('merge', { task: 1 })).text, /Task 1 merged/);
+  assert.match((await call('wait', { task: 1 })).text, /done, merged/);
+});
+
+test('planner: the end of the reply stops the engineer, saves its work, and refuses a late start', async t => {
+  const { run, engineer, planner, post, call, dir } = await heldEngineer(t);
+  await call('dispatch', TASK);
+  fs.writeFileSync(path.join(run.tasks[0].worktree, 'part.txt'), 'part\n');
+  const { ended } = planner.live.get(run.id);
+  planner.replyEnded('another conversation');
+  assert.equal(engineer.stops, 0);
+  planner.replyEnded('planner');
+  await ended;
+  assert.equal(engineer.stops, 1);
+  assert.equal(run.tasks[0].status, 'stopped');
+  assert.ok(run.tasks[0].commit, 'partial work is committed');
+  assert.equal((await post('status')).status, 403, 'the old token is dead');
+  // The reply ends while the dispatch still prepares the worktree.
+  run.token = 'b'.repeat(48);
+  const late = planner.dispatch(run, TASK);
+  planner.replyEnded('planner');
+  await assert.rejects(late, /stopped before the engineer started/);
+  assert.equal(engineer.starts, 1);
+  assert.equal(run.tasks.length, 1);
+  // An API planner's stop reaches a waiting call at once.
+  run.token = 'c'.repeat(48); planner.waitMs = 60000;
+  const stop = new AbortController(), api = await planner.apiTools(run, stop.signal);
+  const waiting = api.tools.find(x => x.name === 'dispatch').call(TASK);
+  await until(() => engineer.starts === 2);
+  stop.abort();
+  assert.match((await waiting).output, /Task 2 \(Fast\): stopped/);
+  await api.close();
+  // Orin quit while an engineer worked: the task is not shown as running after the restart.
+  fs.writeFileSync(path.join(run.dir, 'run.json'), JSON.stringify({ ...run, tasks: [{ ...run.tasks[0], status: 'running' }] }));
+  assert.equal(new Planner({ dir }).runs.get('held').tasks[0].status, 'stopped');
 });

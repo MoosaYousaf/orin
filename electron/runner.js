@@ -442,6 +442,7 @@ class Runner {
     clearInterval(ticker);
     const startedAt = this.runs.get(threadId)?.startedAt;
     this.runs.delete(threadId);
+    if (thread.planner) this.planner?.replyEnded(threadId); // its engineer stops with the reply
     this.decisions.endWhere(entry => entry.threadId === threadId, 'run-ended');
     this.recordSkills(draft, message);
     const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage || draft.turn ? { usage: { ...(draft.usage ? { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } : {}), ...(draft.turn ? { turn: draft.turn } : {}) } } : {}), ...message });

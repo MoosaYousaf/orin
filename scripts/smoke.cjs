@@ -1001,6 +1001,15 @@ app.whenReady().then(async () => {
       tasks: [{ n: 1, title: 'Write the file', status: 'done', merged: true, strength: 'fast', engineer: { label: 'GPT-6 Luna · Codex' }, threadId: plannerThread, stat: ' 1 file changed, 1 insertion(+)' }] });
     await until(win, `(() => { const p = document.querySelector('.panel'); return /Finished: apply or discard/.test(p.textContent) && /25% of its budget/.test(p.textContent) && /GPT-6 Luna · Codex · fast/.test(p.textContent) && [...p.querySelectorAll('.btn')].some(b => b.textContent === 'Apply to my branch'); })()`, 'a finished run shows its tasks, budget use, and Apply');
     await shot(win, '2b-planner');
+    // A new run must not hide a finished run that still waits for Apply, and a refused Apply stays in the panel as text.
+    win.webContents.send('planner', { id: 'smoke-run-2', threadId: plannerThread, state: 'running', createdAt: Date.now() + 1000, plan: '# Next', used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 200000, top: 2, dispatches: 25 }, tasks: [] });
+    const earlierRun = `document.querySelector('.panel section[aria-label="Earlier run smoke-run"]')`;
+    await until(win, `[...(${earlierRun}?.querySelectorAll('.btn') || [])].some(b => b.textContent === 'Apply to my branch') && [...document.querySelectorAll('.panel .btn')].some(b => b.textContent === 'Discard run')`, 'an earlier finished run keeps Apply after a new run starts');
+    await win.webContents.executeJavaScript(`[...${earlierRun}.querySelectorAll('.btn')].find(b => b.textContent === 'Apply to my branch').click()`);
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Apply run smoke-run to your branch?'`, 'Apply names its run');
+    await click(win, '.dialog .btn.primary');
+    await until(win, `${earlierRun}?.querySelector('[role="alert"]')?.textContent === 'Apply failed: Only a finished run can be applied.' && !${earlierRun}.querySelector('.btn.primary').disabled`, 'a refused Apply shows its error in the panel');
+    await shot(win, '2b-planner-earlier');
     await click(win, '.top-actions [title="Overseer run"]');
     await click(win, '.chip[title="Choose a model"]');
     await click(win, '.picker-pop .overseer-item');
@@ -1405,6 +1414,43 @@ app.whenReady().then(async () => {
     if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(pendingId)}, { 0: ['Red'] })`) !== false) throw new Error('a settled question accepted a second answer');
     if ((await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending')`)).length) throw new Error('an answered question is still pending');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(askId)})`);
+    // Manage a saved profile through Settings, then remove it before the routine exercise.
+    await click(win, '.sidebar-foot .foot-btn:last-child');
+    await until(win, `!!document.querySelector('.settings-nav')`, 'settings opens for agent profiles');
+    await clickText(win, '.settings-nav button', 'Agents');
+    await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Agents' && [...document.querySelectorAll('.settings-body button')].some(b => b.textContent.includes('Add agent'))`, 'agent settings load');
+    await clickText(win, '.settings-body button', 'Add agent');
+    const setAgentField = (selector, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); })()`);
+    await setAgentField('.agent-form input', 'Settings smoke');
+    await setAgentField('.agent-form select', compareIds.connectionId);
+    await until(win, `[...document.querySelectorAll('.agent-form select')][1]?.options.length > 1`, 'fake models load for the profile');
+    await win.webContents.executeJavaScript(`(() => { const el = document.querySelectorAll('.agent-form select')[1]; el.value = [...el.options].find(o => o.textContent.includes('fake-a')).value; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await click(win, '.agent-form input[type="checkbox"]');
+    await clickText(win, '.agent-form button', 'Save profile');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke' && a.active && a.model === 'fake-a'))`, 'profile created from Settings');
+    await until(win, `!!document.querySelector('.settings-body [title="Edit agent"]') && !document.querySelector('.agent-form')`, 'created profile appears');
+    await win.webContents.executeJavaScript(`window.orin.invoke('automation:state').then(s => window.orin.invoke('automation:save', 'agents', s.agents[0].id, { effort: 'high' }))`);
+    await click(win, '.settings-body [title="Edit agent"]');
+    await setAgentField('.agent-form input', 'Settings smoke edited');
+    await until(win, `!!document.querySelector('.agent-form .primary:not(:disabled)')`, 'saved model is available for editing');
+    await clickText(win, '.agent-form button', 'Save profile');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && a.effort === 'high'))`, 'name-only edit preserves effort');
+    await until(win, `!document.querySelector('.agent-form') && document.querySelector('.settings-body .row strong')?.textContent === 'Settings smoke edited'`, 'edited profile appears');
+    await click(win, '.settings-body [title="Edit agent"]');
+    await until(win, `!!document.querySelector('.agent-form .primary:not(:disabled)')`, 'models loaded for model edit');
+    await win.webContents.executeJavaScript(`(() => { const el = document.querySelectorAll('.agent-form select')[1]; el.value = [...el.options].find(o => o.textContent.includes('fake-b')).value; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await clickText(win, '.agent-form button', 'Save profile');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && a.model === 'fake-b' && a.effort === ''))`, 'model edit clears effort');
+    await until(win, `!document.querySelector('.agent-form')`, 'model edit closes');
+    await clickText(win, '.settings-body button', 'Deactivate');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && !a.active))`, 'profile deactivated');
+    await until(win, `!!document.querySelector('.settings-body [title="Delete agent"]:not(:disabled)')`, 'profile actions unlock after deactivation');
+    await click(win, '.settings-body [title="Delete agent"]');
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Delete Settings smoke edited?'`, 'profile deletion asks for confirmation');
+    await click(win, '.dialog .btn.danger');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.length === 0)`, 'profile deleted before routine smoke');
+    await click(win, '.settings-close');
+    process.stdout.write('Agent settings smoke passed: create, edit, preserve and clear effort, deactivate, confirm delete.\n');
     // A routine runs through the same Runner in its own conversation (electron/automation). Its question waits in main
     // with the execution id, the execution waits, and after the answer it completes. Nothing is saved with a credential.
     const routineRun = await win.webContents.executeJavaScript(`(async () => {

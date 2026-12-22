@@ -1,18 +1,71 @@
 import { useEffect, useMemo } from 'react';
-import { useStore, set, call, guard, toast, askConfirm, openThread } from '../store.js';
+import { useStore, getState, set, call, guard, toast, askConfirm, openThread } from '../store.js';
 
 const STATE = { running: 'Running', paused: 'Paused', finished: 'Finished: apply or discard', applied: 'Applied to your branch', discarded: 'Discarded' };
 const TASK = { queued: 'Queued', running: 'Working', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 
-// The planner run of a conversation: plan, tasks with their engineers, budget use, and the user's Apply or Discard.
+// The planner runs of a conversation: the latest in full, and every earlier finished run that still waits for Apply or Discard.
 export function RunPanel({ threadId }) {
   const all = useStore(s => s.runs);
   const runs = useMemo(() => Object.values(all).filter(r => r.threadId === threadId).sort((a, b) => b.createdAt - a.createdAt), [all, threadId]);
   useEffect(() => { call('planner:runs', threadId).then(list => set(s => ({ runs: { ...s.runs, ...Object.fromEntries(list.map(r => [r.id, r])) } })), toast); }, [threadId]);
-  const run = runs[0];
-  if (!run) return <p className="muted pad">The run starts with your first message. The Overseer writes a plan, then engineers do each task in their own git worktree.</p>;
-  const apply = guard(async () => { if (await askConfirm({ title: 'Apply this run to your branch?', message: 'Orin merges the run branch into the branch you have checked out. A checkpoint is saved first.', confirmLabel: 'Apply' })) { await call('planner:apply', run.id); toast('Run applied to your branch.'); } });
-  const discard = guard(async () => { if (await askConfirm({ title: 'Discard this run?', message: 'Its worktrees and branches are deleted. Your branch does not change.', confirmLabel: 'Discard', danger: true })) await call('planner:discard', run.id); });
+  const [latest, ...earlier] = runs;
+  if (!latest) return <p className="muted pad">The run starts with your first message. The Overseer writes a plan, then engineers do each task in their own git worktree.</p>;
+  return <>
+    {earlier.filter(run => run.state === 'finished').map(run => <Run key={run.id} run={run} earlier />)}
+    <Run key={latest.id} run={latest} />
+  </>;
+}
+
+function RunActions({ run }) {
+  const busy = useStore(s => !!s.plannerAction);
+  const applyError = useStore(s => s.plannerApplyErrors?.[run.id]);
+  const finished = run.state === 'finished';
+  const act = guard(async action => {
+    if (getState().plannerAction) return;
+    set({ plannerAction: true });
+    const applying = action === 'apply';
+    try {
+      const confirmed = await askConfirm(applying
+        ? { title: `Apply run ${run.id} to your branch?`, message: 'Orin merges the run branch into the branch you have checked out. A checkpoint is saved first.', confirmLabel: 'Apply' }
+        : { title: `Discard run ${run.id}?`, message: 'Its worktrees and branches are deleted. Your branch does not change.', confirmLabel: 'Discard', danger: true });
+      if (!confirmed) return;
+      await call(`planner:${action}`, run.id);
+      set(s => {
+        const plannerApplyErrors = { ...s.plannerApplyErrors };
+        delete plannerApplyErrors[run.id];
+        return { plannerApplyErrors };
+      });
+      if (applying) toast('Run applied to your branch.');
+    } catch (error) {
+      if (!applying) throw error;
+      const message = String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+      set(s => ({ plannerApplyErrors: { ...s.plannerApplyErrors, [run.id]: message } }));
+    } finally {
+      set({ plannerAction: false });
+    }
+  });
+  return <>
+    {applyError ? <p className="danger-text" role="alert" style={{ margin: 0, overflowWrap: 'anywhere' }}>Apply failed: {applyError}</p> : null}
+    <div className="form-actions">
+      <button className="btn danger" disabled={busy} onClick={() => act('discard')}>{finished ? 'Discard' : 'Discard run'}</button>
+      {finished ? <button className="btn primary" disabled={busy} onClick={() => act('apply')}>Apply to my branch</button> : null}
+    </div>
+  </>;
+}
+
+function Run({ run, earlier = false }) {
+  if (earlier) return (
+    <section className="run" aria-label={`Earlier run ${run.id}`}>
+      <div className="run-state">Earlier run {run.id} · {STATE.finished}</div>
+      {run.summary || run.result?.stat ? <details className="run-plan">
+        <summary>Run summary</summary>
+        {run.summary ? <p className="run-summary">{run.summary}</p> : null}
+        {run.result?.stat ? <pre className="run-stat">{run.result.stat}</pre> : null}
+      </details> : null}
+      <RunActions run={run} />
+    </section>
+  );
   const read = Math.round((run.used.plannerRead / run.limits.plannerRead) * 100);
   const closed = run.state === 'applied' || run.state === 'discarded';
   return (
@@ -41,8 +94,8 @@ export function RunPanel({ threadId }) {
       {run.state === 'finished' ? <>
         {run.summary ? <p className="run-summary">{run.summary}</p> : null}
         {run.result?.stat ? <pre className="run-stat">{run.result.stat}</pre> : null}
-        <div className="form-actions"><button className="btn danger" onClick={discard}>Discard</button><button className="btn primary" onClick={apply}>Apply to my branch</button></div>
-      </> : ['running', 'paused'].includes(run.state) ? <div className="form-actions"><button className="btn danger" onClick={discard}>Discard run</button></div> : null}
+      </> : null}
+      {closed ? null : <RunActions run={run} />}
     </div>
   );
 }

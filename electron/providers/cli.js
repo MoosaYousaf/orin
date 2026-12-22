@@ -280,7 +280,7 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
     : thread.catchUp != null && thread.catchUp < history.length ? catchUpPrompt(history.slice(thread.catchUp), prompt, replayLimit) : prompt;
   const env = { ...childEnv(), COPILOT_AUTO_UPDATE: 'false' };
   if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
-  // A planner's dispatch tool call lasts as long as an engineer's run.
+  // A planner's dispatch and wait calls take up to 4 minutes (planner.js WAIT_MS); this limit must stay above that.
   if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
   if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, addDirs, pluginDir, disabledSkills, draft, signal, onSession, approve, question, background: hooks });
   if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve, mcpServers, addDirs });
