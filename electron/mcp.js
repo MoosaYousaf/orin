@@ -36,6 +36,33 @@ function checkTransport(value) {
   if (!local) throw new Error(`Use https for ${url.host}. Plain http is allowed only for this Mac and the local network.`);
 }
 
+// Fetch for one remote server. The headers the user set for a connector (often a key) go only to that connector's own
+// origin: sign-in also calls an authorization server, whose address the connector itself supplies. The SDK follows its own
+// redirects for messages; here a GET may follow a redirect, and other requests stop at it.
+function scopedFetch(server) {
+  const origin = new URL(server.url).origin;
+  const own = new Map(Object.entries(server.headers || {}).map(([name, value]) => [name.toLowerCase(), String(value)]));
+  const send = (url, init) => {
+    const headers = new Headers(init.headers);
+    if (url.origin !== origin) for (const [name, value] of own) if (headers.get(name) === value.trim()) headers.delete(name);
+    return fetch(url, { ...init, headers });
+  };
+  return async (target, init = {}) => {
+    let url = new URL(target);
+    if (init.redirect === 'manual' || init.redirect === 'error') return send(url, init);
+    const follow = (init.method || 'GET').toUpperCase() === 'GET';
+    for (let hops = 0; ; hops++) {
+      const response = await send(url, { ...init, redirect: 'manual' });
+      const location = [301, 302, 303, 307, 308].includes(response.status) && response.headers.get('location');
+      if (!location || !follow) return response;
+      if (hops === 5) throw new Error(`Too many redirects from ${new URL(target).host}.`);
+      await response.body?.cancel();
+      url = new URL(location, url);
+      checkTransport(url);
+    }
+  };
+}
+
 // OAuth state for one remote server, kept in the encrypted secrets file.
 class OAuthProvider {
   constructor(secrets, id) { this.secrets = secrets; this.key = `mcp-oauth:${id}`; this.interactive = false; this.pendingUrl = null; }
@@ -116,7 +143,7 @@ class Mcp {
       return new StdioClientTransport({ command: server.command, args: server.args || [], env: { ...getDefaultEnvironment(), PATH: searchPath().join(':'), ...(server.env || {}) }, stderr: 'ignore' });
     }
     checkTransport(server.url);
-    return new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers || {} }, ...(provider ? { authProvider: provider } : {}) });
+    return new StreamableHTTPClientTransport(new URL(server.url), { fetch: scopedFetch(server), requestInit: { headers: server.headers || {} }, ...(provider ? { authProvider: provider } : {}) });
   }
   async connect(id) {
     if (this.live.has(id)) return this.live.get(id);
@@ -185,6 +212,8 @@ class Mcp {
       } catch (error) {
         if (!(error instanceof UnauthorizedError) || !provider.pendingUrl) throw error;
         this.setStatus(id, { state: 'authorizing' });
+        // The connector supplies this address. Only a web page may open: file: or an app's own scheme could start a program.
+        checkTransport(provider.pendingUrl);
         // The browser opens only after the callback port is bound; a busy port fails the sign-in here.
         await listening;
         if (bindError) throw bindError;

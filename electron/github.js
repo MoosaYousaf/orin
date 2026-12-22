@@ -1,5 +1,5 @@
 const { execFile } = require('node:child_process');
-const { cliPath } = require('./providers/cli');
+const { cliPath, childEnv } = require('./providers/cli');
 const { root, status } = require('./git');
 
 // Pull requests through the GitHub CLI (gh). gh keeps the sign-in, so Orin stores no GitHub token.
@@ -10,7 +10,9 @@ function gh(cwd, args, { input, timeout = 60000 } = {}) {
   if (!executable) return Promise.reject(Object.assign(new Error('Install the GitHub CLI (gh) and run "gh auth login" to use pull requests.'), { code: 'NO_GH' }));
   return new Promise((resolve, reject) => {
     const child = execFile(executable, args, { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout,
-      env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' } }, (error, stdout, stderr) => {
+      env: { ...childEnv(), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1',
+        // gh starts git itself; the same two settings as git.js.
+        GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'core.hooksPath', GIT_CONFIG_VALUE_1: '/dev/null' } }, (error, stdout, stderr) => {
       if (error) reject(new Error((stderr || stdout || error.message).trim()));
       else resolve(stdout);
     });

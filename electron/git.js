@@ -7,15 +7,75 @@ const { constants: FS } = require('node:fs');
 
 // core.fsmonitor in a repository's own .git/config is a command that git runs on status and add, so a folder from a zip
 // could run code when the side panel opens. Orin turns it off for its own calls.
-function git(cwd, args, { env, input, timeout = 15000 } = {}) {
+function git(cwd, args, { env, input, timeout = 15000, maxBuffer = 8 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout, env: env && { ...process.env, ...env } }, (error, stdout, stderr) => {
-      if (error) reject(new Error((stderr || stdout || error.message).trim()));
+    const child = execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', maxBuffer, timeout, env: env && { ...process.env, ...env } }, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(new Error((stderr || stdout || error.message).trim()), { code: error.code }));
       else resolve(stdout);
     });
     if (input !== undefined) child.stdin.end(input);
   });
 }
+
+// Programs that the repository's own config names as filter or signing commands. A folder from a zip or a colleague
+// brings this config with it, so Orin never starts them. Filters from the user's global config (Git LFS) stay on, and so
+// do the exact commands that `git lfs install --local` writes.
+const LFS = { clean: 'git-lfs clean -- %f', smudge: 'git-lfs smudge -- %f', process: 'git-lfs filter-process' };
+// Exit code 1 means that no key matched. Any other failure stops the caller: an unread config is not a safe one.
+const readConfig = (top, args) => git(top, ['config', ...args]).catch(error => { if (error.code === 1) return ''; throw new Error('Orin could not read the Git config of this repository.'); });
+async function localPrograms(top) {
+  const out = await readConfig(top, ['--show-scope', '--includes', '-z', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process)|gpg\\.(.*\\.)?(program|defaultkeycommand))$']);
+  const tokens = out.split('\0');
+  const filters = new Set(), signing = new Set();
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    if (!['local', 'worktree'].includes(tokens[i])) continue;
+    const line = tokens[i + 1].indexOf('\n');
+    const key = line < 0 ? tokens[i + 1] : tokens[i + 1].slice(0, line), value = line < 0 ? '' : tokens[i + 1].slice(line + 1);
+    if (!key.startsWith('filter.')) signing.add(key);
+    else if (!value || (key.startsWith('filter.lfs.') && value === LFS[key.slice(11)])) continue;
+    else filters.add(key.slice(7, key.lastIndexOf('.')));
+  }
+  return { filters: [...filters], signing: [...signing] };
+}
+
+// Git config through the environment: values here win over every config file, and names may hold any character.
+function configEnv(pairs) {
+  const env = { GIT_CONFIG_COUNT: String(pairs.length) };
+  pairs.forEach(([key, value], i) => { env[`GIT_CONFIG_KEY_${i}`] = key; env[`GIT_CONFIG_VALUE_${i}`] = value; });
+  return env;
+}
+const filtersOff = names => names.flatMap(name => ['clean', 'smudge', 'process', 'required'].map(field => [`filter.${name}.${field}`, field === 'required' ? 'false' : '']));
+// Environment for calls that only compare or record: the repository's own filters are off.
+const quiet = async top => ({ env: configEnv(filtersOff((await localPrograms(top)).filters)) });
+
+// `git add` always runs `git status` inside an initialized submodule, with the submodule's own config, and no setting
+// stops it. So add leaves those submodules out, and their current commit is recorded directly: the same result.
+async function add(top, file, options) {
+  const links = [];
+  for (const entry of (await git(top, ['ls-files', '-s', '-z'], { ...options, maxBuffer: 64 * 1024 * 1024 })).split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const link = entry.slice(entry.indexOf('\t') + 1);
+    if (await fs.lstat(path.join(top, link, '.git')).then(() => true, () => false)) links.push(link);
+  }
+  if (!links.includes(file)) await git(top, ['add', '-A', '--', file, ...links.map(link => `:(top,exclude,literal)${link}`)], options);
+  for (const link of links) {
+    if (file !== '.' && file !== link) continue;
+    const head = (await git(path.join(top, link), ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
+    if (head) await git(top, ['update-index', '--cacheinfo', `160000,${head},${link}`], options);
+  }
+}
+// Commit has no option to skip submodules, and a submodule's own setting wins over the general one, so each is named.
+async function submodulesOff(top) {
+  const pattern = ['--name-only', '-z', '--get-regexp', '^submodule\\..*\\.'];
+  const lists = await Promise.all([readConfig(top, pattern), readConfig(top, ['-f', '.gitmodules', ...pattern])]);
+  const names = new Set(lists.join('\0').split('\0').filter(key => key.startsWith('submodule.')).map(key => key.slice(0, key.lastIndexOf('.'))).filter(key => key.includes('.')));
+  return [['diff.ignoreSubmodules', 'dirty'], ...[...names].map(name => [`${name}.ignore`, 'dirty'])];
+}
+// A changed file inside a submodule would make git run in the submodule, with the submodule's own config.
+// A submodule at another commit still shows as changed.
+const NO_SUBMODULES = '--ignore-submodules=dirty';
+const refuse = (what, name) => { throw new Error(`Orin did not ${what}: this repository's own Git config starts a program (${name}). If you trust the repository, do this step in a terminal.`); };
+
 const root = async cwd => (await git(cwd, ['rev-parse', '--show-toplevel'])).trim();
 
 // Porcelain v2 with -z: one call returns the branch and every entry, with unquoted root-relative paths.
@@ -49,7 +109,7 @@ async function status(cwd) {
   try {
     const top = await root(cwd);
     const [porcelain, remote] = await Promise.all([
-      git(top, ['status', '--porcelain=v2', '--branch', '-z', '-uall']),
+      git(top, ['status', '--porcelain=v2', '--branch', '-z', '-uall', NO_SUBMODULES], await quiet(top)),
       git(top, ['remote', 'get-url', 'origin']).then(url => githubUrl(url.trim()), () => null)
     ]);
     return { root: top, remote, ...parseStatus(porcelain) };
@@ -84,20 +144,34 @@ async function readContained(top, file, max) {
 async function diff(cwd, file, { staged, untracked }) {
   const { top } = await inside(cwd, file);
   if (untracked) return '+' + (await readContained(top, file, 200000)).replace(/\n/g, '\n+');
-  return (await git(top, ['diff', '--no-ext-diff', '--no-textconv', ...(staged ? ['--cached'] : []), '--', file])).slice(0, 200000);
+  return (await git(top, ['diff', '--no-ext-diff', '--no-textconv', NO_SUBMODULES, ...(staged ? ['--cached'] : []), '--', file], await quiet(top))).slice(0, 200000);
 }
 
 async function stage(cwd, file, unstage) {
   const { top } = await inside(cwd, file);
-  if (!unstage) return git(top, ['add', '--', file]);
+  const { filters } = await localPrograms(top);
+  const off = { env: configEnv(filtersOff(filters)) };
+  if (!unstage) {
+    // With its filter off, an encrypted file (git-crypt) would be staged as plain text. Refuse instead.
+    if (filters.length) {
+      const attributes = (await git(top, ['ls-files', '-z', '-c', '-o', '--exclude-standard', '--', file], off)).split('\0').filter(Boolean);
+      const used = attributes.length ? (await git(top, ['check-attr', '-z', '--stdin', 'filter'], { ...off, input: attributes.join('\0') + '\0' })).split('\0').filter((_, i) => i % 3 === 2) : [];
+      const name = used.find(value => filters.includes(value));
+      if (name) refuse('stage this file', `filter.${name}`);
+    }
+    return add(top, file, off);
+  }
   const hasHead = await git(top, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false);
-  return git(top, hasHead ? ['restore', '--staged', '--', file] : ['rm', '--cached', '--', file]);
+  return git(top, hasHead ? ['restore', '--staged', '--', file] : ['rm', '--cached', '--', file], off);
 }
 
 async function commit(cwd, message) {
   message = String(message || '').trim();
   if (!message) throw new Error('Enter a commit message.');
-  return (await git(await root(cwd), ['commit', '-m', message])).trim();
+  const top = await root(cwd);
+  const { filters, signing } = await localPrograms(top);
+  if (signing.length) refuse('commit', signing[0]);
+  return (await git(top, ['commit', '-m', message], { env: configEnv([...filtersOff(filters), ...await submodulesOff(top)]) })).trim();
 }
 
 async function branches(cwd) {
@@ -105,11 +179,18 @@ async function branches(cwd) {
   return out.split('\n').filter(Boolean);
 }
 
+// Checkout and pull write files. With a filter off they would write wrong content, so they stop instead.
+async function noFilters(top, what) {
+  const { filters } = await localPrograms(top);
+  if (filters.length) refuse(what, `filter.${filters[0]}`);
+}
+
 // Switching keeps uncommitted changes; Git refuses when they would be lost.
 async function checkout(cwd, branch, create = false) {
   branch = String(branch || '').trim();
   const top = await root(cwd);
   await git(top, ['check-ref-format', '--branch', branch]).catch(() => { throw new Error(`"${branch}" is not a valid branch name.`); });
+  await noFilters(top, 'switch branches');
   return git(top, ['switch', ...(create ? ['-c'] : []), branch]);
 }
 
@@ -118,12 +199,16 @@ const NETWORK = { env: { GIT_TERMINAL_PROMPT: '0' }, timeout: 120000 };
 
 async function push(cwd) {
   const top = await root(cwd);
-  const { upstream, detached } = parseStatus(await git(top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=no']));
+  const { upstream, detached } = parseStatus(await git(top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=no', NO_SUBMODULES], await quiet(top)));
   if (detached) throw new Error('Check out a branch before you push.');
   return git(top, upstream ? ['push'] : ['push', '--set-upstream', 'origin', 'HEAD'], NETWORK);
 }
 
-const pull = async cwd => git(await root(cwd), ['pull', '--ff-only'], NETWORK);
+async function pull(cwd) {
+  const top = await root(cwd);
+  await noFilters(top, 'pull');
+  return git(top, ['pull', '--ff-only', '--no-recurse-submodules'], NETWORK);
+}
 
 // Checkpoints use a private index file, so the user's index, branches, and stash never change.
 // A checkpoint is a tree of every tracked and untracked file that .gitignore does not exclude.
@@ -132,15 +217,14 @@ const pull = async cwd => git(await root(cwd), ['pull', '--ff-only'], NETWORK);
 // merge drivers. A cloned or unzipped repository could otherwise run code when Orin stages, checks out, or merges.
 // A custom merge driver becomes git's own text merge. Git LFS is a filter too, so LFS files stay pointer files here.
 async function inert(top) {
-  const config = await git(top, ['config', '--name-only', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process|required)|merge\\..*\\.driver)$']).catch(() => '');
+  const submodules = submodulesOff(top);
+  const config = await readConfig(top, ['--name-only', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process|required)|merge\\..*\\.driver)$']);
   const keys = [...new Set(config.trim().split('\n').filter(Boolean))];
   const filters = [...new Set(keys.filter(k => k.startsWith('filter.')).map(k => k.slice(0, k.lastIndexOf('.'))))];
-  const pairs = [];
+  const pairs = await submodules;
   for (const name of filters) for (const field of ['clean', 'smudge', 'process', 'required']) pairs.push([`${name}.${field}`, field === 'required' ? 'false' : '']);
   for (const key of keys.filter(k => k.startsWith('merge.'))) pairs.push([key, 'git merge-file --marker-size=%L %A %O %B']);
-  const env = { GIT_CONFIG_COUNT: String(pairs.length) };
-  pairs.forEach(([key, value], i) => { env[`GIT_CONFIG_KEY_${i}`] = key; env[`GIT_CONFIG_VALUE_${i}`] = value; });
-  return env;
+  return configEnv(pairs);
 }
 
 async function withIndex(top, fn) {
@@ -166,7 +250,7 @@ async function snapshot(cwd) {
     // modification time: git rechecks files changed in the same second as the index only by comparing it to that time.
     const real = path.resolve(top, (await git(top, ['rev-parse', '--git-path', 'index'])).trim());
     await fs.copyFile(real, env.GIT_INDEX_FILE).then(async () => { const { atime, mtime } = await fs.stat(real); await fs.utimes(env.GIT_INDEX_FILE, atime, mtime); }).catch(() => {});
-    await git(top, ['add', '-A'], { env, timeout: 120000 });
+    await add(top, '.', { env, timeout: 120000 });
     return (await git(top, ['write-tree'], { env })).trim();
   });
   return { root: top, scope, tree };
@@ -190,4 +274,4 @@ async function restore(cwd, checkpoint) {
   return { restored, removed };
 }
 
-module.exports = { git, inert, readContained, root, status, diff, stage, commit, branches, checkout, push, pull, snapshot, restore, parseStatus, githubUrl };
+module.exports = { git, inert, add, readContained, root, status, diff, stage, commit, branches, checkout, push, pull, snapshot, restore, parseStatus, githubUrl };

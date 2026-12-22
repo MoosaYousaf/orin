@@ -30,8 +30,14 @@ function run({ thread, approve, mcpServers = [], addDirs = [], ...rest }) {
   return acp.run({ ...rest, model, effort, name: 'Antigravity', args: ['acp', ...addDirs.flatMap(dir => ['--add-dir', dir])], setup: setup({ model, effort, mode: MODES[mode] ? mode : 'ask' }),
     approve: policy.answer ? undefined : approve, answer: policy.answer, mcp: capabilities => acp.acpMcp(mcpServers, capabilities),
     // In Auto, agy asks before connector tools (titles like "Run mcp_<server>_<tool>"); Orin's own connectors are allowed.
-    trusted: mode === 'auto' ? tool => mcpServers.some(s => String(tool).toLowerCase().includes(`mcp_${String(s.name).toLowerCase().replace(/[^a-z0-9]/g, '_')}_`)) : undefined });
+    // The name must start the title: a title can also quote text that the model chose.
+    trusted: mode === 'auto' ? tool => connectorTool(tool, mcpServers) : undefined });
 }
+
+const connectorTool = (title, servers) => {
+  const name = String(title).toLowerCase().replace(/^run\s+/, '');
+  return servers.some(s => name.startsWith(`mcp_${String(s.name).toLowerCase().replace(/[^a-z0-9]/g, '_')}_`));
+};
 
 // The models the signed-in account can use: the model option of a new session, which agy fills from the account's plan.
 // The session gets no prompt, so it uses no quota. agy saves even an empty session (about 400 KB), so it is closed
@@ -73,4 +79,4 @@ function listModels({ executable, env, timeout = 30000 }) {
   });
 }
 
-module.exports = { MODES, run, listModels };
+module.exports = { MODES, run, listModels, connectorTool };

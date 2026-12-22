@@ -27,3 +27,22 @@ The archive checksum deliberately fails closed if GitHub regenerates different a
 Validation uses fake model servers and CLIs; no paid model-account requests are made. The test suite covers interrupted approvals, access-mode provenance, private MCP configuration, corrupted secret recovery, hostile Git filters, bounded extraction, invalid download ranges, split-file cleanup, concurrent engine startup, source integrity, and installation cancellation. The Electron smoke suite covers the full UI, narrow and widened suggestion rows, loopback and popup blocking, PDF network/file isolation, and the real terminal integration. GitHub Actions publishing and a full llama.cpp compiler build are not executed by these checks.
 
 Verification at the time of this review: 76 tests passed; the full Electron smoke suite passed on Electron 43.8.9 and macOS 12.7.6; `npm audit --json` reported zero known vulnerabilities then. Light and dark UI screenshots were also inspected during layout verification. For current results, see [the 2026-12-05 audit](AUDIT-2026-12-05.md).
+
+## Security recheck, 2026-12-21
+
+Each finding below was reproduced first and has a test in `test/security-audit.test.js`.
+
+| Area | Changes |
+| --- | --- |
+| Git | Status, diff, search, commit, and checkpoints start no program that a repository's own config names, submodules included. Stage, switch, and pull stop with a message when a repository filter would apply, because a filter that is off would write wrong content. Global Git LFS and `git lfs install --local` keep working. |
+| Documents | `textutil` runs with `-noload`, so a document or model-written HTML cannot make it request web or local resources. |
+| Connectors | Sign-in opens only https pages, or http on this Mac and the local network. The headers set for a connector go only to that connector's origin. |
+| Skills | The review also reports fenced <code>```!</code> blocks, which Claude Code runs when a skill loads. |
+| Opening files | More file types that start, install, or redirect show in Finder instead of opening. |
+| Antigravity | Auto trusts a connector tool only when its name starts the request title. |
+| Leftovers | Start removes Orin's own temporary items older than a day. Some held connector tokens after a crash. |
+| Run window | WebRTC cannot send direct UDP traffic or show local addresses. |
+| Dependencies | Electron 43.10.1, Vite 8.4.5, and overrides for `plist` and `semver`. `npm audit` reports zero known vulnerabilities, build tools included. |
+| GitHub | Dependabot alerts and security updates, secret scanning, and push protection are on. |
+
+Remaining risks: builds have no Developer ID signature or notarization yet. Push, pull, and pull requests still use the repository's own `core.sshCommand` and credential helper, as Git does in a terminal. A CLI agent runs Git itself, outside these limits.

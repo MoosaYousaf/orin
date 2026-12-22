@@ -24,6 +24,31 @@ const THUMB = 480; // pixels: the long side of a tile thumbnail, twice the large
 const VIEW_THUMB = 1600; // the viewer's picture of files it cannot show itself (HEIC, Excel, PowerPoint)
 const VIEW_TEXT = 2 * 1024 * 1024;
 const TEXTUTIL_IN = /\.(docx?|rtf|odt)$/i; // documents the viewer shows as HTML through textutil
+// Files that macOS runs, installs, or uses as a pointer to something else. Orin shows them in Finder and never opens them:
+// a model or a repository can make one, and a click in a conversation must not start a program.
+const RUNS = /\.(command|tool|terminal|app|workflow|action|scptd?|applescript|osax|jxa|sh|bash|zsh|csh|tcsh|ksh|fish|py[cw]?|rb|pl|php|js|mjs|cjs|jse|jar|jnlp|pkg|mpkg|dmg|iso|sparseimage|sparsebundle|prefpane|saver|kext|plugin|bundle|qlgenerator|mobileconfig|configprofile|provisionprofile|shortcut|fileloc|inetloc|webloc|afploc|ftploc|url|desktop|exe|msi|bat|cmd|ps1|vbs|scr)$/i;
+const runs = full => RUNS.test(full) || (require('node:fs').statSync(full).mode & 0o111) !== 0;
+
+// Temporary items that a crash left behind; some hold connector tokens. Only Orin's own names, this user's, over a day old.
+const TEMP = /^orin-((mcp|engine|draft)-[A-Za-z0-9]{6}|index-[0-9a-f-]{36}(\.lock)?|print-[0-9a-f-]{36}\.html)$/;
+function sweepTemp(dir, now = Date.now()) {
+  const sync = require('node:fs');
+  const removed = [];
+  let names = [];
+  try { names = sync.readdirSync(dir); } catch {}
+  for (const name of names) {
+    if (!TEMP.test(name)) continue;
+    const full = path.join(dir, name);
+    try {
+      const stat = sync.lstatSync(full);
+      if (stat.isSymbolicLink() || stat.uid !== process.getuid?.() || now - stat.mtimeMs < 24 * 60 * 60 * 1000) continue;
+      sync.rmSync(full, { recursive: true, force: true });
+      removed.push(name);
+    } catch {}
+  }
+  return removed;
+}
+
 const mediaType = name => MEDIA[path.extname(name).slice(1).toLowerCase()] || 'application/octet-stream';
 
 // A plain file name: no folders, no control characters, no leading dot.
@@ -66,17 +91,18 @@ function htmlDocument(content, title = '') {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escape(title)}</title><style>${STYLE}</style></head><body>${html}</body></html>`;
 }
 
+// -noload: textutil would otherwise request every image, style sheet, and frame the HTML names, from the web or from disk.
 function textutil(html, target) {
   const format = path.extname(target).slice(1).toLowerCase();
   return new Promise((resolve, reject) => {
-    const child = execFile('textutil', ['-stdin', '-format', 'html', '-convert', format, '-output', target], { timeout: 60000 }, error => error ? reject(new Error(error.message)) : resolve());
+    const child = execFile('textutil', ['-noload', '-stdin', '-format', 'html', '-convert', format, '-output', target], { timeout: 60000 }, error => error ? reject(new Error(error.message)) : resolve());
     child.stdin.end(html);
   });
 }
 
 function textutilHtml(file) {
   return new Promise((resolve, reject) => {
-    execFile('textutil', ['-convert', 'html', '-stdout', file], { timeout: 30000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    execFile('textutil', ['-noload', '-convert', 'html', '-stdout', file], { timeout: 30000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
   });
 }
 
@@ -116,8 +142,8 @@ class Files {
   async view(threadId, full) {
     const name = path.basename(full), type = mediaType(full), { size } = await fs.stat(full);
     const base = { name, size, mediaType: type, path: full };
-    if (IMAGE.test(type) || type === 'image/svg+xml') return { ...base, kind: 'image', data: `data:${type};base64,${(await fs.readFile(full)).toString('base64')}` };
-    if (type === 'application/pdf') return { ...base, kind: 'pdf', data: (await fs.readFile(full)).toString('base64') };
+    if ((IMAGE.test(type) || type === 'image/svg+xml') && size <= MAX_FILE) return { ...base, kind: 'image', data: `data:${type};base64,${(await fs.readFile(full)).toString('base64')}` };
+    if (type === 'application/pdf') return { ...base, kind: 'pdf', data: size <= MAX_FILE ? (await fs.readFile(full)).toString('base64') : undefined };
     if (TEXTUTIL_IN.test(name) && process.platform === 'darwin') {
       const html = await textutilHtml(full).catch(() => null);
       if (html) return { ...base, kind: 'html', html };
@@ -245,4 +271,4 @@ function attachmentBlock(parts, texts, { paths = false } = {}) {
   return blocks.join('\n\n');
 }
 
-module.exports = { IMAGE, Files, attachmentBlock, htmlDocument, toHtml, safeName, mediaType };
+module.exports = { IMAGE, Files, attachmentBlock, htmlDocument, toHtml, safeName, mediaType, runs, sweepTemp };

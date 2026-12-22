@@ -158,8 +158,8 @@ class Runner {
     let models;
     if (preset.kind === 'cli') {
       if (preset.cli === 'claude' && this.catalog) { await this.catalog.refresh({ force: true }); models = this.catalog.claudeModels(); }
-      else if (preset.cli === 'codex') models = await codexServer.listModels({ executable: cli.cliPath('codex'), env: { ...process.env, PATH: cli.searchPath().join(path.delimiter) } });
-      else if (preset.cli === 'agy') models = await agyAcp.listModels({ executable: cli.cliPath('agy'), env: { ...process.env, PATH: cli.searchPath().join(path.delimiter) } });
+      else if (preset.cli === 'codex') models = await codexServer.listModels({ executable: cli.cliPath('codex'), env: cli.childEnv() });
+      else if (preset.cli === 'agy') models = await agyAcp.listModels({ executable: cli.cliPath('agy'), env: cli.childEnv() });
       if (!models?.length) return this.models(connectionId);
     } else {
       const key = this.secrets.get(`key:${connectionId}`);

@@ -20,7 +20,7 @@ Use your AI subscriptions, API keys, and local models in one macOS app. Start a 
 | API key | Calls the provider API. Keys are encrypted with the macOS Keychain. | Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, Groq, xAI Grok, GitHub Models, any OpenAI-compatible URL |
 | Local | Calls a model server on this Mac. Can run offline once installed. | Ollama, LM Studio |
 
-Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron 43.8.9 to keep macOS 12 support.
+Orin runs on macOS 12 Monterey and later, including Intel Macs. It pins Electron 43.10.1 to keep macOS 12 support.
 
 ## Features
 

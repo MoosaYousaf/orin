@@ -86,7 +86,7 @@ async function readText(file, limit = 400000) {
 async function extractText(file) {
   if (TEXT.test(file)) return readText(file);
   if (/\.pdf$/i.test(file)) return pdf(file);
-  if (TEXTUTIL.test(file)) return run('textutil', ['-convert', 'txt', '-stdout', file]);
+  if (TEXTUTIL.test(file)) return run('textutil', ['-noload', '-convert', 'txt', '-stdout', file]);
   if (OFFICE_ZIP.test(file)) {
     const names = (await run('unzip', ['-Z1', file])).split('\n');
     return /\.pptx$/i.test(file) ? pptx(file, names) : xlsx(file, names);

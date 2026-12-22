@@ -1,6 +1,6 @@
 # Orin
 
-Desktop harness for any LLM (CLI subscriptions, API keys, local models, MCP). Electron 43.8.9 (pinned for macOS 12) + React/Vite renderer. Read `docs/ARCHITECTURE.md` first.
+Desktop harness for any LLM (CLI subscriptions, API keys, local models, MCP). Electron 43.10.1 (pinned for macOS 12) + React/Vite renderer. Read `docs/ARCHITECTURE.md` first.
 
 Work that can start now is in `docs/BACKLOG.md` (with a loop protocol for `/loop`). Plans that need decisions are in `docs/ROADMAP.md`.
 

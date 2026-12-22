@@ -381,4 +381,4 @@ const children = new Set();
 function track(child) { children.add(child); child.once('exit', () => children.delete(child)); child.once('error', () => children.delete(child)); return child; }
 function closeAll() { for (const child of children) child.kill('SIGKILL'); children.clear(); sessions.clear(); }
 
-module.exports = { closeAll, background, claudeMcpConfig, codexMcp, claudeAllowed, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };
+module.exports = { childEnv, closeAll, background, claudeMcpConfig, codexMcp, claudeAllowed, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };

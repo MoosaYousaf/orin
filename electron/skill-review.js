@@ -36,7 +36,8 @@ function inspect(folder) {
   const body = raw.slice(match[0].length);
   const tools = toolList(fields['allowed-tools']);
   const code = files.filter(f => f.executable || f.rel.startsWith('scripts/')).map(f => f.rel);
-  const commands = Object.hasOwn(fields, 'shell') || /!`/.test(raw);
+  // Claude Code runs both forms when the skill loads: !`command` and a fenced block that opens with ```!
+  const commands = Object.hasOwn(fields, 'shell') || /!`|(`{3,}|~{3,})[ \t]*!/.test(raw);
   const changes = ['model', 'effort', 'context', 'agent'].filter(k => Object.hasOwn(fields, k)).map(k => k + ' = ' + (typeof fields[k] === 'string' ? fields[k] : JSON.stringify(fields[k])));
   const flags = [];
   for (const f of files) {

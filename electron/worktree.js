@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { git: rawGit, root, inert } = require('./git');
+const { git: rawGit, root, inert, add } = require('./git');
 
 // Every git call here runs with the repository's filter and merge drivers turned off (git.inert).
 const git = async (cwd, args, options = {}) => rawGit(cwd, args, { ...options, env: { ...await inert(cwd), ...options.env } });
@@ -38,7 +38,7 @@ async function startTask(run, n) {
 
 // Commits whatever the engineer changed. Returns the commit, or null when nothing changed.
 async function commitTask(worktree, message) {
-  await git(worktree, ['add', '-A']);
+  await add(worktree, '.', { env: await inert(worktree) });
   if (!(await git(worktree, ['status', '--porcelain'])).trim()) return null;
   await git(worktree, [...SAFE, 'commit', '-q', '--no-verify', '-m', message], { env: await named(worktree) });
   return (await git(worktree, ['rev-parse', 'HEAD'])).trim();

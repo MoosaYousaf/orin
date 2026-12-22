@@ -41,7 +41,7 @@ async function tmuxCmd(...args) {
   } catch (error) {
     if (/^%\d+/m.test(error.stdout || '')) throw new Error('Pane created. Use Equalize to balance it.');
     const detail = String(error.stderr || error.message || '');
-    if (/can't find session|no server running|failed to connect|No such file or directory/i.test(detail)) {
+    if (/can't find session|no server running|server exited|failed to connect|No such file or directory/i.test(detail)) {
       throw new Error('Open the Terminal page first.');
     }
     throw new Error(detail.trim() || 'tmux command failed.');

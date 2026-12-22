@@ -1,9 +1,9 @@
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
 const { skills } = require('./skills');
 const { mediaType } = require('./files');
+const { git } = require('./git');
 
 // Slash commands that come from files: custom commands (Markdown prompt templates) and skills.
 // Claude Code runs its own commands and skills when the prompt starts with /name. Every other model gets the
@@ -74,8 +74,8 @@ const SKIP = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.venv',
 const MAX_LIST = 20000;
 const cache = new Map(); // cwd -> { at, files }
 function gitFiles(cwd) {
-  return new Promise(resolve => execFile('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, maxBuffer: 64 * 1024 * 1024, timeout: 10000 },
-    (error, out) => resolve(error ? null : out.split('\0').filter(Boolean).slice(0, MAX_LIST))));
+  return git(cwd, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { maxBuffer: 64 * 1024 * 1024, timeout: 10000 })
+    .then(out => out.split('\0').filter(Boolean).slice(0, MAX_LIST), () => null);
 }
 async function walk(root) {
   const files = [];

@@ -16,7 +16,7 @@ const projects = require('./projects');
 const { cliPath, searchPath: cliSearchPath, login: cliLogin } = require('./providers/cli');
 const git = require('./git');
 const github = require('./github');
-const { Files, safeName, mediaType } = require('./files');
+const { Files, safeName, mediaType, runs, sweepTemp } = require('./files');
 const { Drafts } = require('./drafts');
 const { Prompts } = require('./prompts');
 const { Compare } = require('./compare');
@@ -245,6 +245,8 @@ function runHtml(html, title = 'Snippet') {
   ses.setPermissionCheckHandler(() => false);
   const win = new BrowserWindow({ width: 960, height: 720, title: `Run: ${String(title).slice(0, 80)}`, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1f1f1e' : '#ffffff',
     webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, webviewTag: false, spellcheck: false } });
+  // webRequest does not see WebRTC. This policy stops its direct UDP traffic and hides the local addresses.
+  win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
   win.webContents.on('page-title-updated', event => event.preventDefault());
@@ -927,7 +929,7 @@ const handlers = {
   'files:view': async (threadId, file) => { const view = await files.view(store.thread(threadId).id, await threadFile(threadId, file)); return view.kind === 'pdf' ? { ...view, data: undefined, url: serveFile(view.path) } : view; },
   'files:open': async (threadId, file) => {
     const full = await threadFile(threadId, file);
-    if (/\.(command|terminal|fileloc|inetloc|app|workflow|scpt|sh|bash|zsh|py|rb|pl|js|mjs|cjs)$/i.test(full) || (fs.statSync(full).mode & 0o111)) return shell.showItemInFolder(full);
+    if (runs(full)) return shell.showItemInFolder(full);
     const error = await shell.openPath(full); if (error) throw new Error(error);
   },
   'files:reveal': async (threadId, file) => reveal(await threadFile(threadId, file), { file: true }),
@@ -1008,6 +1010,7 @@ app.whenReady().then(() => {
     entry.at = Date.now();
     return new Response(fs.readFileSync(entry.file), { headers: { 'Content-Type': mediaType(entry.file), 'Cache-Control': 'no-store' } });
   });
+  sweepTemp(app.getPath('temp'));
   store = new Store(dataFile());
   secrets = new Secrets(path.join(app.getPath('userData'), 'orin-secrets.json'), safeStorage);
   mcp = new Mcp({ store, secrets, openExternal: url => shell.openExternal(url), onChange: changed });

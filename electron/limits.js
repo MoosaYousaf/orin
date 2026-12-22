@@ -1,4 +1,3 @@
-const path = require('node:path');
 const codexServer = require('./providers/codex-server');
 const copilotServer = require('./providers/copilot-quota');
 
@@ -111,7 +110,7 @@ class Limits {
     if (this.sources !== SOURCES || !['codex', 'copilot'].includes(cli)) return null;
     const executable = this.cliPath(cli);
     if (!executable) return null;
-    const env = { ...process.env, PATH: require('./providers/cli').searchPath().join(path.delimiter) };
+    const env = require('./providers/cli').childEnv();
     return () => (cli === 'codex' ? codexServer.rateLimits : copilotServer.quota)({ executable, env });
   }
   publish(cli, data) {
