@@ -23,4 +23,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Without tmux and the native addon, the terminal and Fn key tests skip.
+      - run: brew install tmux
+      - run: node scripts/build-fn.cjs
       - run: npm test
+      - name: Require the tools that tests skip without
+        run: command -v tmux && test -f dist/native/orin-fn.node
