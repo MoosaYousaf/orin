@@ -151,7 +151,12 @@ Orin no longer supports Gemini CLI, because Google moved personal Google AI plan
 
 - Conversations are stored in `~/Library/Application Support/Orin/orin-data.json` with user-only file permissions.
 - API keys, MCP environment values, headers, and OAuth tokens are stored in `orin-secrets.json`. Electron `safeStorage` encrypts them with the macOS Keychain. The renderer never receives these values.
-- Prompts go only to the model you choose and to the MCP servers that you turn on.
+- Orin has no account, no server of its own, and no analytics or crash reports.
+- Messages, attached files, and tool results go to the model you choose. If you change the model, the new one can get the earlier conversation. The Overseer also sends tasks to its engineer models. Suggested replies, when on, send the last exchange to the same provider.
+- Connectors (MCP servers) that you turn on get the requests that the model makes to them.
+- Orin encrypts only keys and sign-ins. Conversations, attached files, and tool output are plain files, and Orin does not remove secrets from saved tool output. Turn on FileVault to protect them.
+- If you delete a conversation, Orin deletes its copy and its attached files. CLIs and model providers keep their own history.
+- Voice input uses Apple speech recognition on this Mac. Orin does not send or save the audio.
 - Plan usage: Orin reads no CLI credential and calls no usage endpoint itself. Claude Code reports usage in its own output stream. Codex and Copilot report it through their own CLIs (`codex app-server`, `copilot --headless --stdio`). Orin does not forward CLI error text.
 - A saved API key, connector header, or connector sign-in belongs to its server. When you change the server address, Orin deletes it, and you enter it again for the new address. "Always allow" for a connector tool also ends when the connector's command or address changes.
 - Plain `http` is allowed only for this Mac and the local network. A server on the internet needs `https`.
@@ -159,6 +164,29 @@ Orin no longer supports Gemini CLI, because Google moved personal Google AI plan
 - `security-events.jsonl` in the data folder records credential, connector, and "Always allow" changes (names only, never values). It is private and stays under 1 MB.
 - Local models run in a `llama-server` that needs a new random key on each start, so other programs on this Mac cannot use it.
 - The renderer runs sandboxed with context isolation and a strict Content Security Policy. Links open in your browser.
+
+### Connections
+
+Each server that Orin contacts sees your IP address. Orin sends no conversation text in the automatic requests. They have no off switch yet.
+
+| When | Server | What for |
+| --- | --- | --- |
+| At launch, then once a day | `api.github.com` | New versions of Orin |
+| At launch and while Orin is open | `api.github.com`, `raw.githubusercontent.com` | Skill listings (when older than an hour) and updates for installed GitHub skills (each at most every 30 minutes). Orin uses your GitHub CLI sign-in if you have one |
+| At launch, then once a day | `models.dev` | Model names, dates, and prices |
+| At launch, then once a day | The Codex and Antigravity CLIs, which contact their own services | Their model lists |
+| After a reply, or when Orin shows plan usage | The Codex and Copilot CLIs, which contact their own services | Your plan usage |
+| You send a message, or a routine runs | The model you chose: a CLI's own service, `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, `api.deepseek.com`, `api.mistral.ai`, `api.groq.com`, `api.x.ai`, `models.github.ai`, or your own address | The conversation. OpenRouter also gets the app name Orin |
+| You send a message with a connector on | The connector's server, for example `mcp.openmarket.xyz` | Tool lists and tool requests |
+| You open the Model Library | `openrouter.ai`, `huggingface.co` | Model lists, your search text, and downloads |
+| You install the local engine | `api.github.com`, `codeload.github.com` | llama.cpp source code |
+| You search or install skills | `skills.sh`, `api.github.com`, `raw.githubusercontent.com`, `codeload.github.com`, and catalog addresses you add | Your search text and the skill files |
+| You open or use the prompt and skill communities | `api.github.com`, `github.com` | Listings. What you publish, like, or report is public under your GitHub account |
+| You use pull requests or git | `github.com` or your git server | What you ask for |
+| You update a CLI | The npm registry, or `antigravity.google` and `antigravity-cli-auto-updater-974169037036.us-central1.run.app` | The new CLI version |
+| A preview first uses Chart.js or D3 | `cdn.jsdelivr.net` | One download of each library, then a saved copy |
+
+CLI agents and connector programs can make other connections. Orin does not control or list those.
 
 ## Development
 
