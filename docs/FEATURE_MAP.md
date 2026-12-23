@@ -22,9 +22,10 @@ For a free inspection of a development build with Chrome DevTools Protocol:
 
 ```sh
 npm run build
-ORIN_USER_DATA="$(mktemp -d)" node_modules/.bin/electron . --remote-debugging-port=9222
+ORIN_USER_DATA="$(mktemp -d)" node_modules/.bin/electron -r ./scripts/quiet.cjs . --remote-debugging-port=9222
 ```
 
+- Keep `-r ./scripts/quiet.cjs`. It keeps the test window, the focus, and the Dock away from the user. `ORIN_TEST_SHOW=1` shows the window. `npm run smoke` loads it itself.
 - Always set `ORIN_USER_DATA`. Without it the app opens the real development data.
 - A packaged app refuses this flag. Do not remove that guard.
 - Do not send a message to a real CLI account. It costs quota. Use the fakes in `test/fixtures/`.
@@ -73,7 +74,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Model picker and Overseer | Model chip in the composer | `.model-picker`, `.pick-search`, `.overseer-item` | `renderer/components/ModelPicker.jsx` | `electron/models-catalog.js`, `electron/planner.js` | `test/models-menu.test.js`, `test/models-catalog.test.js` |
 | Access mode and effort | Chips in the composer | `[data-picker="Access mode"]`, `[data-picker="Effort"]` | `renderer/components/Select.jsx` | `electron/providers/catalog.js` | `test/core.test.js` |
 | Compare two models | + menu → Compare | `.menu .menu-item` text "Compare with another model…", `.compare-strip` | `renderer/components/Composer.jsx` | `electron/compare.js` | `test/compare.test.js` |
-| Prompt library | Book chip in the composer | `.prompt-library-btn`, `[aria-label="Prompt library"]` | `renderer/components/PromptLibrary.jsx` | `electron/prompts.js`, `electron/prompt-market.js` | `test/prompts.test.js` |
+| Prompt library | Bookshelf button in the composer (its name shows on hover) | `.prompt-library-btn`, `[aria-label="Prompt library"]` | `renderer/components/PromptLibrary.jsx` | `electron/prompts.js`, `electron/prompt-market.js` | `test/prompts.test.js` |
 | Voice input | Microphone, or hold Fn | `.icon-btn.mic` | `renderer/voice/voice.js` | `electron/speech.js` | `test/speech.test.js` |
 | Plan usage ring | Hover the ring in the composer | `.usage-ring`, `.usage-card` | `renderer/limits.js` | `electron/limits.js` | `test/limits.test.js` |
 | Replies, tools, thinking | Read a reply | `.msg.assistant`, `.activity`, `.tool-head` | `renderer/components/Message.jsx` | `electron/draft.js` | `test/core.test.js` |
@@ -81,7 +82,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Edit, rewind, branch | Hover your message | `.msg-action`, `[aria-label="Edit message"]`, `.rewind-menu` | `renderer/components/Message.jsx` | `electron/git.js` | `test/core.test.js` |
 | File cards and viewer | Click a file | `.file-card`, `.viewer` | `renderer/components/Files.jsx`, `renderer/components/Viewer.jsx` | `electron/files.js` | `test/files.test.js` |
 | Links and controls in replies | Click a link in a reply | `.prose` | `renderer/components/ReplyLink.jsx`, `renderer/components/VisualFrame.jsx` | `electron/visuals.js` | `test/reply-links.test.js`, `test/visuals.test.js` |
-| Input navigation | ⌥⌘↑ and ⌥⌘↓ | `[aria-label="Previous input"]`, `[aria-label="Next input"]` | `renderer/components/ThreadView.jsx` | none | `scripts/smoke.cjs` |
+| Input navigation | Click the messages, then ↑ and ↓. ⌥⌘↑ and ⌥⌘↓ from anywhere | `.scroller`, `.input-position` | `renderer/components/ThreadView.jsx` | none | `scripts/smoke.cjs` |
 
 ## Panes and side panels
 

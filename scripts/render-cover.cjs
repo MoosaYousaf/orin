@@ -1,5 +1,6 @@
 // Capture the real app with a local demo conversation, then render the README cover at 3x.
 // No inference, account requests, or private conversation data are used.
+require('./quiet.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');

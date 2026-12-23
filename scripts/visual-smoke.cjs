@@ -1,4 +1,5 @@
 // Real app with disposable conversation data. Pass --http to exercise a dev origin.
+require('./quiet.cjs');
 const { app, BrowserWindow, shell, session, dialog } = require('electron');
 const http = require('node:http');
 const fs = require('node:fs');

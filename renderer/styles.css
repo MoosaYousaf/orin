@@ -403,17 +403,13 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .composer-row[data-measure] > * { flex-shrink: 0; }
 .chip > svg { flex: none; }
 .prompt-library-btn { flex: none; white-space: nowrap; }
-.composer-row .prompt-library-btn.tip[data-tip]::after { display: none; }
 .composer-row[data-c1] .chip-route { display: none; }
-.composer-row[data-c2] .prompt-library-btn .chip-label { display: none; }
-.composer-row[data-c2] .prompt-library-btn.tip[data-tip]:is(:hover, :focus-visible)::after { display: block; }
-.composer-row[data-c3] :is(.limit-name, .input-jumps [aria-live]) { display: none; }
-.composer-row[data-c4] .chip > svg:last-child { display: none; }
-.composer-row[data-c5] .input-jumps { display: none; }
-.composer-row[data-c6] .mic:not(.live) { display: none; }
-.composer-row[data-c7] .limit-warn { display: none; }
-.composer-row[data-c8] > .picker:has(> [data-picker="Effort"]) { display: none; }
-.composer-row[data-c9] .prompt-library-btn { display: none; }
+.composer-row[data-c2] .limit-name { display: none; }
+.composer-row[data-c3] .chip > svg:last-child { display: none; }
+.composer-row[data-c4] .mic:not(.live) { display: none; }
+.composer-row[data-c5] .limit-warn { display: none; }
+.composer-row[data-c6] > .picker:has(> [data-picker="Effort"]) { display: none; }
+.composer-row[data-c7] .prompt-library-btn { display: none; }
 .composer-row .picker-pop { left: auto; right: 0; }
 .composer-row > label.icon-btn { cursor: default; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--text-2); max-width: 300px; }
@@ -931,18 +927,16 @@ dialog.prompt-library.dialog { width: min(540px, 94vw); padding: 0; color: var(-
 dialog.prompt-library:not([open]) { display: none; }
 .prompt-library::backdrop { background: rgb(0 0 0 / 30%); }
 .prompt-library section { padding: 18px; display: flex; flex-direction: column; gap: 12px; height: min(580px, 84vh); min-width: 0; }
-.prompt-library header, .prompt-library nav, .prompt-library article, .input-jumps { display: flex; align-items: center; gap: 4px; }
+.prompt-library header, .prompt-library nav, .prompt-library article { display: flex; align-items: center; gap: 4px; }
 .prompt-library header input { flex: 1; min-width: 0; }
 .prompt-library nav { flex-wrap: wrap; }
 .prompt-library nav button { padding: 6px 9px; font-size: 12px; border-radius: 8px; }
-.prompt-library small, .prompt-library nav, .prompt-list p, .input-jumps { color: var(--text-2); font-size: 12px; }
+.prompt-library small, .prompt-library nav, .prompt-list p { color: var(--text-2); font-size: 12px; }
 .prompt-library button:hover, .prompt-library button[aria-pressed=true] { color: var(--text); background: var(--selected); }
 .prompt-library button[aria-pressed=true] svg { fill: currentColor; }
 .prompt-list { flex: 1; overflow: auto; }
 .prompt-list article { border-top: 1px solid var(--border); padding: 6px 0; align-items: flex-start; }
 .prompt-body { flex: 1; min-width: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; padding: 6px; border-radius: 6px; user-select: text; }
-.input-jumps { gap: 0; font-variant-numeric: tabular-nums; }
-.input-jumps .icon-btn { width: 24px; }
 .find-bar label { display: flex; align-items: center; gap: 3px; font-size: 12px; margin-right: 6px; }
 .find-bar label input[type=checkbox] { width: auto; accent-color: var(--accent); }
 

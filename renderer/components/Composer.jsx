@@ -71,10 +71,10 @@ function UsageRing({ thread, preset }) {
   );
 }
 
-// The row under the box stays on one line. Each level hides one more item (`.composer-row[data-c1]` to `[data-c9]` in
+// The row under the box stays on one line. Each level hides one more item (`.composer-row[data-c1]` to `[data-c7]` in
 // styles.css). fit() measures the items at full width and picks the lowest level at which they all fit, so nothing
 // is hidden or cut while there is room. Past the last level the pickers get short (the model first).
-const ROW_LEVELS = 9;
+const ROW_LEVELS = 7;
 function useFitRow() {
   const ref = useRef(null);
   useLayoutEffect(() => {
@@ -90,7 +90,7 @@ function useFitRow() {
       row.removeAttribute('data-measure');
     };
     fit();
-    // Width changes, and label changes (model, access, effort, the limit warning, the input count).
+    // Width changes, and label changes (model, access, effort, the limit warning).
     const resize = new ResizeObserver(fit), mutation = new MutationObserver(fit);
     resize.observe(row);
     mutation.observe(row, { childList: true, subtree: true, characterData: true });
@@ -307,7 +307,7 @@ function CompareStrip({ thread, running }) {
   );
 }
 
-export function Composer({ thread, workspace, modelLabel, navigation }) {
+export function Composer({ thread, workspace, modelLabel }) {
   const view = useStore(s => s.ui.panel === 'artifacts' && s.ui.artifact?.threadId === thread.id ? s.ui.artifact : null);
   const pinned = useStore(s => s.ui.artifactDrafts?.[thread.id]);
   const selectedArtifact = view ? selectedEntry(thread.messages, view) : null;
@@ -581,7 +581,6 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
             if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
           });
         }} />
-        {navigation}
         <span className="grow" />
         <ModelPicker thread={thread} label={thread.planner ? `Overseer · ${modelLabel.split(' · ')[0]}` : modelLabel} disabled={running || waiting} openKey={`${thread.id}:model`} />
         {preset?.efforts?.length > 1 ? (

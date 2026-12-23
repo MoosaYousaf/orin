@@ -1,5 +1,7 @@
 // Starts the real app against a temporary data folder, drives the UI, and fails on any broken step.
-// Set SMOKE_SHOTS=<folder> to save light and dark screenshots for visual review.
+// Set SMOKE_SHOTS=<folder> to save light and dark screenshots for visual review. The run is invisible (scripts/quiet.cjs);
+// ORIN_TEST_SHOW=1 shows it.
+require('./quiet.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -430,21 +432,30 @@ app.whenReady().then(async () => {
     await shot(win, '1b-tasks');
     win.webContents.send('tasks', { threadId: 't1', tasks: [] });
     await until(win, `!document.querySelector('.task-strip') && !document.querySelector('.dot-wait')`, 'the task strip clears');
+    // A real click in the empty left margin of the messages gives them the focus.
+    const focusMessages = async selector => {
+      const at = await win.webContents.executeJavaScript(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: Math.round(r.left + 6), y: Math.round(r.top + 60) }; })()`);
+      win.webContents.sendInputEvent({ type: 'mouseDown', ...at, button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', ...at, button: 'left', clickCount: 1 });
+      await until(win, `document.activeElement === document.querySelector(${JSON.stringify(selector)})`, 'a click on the messages gives them the focus');
+    };
     // The messages scroll under the composer: the scroller reaches the bottom of the pane, and space keeps the last message clear.
     await until(win, `(() => { const t = document.querySelector('.thread'), sc = t.querySelector('.scroller'), w = t.querySelector(':scope > .composer-wrap'); return Math.abs(sc.getBoundingClientRect().bottom - t.getBoundingClientRect().bottom) < 1 && Math.abs(t.querySelector('.composer-space').offsetHeight - w.offsetHeight) < 1 && w.offsetHeight > 40; })()`, 'the scroller runs to the bottom under the composer');
-    await click(win, '[aria-label="Previous input"]');
-    await until(win, `document.querySelector('.input-jumps span')?.textContent === '1/1'`, 'jump to input');
+    // A click on the messages, then the arrow keys. The message box keeps its own arrow keys.
+    await focusMessages('.scroller');
+    await key(win, 'Up');
+    await until(win, `document.querySelector('.input-position')?.textContent === 'Input 1 of 1'`, 'jump to input');
     await until(win, `(() => { const targets = document.getAnimations().filter(a => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)).map(a => a.effect?.target).filter(Boolean); return targets.some(t => t.classList.contains('user-bubble')) && !targets.some(t => t.classList.contains('msg')); })()`, 'the jump flash stays on the message bubble');
     const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library.dialog nav')`, 'the prompt library opens'); };
     const clearDraft = () => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    // Prompt library sits left, right after the access button, with its drawn bookshelf and the label. The input jumps
-    // sit beside it in the row, and a spacer pushes the model button to the right.
+    // Prompt library sits left, right after the access button, with its drawn bookshelf. Its name is only a tooltip.
+    // A spacer pushes the model button to the right.
     await until(win, `(() => { const row = document.querySelector('.pane .composer-row') || document.querySelector('.composer-row'); const r = s => row.querySelector(s).getBoundingClientRect();
-      const access = r('[data-picker="Access mode"]'), book = r('[aria-label="Prompt library"]'), jumps = r('.input-jumps'), model = r('.chip[title="Choose a model"]'), ring = r('.usage-ring');
+      const access = r('[data-picker="Access mode"]'), book = r('[aria-label="Prompt library"]'), model = r('.chip[title="Choose a model"]'), ring = r('.usage-ring');
       const button = row.querySelector('[aria-label="Prompt library"]'), middle = b => (b.top + b.bottom) / 2;
-      return button.textContent === 'Prompt library' && !!button.querySelector('svg.bookshelf-icon') && Math.abs(middle(book) - middle(access)) < 2 && Math.abs(middle(jumps) - middle(book)) < 2
-        && book.left >= access.right && book.left - access.right < 8 && jumps.left >= book.right && jumps.left - book.right < 8 && model.left - jumps.right >= 8
-        && Math.abs(ring.right - row.getBoundingClientRect().right) < 1; })()`, 'Prompt library sits after access, with the input jumps beside it');
+      return button.textContent === '' && button.dataset.tip === 'Prompt library' && !document.querySelector('[aria-label="Previous input"]') && !!button.querySelector('svg.bookshelf-icon') && Math.abs(middle(book) - middle(access)) < 2
+        && book.left >= access.right && book.left - access.right < 8 && model.left - book.right >= 8
+        && Math.abs(ring.right - row.getBoundingClientRect().right) < 1; })()`, 'Prompt library sits after access, without a label');
     // The row never wraps: at every width its items share one line inside the row, + and the ring always show, and the
     // model and access buttons keep a usable width. While a level is left, no label is cut: an item hides instead.
     // A hovered tooltip is absolutely positioned and contributes to scrollWidth.
@@ -460,8 +471,8 @@ app.whenReady().then(async () => {
         const middle = r => (r.top + r.bottom) / 2, first = middle(items[0].r), size = s => row.querySelector(s)?.getBoundingClientRect().width || 0;
         const bad = items.filter(({ r }) => Math.abs(middle(r) - first) > 2 || r.left < box.left - 0.5 || r.right > box.right + 0.5).map(({ e }) => e.getAttribute('aria-label') || e.className);
         const chips = [...row.querySelectorAll('.chip')].filter(c => c.getClientRects().length && c.scrollWidth > c.clientWidth + 1).map(c => c.getAttribute('aria-label') || c.title);
-        const cut = row.hasAttribute('data-c9') ? [] : [...row.querySelectorAll('.chip-label')].filter(l => l.getClientRects().length && l.scrollWidth > l.clientWidth + 1).map(l => l.textContent);
-        const level = [...Array(9).keys()].filter(i => row.hasAttribute('data-c' + (i + 1))).length;
+        const cut = row.hasAttribute('data-c7') ? [] : [...row.querySelectorAll('.chip-label')].filter(l => l.getClientRects().length && l.scrollWidth > l.clientWidth + 1).map(l => l.textContent);
+        const level = [...Array(7).keys()].filter(i => row.hasAttribute('data-c' + (i + 1))).length;
         if (bad.length || chips.length || cut.length || !size('.usage-ring') || !size('[aria-label="Add files and more"]') || size('.model-picker') < 50 || size('.picker:has(> [data-picker="Access mode"])') < 30) out.push({ width, level, bad, chips, cut, model: size('.model-picker'), access: size('.picker:has(> [data-picker="Access mode"])') });
       }
       row.style.width = '';
@@ -1389,12 +1400,16 @@ app.whenReady().then(async () => {
       messages: Array.from({ length: 90 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', parts: [text('Turn ' + i)] })) }));
     win.webContents.send('menu', 'import');
     await until(win, `document.querySelector('.pane .load-more') && document.querySelector('.pane .column').textContent.includes('Turn 89')`, 'long history starts paged');
-    await click(win, '.pane:has(.load-more) [aria-label="Previous input"]');
-    await until(win, `document.querySelector('.pane:has(.load-more) .input-jumps span')?.textContent === '45/45'`, 'previous selects last input');
-    await click(win, '.pane:has(.load-more) [aria-label="Next input"]');
-    await until(win, `[...document.querySelectorAll('.pane')].some(p => p.querySelector('.input-jumps span')?.textContent === '1/45' && p.querySelector('.msg.user')?.textContent.includes('Turn 0') && p.querySelector('.scroller').scrollTop < 60)`, 'next wraps to the first input beyond the initial page');
+    await focusMessages('.pane:has(.load-more) .scroller');
+    await key(win, 'Up');
+    await until(win, `document.querySelector('.pane:has(.load-more) .input-position')?.textContent === 'Input 45 of 45'`, 'previous selects last input');
+    await key(win, 'Down');
+    await until(win, `[...document.querySelectorAll('.pane')].some(p => p.querySelector('.input-position')?.textContent === 'Input 1 of 45' && p.querySelector('.msg.user')?.textContent.includes('Turn 0') && p.querySelector('.scroller').scrollTop < 60)`, 'next wraps to the first input beyond the initial page');
     await win.webContents.executeJavaScript(`document.querySelector('.pane .composer textarea').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown', metaKey: true, altKey: true }))`);
-    await until(win, `document.querySelector('.input-jumps span')?.textContent === '2/45'`, 'keyboard advances to the next user input');
+    await until(win, `document.querySelector('.input-position')?.textContent === 'Input 2 of 45'`, 'keyboard advances to the next user input');
+    await win.webContents.executeJavaScript(`document.querySelector('.pane .composer textarea').focus()`);
+    await key(win, 'Down');
+    if (await win.webContents.executeJavaScript(`document.querySelector('.input-position').textContent`) !== 'Input 2 of 45') throw new Error('An arrow key in the message box moves the conversation.');
     // An unsent draft survives a reload of the window (the renderer starts again; main keeps the draft).
     await win.webContents.executeJavaScript(`document.querySelector('.pane .composer textarea').focus()`);
     await win.webContents.insertText('draft that must survive');

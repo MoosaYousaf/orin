@@ -17,7 +17,7 @@ Use this protocol for each iteration (for example `/loop work the next item in d
 Rules:
 
 - Do not take items with the status `needs-decision`. Ask the user.
-- Do not run live CLI tests. They cost plan quota (see `CLAUDE.md`). Use the fake CLIs in `test/fixtures/`.
+- Do not run live CLI tests. They cost plan quota (see `AGENTS.md`). Use the fake CLIs in `test/fixtures/`.
 - Do not install the app. Installing quits Orin and ends the conversation. Leave the install to the user, or use the launchd handoff only when the user approves it.
 - Stop the loop after three items with no `done` result. Report why.
 

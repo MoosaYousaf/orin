@@ -2,7 +2,7 @@ import { toggleArtifacts } from './Artifacts.jsx';
 import { WorkspacePicker } from './EmptyPane.jsx';
 import { Menu, MenuItem } from './Menu.jsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { FileCode, MoreHorizontal, ChevronUp, ChevronDown, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
+import { FileCode, MoreHorizontal, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
 import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closeSlot, setLayout, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
 import { LayoutPicker } from './LayoutPicker.jsx';
 import { modelLabel } from '../labels.js';
@@ -171,23 +171,25 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
     if (needed > count) setCount(Math.ceil(needed / PAGE) * PAGE);
     setTarget({ id: message.id });
   };
-  const navigation = inputs.length > 0 && <div className="input-jumps">
-    <button className="icon-btn" aria-label="Previous input" title="Previous input (⌥⌘↑)" onClick={() => jumpInput(-1)}><ChevronUp size={14} /></button>
-    {current >= 0 && <span aria-live="polite">{current + 1}/{inputs.length}</span>}
-    <button className="icon-btn" aria-label="Next input" title="Next input (⌥⌘↓)" onClick={() => jumpInput(1)}><ChevronDown size={14} /></button>
-  </div>;
+  // ↑ and ↓ move between your inputs after a click on the messages; ⌥⌘↑ and ⌥⌘↓ do it from the message box too.
+  // A field, menu, or embedded page in a message keeps its own arrow keys.
+  const onArrows = e => {
+    if (!inputs.length || e.defaultPrevented || !['ArrowUp', 'ArrowDown'].includes(e.key) || e.shiftKey || e.ctrlKey || e.target.closest('dialog')) return;
+    const anywhere = e.metaKey && e.altKey;
+    const inMessages = !e.metaKey && !e.altKey && scroller.current.contains(e.target) && !e.target.closest('input, textarea, [role="menu"], [role="listbox"], [role="separator"]');
+    if (!anywhere && !inMessages) return;
+    e.preventDefault();
+    jumpInput(e.key === 'ArrowUp' ? -1 : 1);
+  };
   const messages = thread.messages.slice(-count);
   return (
     <ThreadContext.Provider value={thread.id}>
-    <div className="thread" ref={view} onKeyDown={e => {
-      if (!inputs.length || !e.metaKey || !e.altKey || e.shiftKey || e.ctrlKey || !['ArrowUp', 'ArrowDown'].includes(e.key) || e.target.closest('dialog')) return;
-      e.preventDefault();
-      jumpInput(e.key === 'ArrowUp' ? -1 : 1);
-    }}>
+    <div className="thread" ref={view} onKeyDown={onArrows}>
+      <span className="sr-only input-position" aria-live="polite">{current >= 0 ? `Input ${current + 1} of ${inputs.length}` : ''}</span>
       {focus
         ? <button className="focus-exit" title="Leave focus mode (Esc)" onClick={() => toggleFocus(false)}><Minimize2 size={14} /></button>
         : <Header thread={thread} workspace={workspace} slots={slots} filled={filled} index={index} />}
-      <div className="scroller" ref={scroller} onWheel={leaveInput}
+      <div className="scroller" ref={scroller} tabIndex={-1} onWheel={leaveInput}
         onPointerDown={e => { if (e.target === scroller.current) leaveInput(); }}
         onKeyDown={e => { if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) leaveInput(); }}
         onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>

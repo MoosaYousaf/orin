@@ -11,6 +11,8 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const offenders = (list, scan) => list.flatMap(file => scan(read(file), file).map(hit => `${file}: ${hit}`));
 const renderer = files('renderer', /\.(js|jsx|mjs)$/);
 const main = files('electron', /\.(js|mjs)$/);
+// A failure says what to do instead, because the reader is often an agent that has not read the rules.
+const none = (hits, fix) => assert.ok(!hits.length, `${fix}\n${hits.join('\n')}`);
 
 // The one main-process module that the renderer shares. It is pure: no imports.
 const SHARED = ['electron/artifacts.mjs'];
@@ -27,21 +29,21 @@ function badImports(source, file) {
 test('rules: the renderer imports only its own files, UI packages, and the shared pure module', () => {
   assert.deepEqual(badImports("import fs from 'node:fs';\nimport {\n  x\n} from '../electron/store.js';\nimport y from './a.js';\nimport { reference } from '../electron/artifacts.mjs';\nawait import('electron');", 'renderer/x.js'),
     ['node:fs', '../electron/store.js', 'electron']);
-  assert.deepEqual(offenders(renderer, badImports), []);
+  none(offenders(renderer, badImports), 'The renderer cannot import this. Add an IPC handler in electron/main.js and use call() from renderer/store.js.');
   for (const file of SHARED) assert.doesNotMatch(read(file), /^\s*import\b|\brequire\(/m, `${file} must stay pure`);
 });
 
 const network = source => source.match(/\b(fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(/g) || [];
 test('rules: the renderer makes no network requests', () => {
   assert.equal(network("await fetch('https://x'); new WebSocket('wss://x')").length, 2);
-  assert.deepEqual(offenders(renderer, network), []);
+  none(offenders(renderer, network), 'The renderer makes no requests. Make the request in electron/ and return the result through an IPC handler.');
 });
 
 const keychain = source => source.match(/\b(encryptString|decryptString)\s*\(/g) || [];
 test('rules: only secrets.js encrypts or decrypts', () => {
   assert.equal(keychain('safeStorage.decryptString(x)').length, 1);
   assert.ok(keychain(read('electron/secrets.js')).length > 0);
-  assert.deepEqual(offenders(main.filter(file => file !== 'electron/secrets.js'), keychain), []);
+  none(offenders(main.filter(file => file !== 'electron/secrets.js'), keychain), 'Read and write secrets with get and set of electron/secrets.js.');
 });
 
 // Each handler calls a sender check: assertSender (app windows), isPreview (artifact windows), or ownClient (terminals).
@@ -50,9 +52,9 @@ const registrations = source => source.split(/(?=\bipcMain\.(?:handle|on)\s*\()/
 const unchecked = source => registrations(source).filter(body => !/assertSender\(event\)|isPreview\(event\)|ownClient\(event\b/.test(body)).map(body => body.split('\n')[0]);
 test('rules: IPC handlers are registered in two files, and each one checks its sender', () => {
   assert.equal(unchecked("ipcMain.handle('x', (event, id) => remove(id));").length, 1);
-  assert.deepEqual(offenders(main.filter(file => !IPC.includes(file)), registrations), []);
+  none(offenders(main.filter(file => !IPC.includes(file)), registrations), 'Add the handler to the table in electron/main.js, not to a module.');
   for (const file of IPC) assert.ok(registrations(read(file)).length > 0, file);
-  assert.deepEqual(offenders(IPC, unchecked), []);
+  none(offenders(IPC, unchecked), 'Call assertSender(event) first in the handler, or add the handler to the table in electron/main.js.');
 });
 
 // Every window and view: isolated and sandboxed, with no Node.js in the page.
@@ -63,7 +65,7 @@ function openWindows(source) {
 test('rules: every window isolates and sandboxes its page', () => {
   assert.equal(openWindows('new BrowserWindow({ webPreferences: { sandbox: true } })').length, 1);
   assert.ok(read('electron/main.js').includes('webPreferences:'));
-  assert.deepEqual(offenders(main, openWindows), []);
+  none(offenders(main, openWindows), 'Set contextIsolation: true, nodeIntegration: false, and sandbox: true in webPreferences.');
 });
 
 test('rules: Electron stays pinned to an exact 43.x version for macOS 12', () => {
@@ -75,7 +77,7 @@ const nativePopups = source => source.match(/<(select|datalist)\b|type=["'{]+(da
 test('rules: the renderer opens no native popup; a choice uses the Select component', () => {
   assert.equal(nativePopups('<select value={x}><input type="date" /><datalist id="y">').length, 3);
   assert.deepEqual(nativePopups('<Select options={list} /><input type="time" />'), []);
-  assert.deepEqual(offenders(renderer, nativePopups), []);
+  none(offenders(renderer, nativePopups), 'Use <Select> from renderer/components/Select.jsx, or a text or time field.');
 });
 
 // Electron puts a prefix on each error from main. errorText in renderer/store.js is the one place that removes it.
@@ -87,9 +89,20 @@ test('rules: the renderer cleans the text of an error only in errorText', () => 
 const focused = source => source.match(/\b(test|it|describe)\.only\s*\(|\bonly:\s*true/g) || [];
 test('rules: no test file hides the other tests', () => {
   assert.equal(focused("test" + ".only('x', () => {})").length, 1);
-  assert.deepEqual(offenders(files('test', /\.test\.js$/).filter(file => file !== 'test/rules.test.js'), focused), []);
+  none(offenders(files('test', /\.test\.js$/).filter(file => file !== 'test/rules.test.js'), focused), 'Remove .only, so that the other tests run too.');
 });
 
-test('rules: CLAUDE.md loads into every session, so it stays under 4 KB', () => {
-  assert.ok(Buffer.byteLength(read('CLAUDE.md')) <= 4096, 'Move area rules to docs/ARCHITECTURE.md');
+// Each agent reads AGENTS.md. Claude Code reads only CLAUDE.md when both exist, so that file imports AGENTS.md.
+test('rules: AGENTS.md is the one rule file, and it stays under 4 KB', () => {
+  assert.ok(Buffer.byteLength(read('AGENTS.md')) <= 4096, 'It loads into every session. Move area rules to docs/ARCHITECTURE.md.');
+  assert.equal(read('CLAUDE.md').trim(), '@AGENTS.md', 'Write the rule in AGENTS.md. CLAUDE.md holds only the import.');
+});
+
+// A script that opens the real app takes the screen and the focus from the user, unless it loads quiet.cjs first.
+const loud = source => { const app = source.search(/require\(['"]\.\.\/electron\/main/), quiet = source.search(/require\(['"]\.\/quiet/); return app >= 0 && (quiet < 0 || quiet > app) ? ['opens the app'] : []; };
+test('rules: a script that opens the real app does it out of sight', () => {
+  assert.equal(loud("require('../electron/main.js');").length, 1);
+  assert.equal(loud("require('../electron/main.js');\nrequire('./quiet.cjs');").length, 1);
+  assert.deepEqual(loud("require('./quiet.cjs');\nrequire('../electron/main.js');"), []);
+  none(offenders(files('scripts', /\.cjs$/), loud), "Put require('./quiet.cjs'); at the top of the script.");
 });

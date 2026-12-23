@@ -1,0 +1,32 @@
+// Test runs of the real app stay out of the user's way: no window on the screen, no focus change, no Dock icon, and no
+// notification. The windows are transparent, not hidden, so Chromium still draws them and screenshots work.
+// Load it before electron/main.js, or with `electron -r ./scripts/quiet.cjs .`. ORIN_TEST_SHOW=1 shows the windows.
+const Module = require('node:module');
+const electron = require('electron');
+if (process.env.ORIN_TEST_SHOW !== '1') {
+  const { app, BrowserWindow, Notification } = electron;
+  const accessory = () => { app.setActivationPolicy?.('accessory'); app.dock?.hide(); };
+  accessory();
+  app.whenReady().then(accessory);
+  app.focus = () => {};
+  if (app.dock) app.dock.bounce = () => -1;
+  Notification.prototype.show = () => {};
+  const quiet = win => {
+    win.setOpacity(0);
+    win.setIgnoreMouseEvents(true);
+    win.show = () => win.showInactive();
+    win.focus = () => win.webContents.focus();
+    win.setFullScreen = () => {};
+    return win;
+  };
+  const Quiet = new Proxy(BrowserWindow, {
+    construct(Target, [options = {}]) {
+      const win = quiet(new Target({ ...options, show: false }));
+      if (options.show !== false) win.showInactive();
+      return win;
+    }
+  });
+  const replaced = Object.create(electron, { BrowserWindow: { value: Quiet, enumerable: true } });
+  const load = Module._load;
+  Module._load = function (request, ...rest) { return request === 'electron' ? replaced : load.call(this, request, ...rest); };
+}
