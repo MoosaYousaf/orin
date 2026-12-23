@@ -170,17 +170,26 @@ async function until(win, script, label, timeout = 5000) {
   throw new Error(`Timed out: ${label}${detail && detail !== "null" ? ` ${detail}` : ""}`);
 }
 // Errors thrown in the page lose their message, so a missing element is reported from here.
-const click = async (win, selector) => { if (!await win.webContents.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`)) throw new Error(`Missing ${selector}`); };
+// They wait for the element, so a slow machine does not fail a step that a person would wait for.
+async function pageHas(win, script, missing) {
+  const end = Date.now() + 5000 * slow();
+  for (;;) {
+    const found = await win.webContents.executeJavaScript(script);
+    if (found) return found;
+    if (Date.now() > end) throw new Error(missing);
+    await sleep(100);
+  }
+}
+const click = (win, selector) => pageHas(win, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`, `Missing ${selector}`);
 // The first element for the selector whose text includes `text`, as page script.
 const find = (selector, text) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e => e.textContent.includes(${JSON.stringify(text)}))`;
-const clickText = async (win, selector, text) => { if (!await win.webContents.executeJavaScript(`(() => { const el = ${find(selector, text)}; if (!el) return false; el.click(); return true; })()`)) throw new Error(`Missing ${text} in ${selector}`); };
+const clickText = (win, selector, text) => pageHas(win, `(() => { const el = ${find(selector, text)}; if (!el) return false; el.click(); return true; })()`, `Missing ${text} in ${selector}`);
 // Opens a Select (renderer/components/Select.jsx) and presses the option whose text includes `text`.
 const choose = async (win, selector, text) => { await click(win, selector); await clickText(win, '.option-pop:popover-open [role="option"]', text); };
 // A real mouse press (down, then up) at the middle of an element. el.click() skips :active, so it cannot catch
 // a layout that moves under the pointer during the press.
 async function press(win, selector, text) {
-  const box = await win.webContents.executeJavaScript(`(() => { const el = ${find(selector, text)}; if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-  if (!box) throw new Error(`Missing ${text} in ${selector}`);
+  const box = await pageHas(win, `(() => { const el = ${find(selector, text)}; if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`, `Missing ${text} in ${selector}`);
   win.webContents.sendInputEvent({ type: 'mouseMove', ...box });
   win.webContents.sendInputEvent({ type: 'mouseDown', ...box, button: 'left', clickCount: 1 });
   await sleep(150);
@@ -459,7 +468,7 @@ app.whenReady().then(async () => {
     await key(win, 'Up');
     await until(win, `document.querySelector('.input-position')?.textContent === 'Input 1 of 1'`, 'jump to input');
     await until(win, `(() => { const targets = document.getAnimations().filter(a => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)).map(a => a.effect?.target).filter(Boolean); return targets.some(t => t.classList.contains('user-bubble')) && !targets.some(t => t.classList.contains('msg')); })()`, 'the jump flash stays on the message bubble');
-    const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library.dialog nav')`, 'the prompt library opens'); };
+    const openLibrary = async () => { await click(win, '[aria-label="Prompt library"]'); await until(win, `!!document.querySelector('.prompt-library[open] nav')`, 'the prompt library opens'); };
     const clearDraft = () => win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     // Prompt library sits left, right after the access button, with its drawn bookshelf. Its name is only a tooltip.
     // A spacer pushes the model button to the right.
@@ -507,7 +516,9 @@ app.whenReady().then(async () => {
     // A saved prompt with a blank asks for its value, then adds the filled text. There is no Picks tab.
     await win.webContents.executeJavaScript(`window.orin.invoke('prompts:add', 'saved', 'Trace this bug: {{bug}}. Then test.')`);
     await openLibrary();
-    if (await win.webContents.executeJavaScript(`[...document.querySelectorAll('.prompt-library nav button')].map(b => b.textContent).join('|') !== 'Favorites|Saved|Recent|Community'`)) throw new Error('the library tabs are not Favorites, Saved, Recent, Community');
+    // Chromium sends a dialog's close event with the next frame. On a slow display that is after the library opens again.
+    await win.webContents.executeJavaScript(`new Promise(done => { document.querySelector('.prompt-library[open]').dispatchEvent(new Event('close')); setTimeout(done, 100); })`);
+    await until(win, `[...document.querySelectorAll('.prompt-library[open] nav button')].map(b => b.textContent).join('|') === 'Favorites|Saved|Recent|Community'`, 'an open library keeps its tabs (Favorites, Saved, Recent, Community) after a late close event');
     await clickText(win, '.prompt-library nav button', 'Saved');
     await clickText(win, '.prompt-body', 'Trace this bug');
     await until(win, `!!document.querySelector('form.dialog input') && document.querySelector('.dialog-title')?.textContent.includes('bug')`, 'a blank asks for its value');

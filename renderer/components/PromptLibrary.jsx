@@ -89,7 +89,8 @@ export function PromptLibrary({ draft, messages, insert }) {
   const rows = source?.filter(s => s.toLowerCase().includes(query.trim().toLowerCase()));
   return <>
     <button className="chip prompt-library-btn tip" data-tip="Prompt library" aria-label="Prompt library" aria-haspopup="dialog" onClick={open}><BookshelfIcon /></button>
-    <dialog className={data ? 'prompt-library dialog' : 'prompt-library'} ref={modal} aria-label="Prompt library" onClose={() => setData(null)}
+    {/* The close event comes with the next frame. The library can be open again by then. */}
+    <dialog className={data ? 'prompt-library dialog' : 'prompt-library'} ref={modal} aria-label="Prompt library" onClose={() => { if (!modal.current.open) setData(null); }}
       onClick={e => { if (e.target === modal.current) modal.current.close(); }}>
       {data && <section>
         <header><strong>Prompt library</strong><span className="grow" />
