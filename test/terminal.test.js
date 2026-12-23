@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Terminal, tmuxPath, SESSION } = require('../electron/terminal');
+const { Terminal, tmuxPath, SESSION, DEFAULT_BAR } = require('../electron/terminal');
 
 const tmux = tmuxPath();
 
@@ -33,6 +33,14 @@ function setup(t) {
 }
 
 const maybe = tmux ? test : test.skip;
+
+maybe('terminal: the default status bar of each tmux version is known, and a style of the user is not one', t => {
+  const { run } = setup(t);
+  assert.equal(run('display', '-p', '-t', SESSION, DEFAULT_BAR), '1', `this tmux has a new default: ${run('show', '-gv', 'status-style')}. Add it to DEFAULT_BAR in electron/terminal.js`);
+  // An older tmux refuses the color names of a newer one in status-style, so a free option carries the text.
+  const known = style => { run('set', '-g', '@style', style); return run('display', '-p', '-t', SESSION, DEFAULT_BAR.replaceAll('status-style', '@style')); };
+  assert.deepEqual(['bg=green,fg=black', 'bg=themegreen,fg=themeblack', 'bg=red,fg=black', 'bg=green'].map(known), ['1', '1', '0', '0']);
+});
 
 maybe('terminal: split right and down add panes', async t => {
   const { terminal, panes } = setup(t);

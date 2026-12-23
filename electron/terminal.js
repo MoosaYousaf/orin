@@ -12,6 +12,8 @@ const runFile = promisify(execFile);
 // page detaches and opening it again attaches to the same windows. Other terminals reach it with `tmux attach -t orin`.
 // Tests and smoke runs set ORIN_TMUX_SOCKET, so they use their own tmux server.
 const SESSION = 'orin';
+// The status bar style of tmux before the user sets one: up to 3.7, then from 3.8.
+const DEFAULT_BAR = '#{||:#{==:#{status-style},bg=green,fg=black},#{==:#{status-style},bg=themegreen,fg=themeblack}}';
 
 const TMUX_LAYOUTS = {
   single: [1, null],
@@ -129,7 +131,7 @@ class Terminal {
     const id = crypto.randomUUID();
     // tmux's default status bar is green. Orin's own session gets a monochrome one, only while the user has not set a
     // status style of their own, and never for their other sessions.
-    const theme = ['if', '-F', '-t', SESSION, '#{==:#{status-style},bg=green,fg=black}', `set -t ${SESSION} status-style bg=default,fg=colour244 ; set -t ${SESSION} window-status-current-style fg=default,bold`];
+    const theme = ['if', '-F', '-t', SESSION, DEFAULT_BAR, `set -t ${SESSION} status-style bg=default,fg=colour244 ; set -t ${SESSION} window-status-current-style fg=default,bold`];
     const term = pty.spawn(tmux, [...socket, '-u', 'new-session', '-A', '-s', SESSION, '-c', folder, ';', ...theme, ';', 'set', '-t', SESSION, 'mouse', 'on'], { name: 'xterm-256color', cols: size(cols, 80), rows: size(rows, 24), cwd: folder, env });
     this.ptys.set(id, term);
     const ready = term.onData(() => { ready.dispose(); this.borders(dark).catch(() => {}); });
@@ -195,4 +197,4 @@ class Terminal {
 
 const size = (value, fallback) => (Number.isInteger(value) && value > 0 && value < 1000 ? value : fallback);
 
-module.exports = { Terminal, tmuxPath, SESSION, TMUX_LAYOUTS };
+module.exports = { Terminal, tmuxPath, SESSION, TMUX_LAYOUTS, DEFAULT_BAR };
