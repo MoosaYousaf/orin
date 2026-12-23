@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm } from '../store.js';
+import { useStore, call, askConfirm, openThread, setUi } from '../store.js';
+
+export const STATES = { queued: 'Queued', starting: 'Starting', running: 'Running', waiting: 'Waiting for you', paused: 'Paused', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', interrupted: 'Interrupted' };
+export const OPEN = ['queued', 'starting', 'running', 'waiting', 'paused'];
 
 export const message = error => String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
@@ -56,6 +59,30 @@ function AgentForm({ initial, connections, presets, modes, workspaces, onCancel,
   </div>;
 }
 
+function LinkedRoutines({ agent, state, workspaces, locked, action }) {
+  const threads = useStore(s => s.app.threads);
+  const routines = state.routines.filter(r => r.agentId === agent.id);
+  if (!routines.length) return null;
+  const open = async id => { setUi({ settings: null }); await openThread(id); };
+  return <ul className="rows linked-routines" aria-label={`Routines for ${agent.name}`}>{routines.map(r => {
+    const last = state.executions.findLast(e => e.source.id === r.id);
+    const live = last && OPEN.includes(last.state);
+    const workspace = workspaces.find(w => w.id === r.workspaceId);
+    const next = r.nextAt && new Date(r.nextAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    const schedule = r.schedule.kind === 'manual' ? 'Manual' : !r.enabled ? 'Off' : next ? 'Next ' + next
+      : r.schedule.kind === 'event' && state.advancedScheduling && agent.active && !agent.held && !r.held && workspace ? 'On event' : 'Paused';
+    return <li className="row" key={r.id}>
+      <div className="row-main"><strong>{r.name}</strong><span>{workspace?.name || 'No workspace'} · {schedule}</span>
+        {last && <span role="status">{live ? 'Current run' : 'Last run'} · {STATES[last.state]}{last.reason ? ' · ' + last.reason : ''}</span>}
+      </div>
+      {last?.threadId && threads.some(t => t.id === last.threadId) &&
+        <button className="btn sm" disabled={locked} onClick={() => action(() => open(last.threadId))}>Open run</button>}
+      <button className="btn sm" disabled={locked || live || !agent.active || agent.held || r.held || !workspace}
+        onClick={() => action(() => call('automation:run', r.id))}>Run now</button>
+    </li>;
+  })}</ul>;
+}
+
 export function Agents() {
   const connections = useStore(s => s.app.connections);
   const presets = useStore(s => s.app.presets);
@@ -67,14 +94,25 @@ export function Agents() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
-  const refresh = async () => setState(await call('automation:state'));
-  useEffect(() => { refresh().catch(e => setError(message(e))); }, []);
+  const latest = useRef(0);
+  const refresh = async () => {
+    const n = ++latest.current;
+    const next = await call('automation:state');
+    if (n === latest.current) setState(next);
+  };
+  useEffect(() => {
+    const read = () => refresh().catch(e => setError(message(e)));
+    read();
+    const off = window.orin.on('automation-changed', read);
+    return () => { latest.current++; off?.(); };
+  }, []);
+  const catalogIds = JSON.stringify([...new Set((state?.agents || []).map(a => a.connectionId))].sort());
   useEffect(() => {
     let current = true;
-    const ids = [...new Set((state?.agents || []).map(a => a.connectionId))].filter(id => connections.some(c => c.id === id && c.ready && !c.capped));
+    const ids = JSON.parse(catalogIds).filter(id => connections.some(c => c.id === id && c.ready && !c.capped));
     Promise.all(ids.map(async id => [id, await call('models:list', id).catch(() => null)])).then(entries => { if (current) setCatalog(Object.fromEntries(entries)); });
     return () => { current = false; };
-  }, [state, connections]);
+  }, [catalogIds, connections]);
   const action = async fn => {
     if (busyRef.current || editing) return;
     busyRef.current = true; setBusy(true); setError('');
@@ -83,7 +121,7 @@ export function Agents() {
   const readOnly = state?.readOnly.includes('agents');
   return <>
     <h2>Agents</h2>
-    <p className="lede">Manage saved agent profiles. Active profiles are available for routines; activating or saving an active profile may allow scheduled routines to run.</p>
+    <p className="lede">Each profile lists its assigned routines. Activating a profile can start scheduled work. Each run uses your plan or API credit.</p>
     {state?.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
     {readOnly && <p className="hint warn">Agent profiles are read only in this version of Orin.</p>}
     {error && <p className="hint warn" role="alert">{error}</p>}
@@ -103,9 +141,12 @@ export function Agents() {
           await call('automation:save', 'agents', agent.id, { active: !agent.active });
         })}>{agent.active ? 'Deactivate' : 'Activate'}</button>
         <button className="icon-btn sm" title="Edit agent" aria-label={`Edit ${agent.name}`} disabled={locked} onClick={() => setEditing(agent)}><Pencil size={13} /></button>
-        <button className="icon-btn sm" title="Delete agent" aria-label={`Delete ${agent.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${agent.name}?`, message: 'This deletes the saved profile and its notes.', confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'agents', agent.id); })}><Trash2 size={13} /></button></li>;
+        <button className="icon-btn sm" title="Delete agent" aria-label={`Delete ${agent.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${agent.name}?`, message: 'This deletes the saved profile and its notes.', confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'agents', agent.id); })}><Trash2 size={13} /></button>
+        <LinkedRoutines {...{ agent, state, workspaces, locked, action }} />
+      </li>;
     })}</ul>
     {state && !state.agents.length && !editing && <p className="muted">No agent profiles yet.</p>}
+    {state && !editing && <button className="btn" disabled={busy} onClick={() => setUi({ settings: 'routines' })}>Manage routines</button>}
     {state && !editing && <button className="btn" disabled={readOnly || busy} onClick={() => setEditing('new')}><Plus size={14} /> Add agent</button>}
   </>;
 }

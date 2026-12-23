@@ -14,3 +14,5 @@
 .schedule-line { display: flex; flex-wrap: wrap; gap: 8px; }
 .schedule-line > * { flex: 1 1 120px; }
 .agent-rows .row-main .warn { color: var(--warning); }
+.agent-rows .linked-routines { flex: 1 0 100%; padding-inline-start: 16px; box-sizing: border-box; }
+.agent-rows .linked-routines .row { border-inline-start: 1px solid var(--border); padding-inline-start: 12px; }

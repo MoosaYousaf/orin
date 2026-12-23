@@ -2,13 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { useStore, call, askConfirm, openThread, setUi } from '../store.js';
-import { message } from './Agents.jsx';
+import { message, OPEN, STATES } from './Agents.jsx';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const UNITS = [['day', 1440], ['hour', 60], ['minute', 1]];
 const WAITS = [[60, '1 hour'], [240, '4 hours'], [480, '8 hours'], [1440, '1 day'], [4320, '3 days'], [10080, '7 days']];
-const STATES = { queued: 'Queued', starting: 'Starting', running: 'Running', waiting: 'Waiting for you', paused: 'Paused', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', interrupted: 'Interrupted' };
-const OPEN = ['queued', 'starting', 'running', 'waiting', 'paused'];
 const RECENT = 20;
 
 const when = at => new Date(at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });

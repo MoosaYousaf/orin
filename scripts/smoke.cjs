@@ -1526,10 +1526,17 @@ app.whenReady().then(async () => {
     })()`);
     const executionState = `window.orin.invoke('automation:state').then(s => s.executions.find(e => e.id === ${JSON.stringify(routineRun.executionId)}))`;
     await until(win, `${executionState}.then(e => e?.state === 'waiting')`, 'a routine question puts its execution in the waiting state', 10000);
+    await click(win, '.sidebar-foot .foot-btn:last-child');
+    await until(win, `!!document.querySelector('.settings-nav')`, 'settings opens during a run');
+    await clickText(win, '.settings-nav button', 'Agents');
+    await until(win, `document.querySelector('.linked-routines')?.textContent.includes('Smoke routine') && document.querySelector('.linked-routines [role="status"]')?.textContent.includes('Waiting for you') && [...document.querySelectorAll('.linked-routines button')].some(b => b.textContent === 'Run now' && b.disabled)`, 'agent shows the waiting routine and blocks a duplicate run');
     const routineQuestion = await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending').then(list => list.find(d => d.executionId === ${JSON.stringify(routineRun.executionId)}))`);
     if (!routineQuestion?.expiresAt) throw new Error('the routine question has no execution id or expiry');
     if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(routineQuestion.id)}, { 0: ['Blue'] })`) !== true) throw new Error('the routine question did not accept an answer');
     await until(win, `${executionState}.then(e => e?.state === 'completed')`, 'the routine execution completes after the answer', 10000);
+    await until(win, `document.querySelector('.linked-routines [role="status"]')?.textContent.includes('Completed') && [...document.querySelectorAll('.linked-routines button')].some(b => b.textContent === 'Run now' && !b.disabled)`, 'agent follows completion without a reload');
+    await clickText(win, '.linked-routines button', 'Open run');
+    await until(win, `!document.querySelector('.settings') && document.querySelector('.thread')?.textContent.includes('Answer recorded')`, 'agent opens the completed run');
     const routineThread = await win.webContents.executeJavaScript(`${executionState}.then(e => window.orin.invoke('thread', e.threadId))`);
     if (routineThread.automation?.routineId !== routineRun.routineId || !JSON.stringify(routineThread.messages).includes('Answer recorded')) throw new Error('the routine conversation is not saved with its reply');
     const automationFile = await win.webContents.executeJavaScript(`window.orin.invoke('automation:export')`);
