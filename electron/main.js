@@ -543,7 +543,7 @@ const handlers = {
   'run:answer': (questionId, answers) => runner.answer(questionId, answers),
   // The requests that wait for the user, for a window that opened or reloaded after they were sent.
   'decisions:pending': () => decisions.snapshot(),
-  // Agents, routines, and their executions (electron/automation), for Settings → Agents and Settings → Routines.
+  // Agents, routines, and their executions (electron/automation), for the Agents page.
   'automation:state': () => automationView(),
   'automation:save': (kind, id, input) => {
     const collection = automationKind(kind);

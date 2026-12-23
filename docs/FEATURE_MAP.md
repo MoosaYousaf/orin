@@ -1,0 +1,136 @@
+# Feature map
+
+Where each feature is: in the window, in the code, and in the tests. Use it to go from a vague report ("the thing on the left is broken") to one screen, one component, and one test.
+
+`test/feature-map.test.js` checks this file. It fails when a selector, a button text, a path, or a shortcut does not exist, and when a component is not listed here. Change the row in the same commit as the feature.
+
+## How to use it
+
+1. Find the row by the words of the report or by the screen.
+2. Open the screen with the steps in "Open it". Start from the sidebar.
+3. Read the UI file first, then the main-process file. Read the matching section in `ARCHITECTURE.md`.
+4. Reproduce the problem. Add the failing check to the test in the row, or a step to `scripts/smoke.cjs`.
+5. Fix it, then run the same check again.
+
+If you cannot reproduce it, say so. Report the steps and the commit. Do not guess a cause.
+
+## Drive the app
+
+`npm run smoke` starts the real app with throwaway data and fake models. `SMOKE_SHOTS=<dir>` saves screenshots. Its helpers `click`, `clickText`, `choose`, `key`, and `until` take the selectors below.
+
+For a free inspection of a development build with Chrome DevTools Protocol:
+
+```sh
+npm run build
+ORIN_USER_DATA="$(mktemp -d)" node_modules/.bin/electron . --remote-debugging-port=9222
+```
+
+- Always set `ORIN_USER_DATA`. Without it the app opens the real development data.
+- A packaged app refuses this flag. Do not remove that guard.
+- Do not send a message to a real CLI account. It costs quota. Use the fakes in `test/fixtures/`.
+- Stop only the process that you started, by its PID.
+
+Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class. "text" means the visible text of the element. A `Select` is a button with `data-picker`; its options are `[role="option"]` in `.option-pop:popover-open`.
+
+## Sidebar
+
+| Feature | Open it | Selector | UI | Main | Test |
+| --- | --- | --- | --- | --- | --- |
+| Chat and Code tabs | Top of the sidebar | `.view-switch button` text "Chat", text "Code" | `renderer/components/Sidebar.jsx` | `electron/store.js` | `scripts/smoke.cjs` |
+| New conversation | Button, or ⌘N | `.new-chat` | `renderer/store.js` | `electron/main.js` | `test/pane-routing.test.js` |
+| New project, new workspace | Below New chat | `.side-action` text "New Project", text "New Workspace" | `renderer/components/Sidebar.jsx` | `electron/projects.js` | `test/core.test.js` |
+| Search conversations | ⌘K | `.side-search input` | `renderer/components/Sidebar.jsx` | `electron/search.js` | `test/search.test.js` |
+| Conversation list | Click a title | `.thread-row .thread-title` | `renderer/components/Sidebar.jsx` | `electron/store.js` | `scripts/smoke.cjs` |
+| Rename, pin, move, export, delete | Options button of a row | `.thread-more`, then `.menu .menu-item` text "Export as JSON" | `renderer/components/Menu.jsx` | `electron/transfer.js` | `test/transfer.test.js` |
+| Drag to reorder | Drag a row or a group header | `.ws-head`, `.thread-row` | `renderer/sortable.js` | `electron/store.js` | `scripts/smoke.cjs` |
+
+## Pages
+
+| Feature | Open it | Selector | UI | Main | Test |
+| --- | --- | --- | --- | --- | --- |
+| Agents: profiles | Sidebar → Agents | `.sidebar-foot .foot-btn` text "Agents", `.agents-page .agent-rows` | `renderer/components/AgentsPage.jsx`, `renderer/components/Agents.jsx` | `electron/automation/store.js` | `test/automation-store.test.js` |
+| Agents: add or edit a profile | Agents → Add agent | `.agent-form`, `[title="Edit agent"]`, `[title="Delete agent"]` | `renderer/components/Agents.jsx` | `electron/automation/schema.js` | `test/automation-store.test.js` |
+| Agents: routines and recent runs | Agents → Routines | `.agents-page .segmented button` text "Routines", `.routine-rows`, `.run-rows` | `renderer/components/Routines.jsx` | `electron/automation/coordinator.js` | `test/automation-coordinator.test.js` |
+| Skills library | Sidebar → Skills | `.sidebar-foot .foot-btn` text "Skills", `.skills-nav` | `renderer/components/Skills.jsx`, `renderer/components/RemoveSkill.jsx` | `electron/skill-library.js` | `test/skills.test.js` |
+| Discover skills | Skills → Discover | `.skills-nav button` text "Discover" | `renderer/components/SkillDiscover.jsx` | `electron/skill-market.js` | `test/skill-market.test.js` |
+| Skill review before install | Skills → Discover, then a skill | `.skills-nav` | `renderer/components/SkillReview.jsx` | `electron/skill-review.js`, `electron/skill-installer.js` | `test/skill-install.test.js`, `test/security-audit.test.js` |
+| Skill collections | Skills → Collections | `.skills-nav button` text "Collections" | `renderer/components/SkillCollections.jsx` | `electron/skill-groups.js` | `test/skills.test.js` |
+| Community skills | Skills → Community | `.skills-nav button` text "Community" | `renderer/components/SkillCommunity.jsx` | `electron/skill-community.js` | `test/skill-community.test.js` |
+| Skill diagnostics | Skills → Diagnostics | `.skills-nav button` text "Diagnostics" | `renderer/components/SkillDiagnostics.jsx` | `electron/skill-insights.js` | `test/skills.test.js` |
+| Model Library: open models | Sidebar → Model Library | `.sidebar-foot .foot-btn` text "Model Library", `[aria-label="Search open models"]` | `renderer/components/Market.jsx`, `renderer/components/OpenModels.jsx` | `electron/hf.js` | `test/hf.test.js` |
+| Model Library: API models | Model Library → API models | `.market-tabs button` text "API models" | `renderer/components/Market.jsx` | `electron/market.js` | `test/market.test.js` |
+| Terminal (tmux) | Sidebar → Terminal | `.sidebar-foot .foot-btn` text "Terminal", `.terminal-box` | `renderer/components/TerminalView.jsx` | `electron/terminal.js` | `test/terminal.test.js` |
+| Project page | Chat → project name | `.ws-name.link`, `[aria-label="Project instructions"]` | `renderer/components/ProjectView.jsx` | `electron/projects.js` | `test/core.test.js` |
+
+## Conversation
+
+| Feature | Open it | Selector | UI | Main | Test |
+| --- | --- | --- | --- | --- | --- |
+| Message box and send | Open a conversation | `.composer textarea`, `[title="Send (Enter)"]`, `[title="Stop"]` | `renderer/components/Composer.jsx` | `electron/runner.js` | `test/api.test.js` |
+| Unsent drafts | Type, then restart | `.composer textarea` | `renderer/components/Composer.jsx` | `electron/drafts.js` | `test/drafts.test.js` |
+| Attach files | + menu, drop, paste, or ⌘U | `[aria-label="Add files and more"]`, `.tiles` | `renderer/components/Attachments.jsx` | `electron/files.js` | `test/files.test.js` |
+| Commands and file mentions | Type / or @ | `.cmd-menu .cmd-item` | `renderer/components/CommandMenu.jsx` | `electron/commands.js` | `test/commands.test.js` |
+| Model picker and Overseer | Model chip in the composer | `.model-picker`, `.pick-search`, `.overseer-item` | `renderer/components/ModelPicker.jsx` | `electron/models-catalog.js`, `electron/planner.js` | `test/models-menu.test.js`, `test/models-catalog.test.js` |
+| Access mode and effort | Chips in the composer | `[data-picker="Access mode"]`, `[data-picker="Effort"]` | `renderer/components/Select.jsx` | `electron/providers/catalog.js` | `test/core.test.js` |
+| Compare two models | + menu → Compare | `.menu .menu-item` text "Compare with another model…", `.compare-strip` | `renderer/components/Composer.jsx` | `electron/compare.js` | `test/compare.test.js` |
+| Prompt library | Book chip in the composer | `.prompt-library-btn`, `[aria-label="Prompt library"]` | `renderer/components/PromptLibrary.jsx` | `electron/prompts.js`, `electron/prompt-market.js` | `test/prompts.test.js` |
+| Voice input | Microphone, or hold Fn | `.icon-btn.mic` | `renderer/voice/voice.js` | `electron/speech.js` | `test/speech.test.js` |
+| Plan usage ring | Hover the ring in the composer | `.usage-ring`, `.usage-card` | `renderer/limits.js` | `electron/limits.js` | `test/limits.test.js` |
+| Replies, tools, thinking | Read a reply | `.msg.assistant`, `.activity`, `.tool-head` | `renderer/components/Message.jsx` | `electron/draft.js` | `test/core.test.js` |
+| Tool approval, model question | Appears in the reply | `[aria-label="Tool approval"]`, `[aria-label="Questions from the model"]` | `renderer/components/Message.jsx` | `electron/pending-decisions.js` | `test/pending-decisions.test.js` |
+| Edit, rewind, branch | Hover your message | `.msg-action`, `[aria-label="Edit message"]`, `.rewind-menu` | `renderer/components/Message.jsx` | `electron/git.js` | `test/core.test.js` |
+| File cards and viewer | Click a file | `.file-card`, `.viewer` | `renderer/components/Files.jsx`, `renderer/components/Viewer.jsx` | `electron/files.js` | `test/files.test.js` |
+| Links and controls in replies | Click a link in a reply | `.prose` | `renderer/components/ReplyLink.jsx`, `renderer/components/VisualFrame.jsx` | `electron/visuals.js` | `test/reply-links.test.js`, `test/visuals.test.js` |
+| Input navigation | ⌥⌘↑ and ⌥⌘↓ | `[aria-label="Previous input"]`, `[aria-label="Next input"]` | `renderer/components/ThreadView.jsx` | none | `scripts/smoke.cjs` |
+
+## Panes and side panels
+
+| Feature | Open it | Selector | UI | Main | Test |
+| --- | --- | --- | --- | --- | --- |
+| Split panes | ⌘D or ⇧⌘D | `.panes .pane`, `.pane-divider` | `renderer/App.jsx`, `renderer/components/EmptyPane.jsx` | none | `test/pane-routing.test.js` |
+| Pane layouts | Layout button in the top bar | `.layout-grid .layout-option` | `renderer/components/LayoutPicker.jsx` | none | `test/layouts.test.js` |
+| Focus mode | ⇧⌘F, Esc leaves | `.app.focus`, `.focus-exit` | `renderer/App.jsx` | `electron/main.js` | `scripts/smoke.cjs`, `test/styles.test.js` |
+| Changes and pull requests | Top bar → Changes | `[title="Changes"]`, `.panel .git-files`, `.pr-list` | `renderer/components/SidePanel.jsx` | `electron/git.js`, `electron/github.js` | `test/github.test.js` |
+| Artifacts | Top bar → Artifacts | `[title="Artifacts"]`, `.artifact-panel` | `renderer/components/Artifacts.jsx` | `electron/artifacts.mjs` | `test/artifacts.test.js` |
+| Overseer run | Top bar → Overseer run | `[title="Overseer run"]`, `.run-tasks` | `renderer/components/RunPanel.jsx` | `electron/planner.js`, `electron/worktree.js` | `test/planner.test.js` |
+| Find in the window | ⌘F, ⌘G, ⇧⌘G | `.find-bar`, `[aria-label="Find in window"]` | `renderer/components/FindBar.jsx` | none | `scripts/smoke.cjs` |
+
+## Settings
+
+Open Settings with ⌘, or the last button in the sidebar. The page buttons are in `.settings-nav`. Agents and routines are not here: see Pages.
+
+| Feature | Open it | Selector | UI | Main | Test |
+| --- | --- | --- | --- | --- | --- |
+| CLI sign-in, plan usage, updates | Settings → Subscriptions | `.settings-nav button` text "Subscriptions", `.sub-card` | `renderer/components/Settings.jsx`, `renderer/components/CliUpdate.jsx` | `electron/cli-updates.js` | `test/cli-account.test.js`, `test/cli-updates.test.js` |
+| API keys, spend limit | Settings → Models | `.settings-nav button` text "Models" | `renderer/components/Settings.jsx` | `electron/secrets.js`, `electron/spend.js` | `test/spend.test.js` |
+| Local models and engine | Settings → Models → On this Mac | `.local-engine` | `renderer/components/LocalModels.jsx` | `electron/llama.js` | `test/llama.test.js` |
+| MCP connectors | Settings → Connectors | `.settings-nav button` text "Connectors" | `renderer/components/Settings.jsx` | `electron/mcp.js` | `test/mcp-auth.test.js` |
+| Theme, shortcut, privacy, engineers | Settings → General | `.settings-nav button` text "General", `.shortcut-row` | `renderer/components/Settings.jsx` | `electron/desktop.js` | `test/desktop.test.js`, `test/privacy.test.js` |
+
+## Shared parts
+
+| Feature | Open it | Selector | UI | Main | Test |
+| --- | --- | --- | --- | --- | --- |
+| Dialogs (name, confirm) | Any rename or delete | `.dialog`, `.dialog-title` | `renderer/components/Dialog.jsx` | none | `scripts/smoke.cjs` |
+| Focus and modal keys | Tab, Escape, arrow keys | `.overlay` | `renderer/components/useTopLayer.js`, `renderer/focus.js` | none | `scripts/smoke.cjs` |
+| VoiceOver announcements | Automatic | `.announcer` | `renderer/components/Announcer.jsx` | none | `scripts/smoke.cjs` |
+| Orin mark | Home and empty states | `.empty-mark` | `renderer/components/Mark.jsx` | none | `scripts/smoke.cjs` |
+
+## Menu shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `CmdOrCtrl+,` | Settings |
+| `CmdOrCtrl+N` | New conversation |
+| `CmdOrCtrl+Shift+N` | New window |
+| `CmdOrCtrl+U` | Attach files |
+| `CmdOrCtrl+F` | Find |
+| `CmdOrCtrl+G` | Find next |
+| `CmdOrCtrl+Shift+G` | Find previous |
+| `CmdOrCtrl+\` | Show or hide the sidebar |
+| `CmdOrCtrl+K` | Search conversations |
+| `CmdOrCtrl+D` | New split pane |
+| `CmdOrCtrl+Shift+D` | New split pane below |
+| `CmdOrCtrl+Shift+F` | Focus mode |
+| `Ctrl+Tab` | Next area |
+| `Ctrl+Shift+Tab` | Previous area |

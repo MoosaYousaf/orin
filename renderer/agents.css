@@ -14,3 +14,6 @@
 .agent-rows .row-main .warn { color: var(--warning); }
 .agent-rows .linked-routines { flex: 1 0 100%; padding-inline-start: 16px; box-sizing: border-box; }
 .agent-rows .linked-routines .row { border-inline-start: 1px solid var(--border); padding-inline-start: 12px; }
+.agents-page { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.agents-scroll { flex: 1; min-height: 0; overflow: auto; }
+.agents-body { max-width: 820px; margin: 0 auto; padding: 26px 32px 48px; }

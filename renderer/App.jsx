@@ -18,6 +18,7 @@ const Settings = lazy(() => import('./components/Settings.jsx'));
 // The terminal (xterm.js) loads when the Terminal page first opens.
 const TerminalView = lazy(() => import('./components/TerminalView.jsx'));
 const SkillsPage = lazy(() => import('./components/Skills.jsx'));
+const AgentsPage = lazy(() => import('./components/AgentsPage.jsx'));
 const Market = lazy(() => import('./components/Market.jsx').then(m => ({ default: m.Market })));
 
 const MIN_PANE = 340; // px
@@ -147,7 +148,8 @@ export function App() {
   const market = useStore(s => s.ui.market);
   const sidebar = useStore(s => s.ui.sidebar);
   const skillsPage = useStore(s => s.ui.skillsPage);
-  const panel = useStore(s => !s.ui.skillsPage && (s.ui.panel !== 'artifacts' || s.ui.artifact?.threadId === s.ui.threadId) && s.ui.panel);
+  const agentsPage = useStore(s => s.ui.agentsPage);
+  const panel = useStore(s => !s.ui.skillsPage && !s.ui.agentsPage && (s.ui.panel !== 'artifacts' || s.ui.artifact?.threadId === s.ui.threadId) && s.ui.panel);
   const settings = useStore(s => s.ui.settings);
   const toast = useStore(s => s.toast);
   const focus = useStore(s => s.ui.focus);
@@ -188,7 +190,7 @@ export function App() {
     <div style={artifacts ? { '--artifact-width': size.width + 'px' } : undefined} className={`app ${artifacts ? drawer ? 'artifact-drawer' : 'artifact-split' : ''} ${sidebar && !focus ? '' : 'no-sidebar'} ${panel && !focus && !drawer ? 'with-panel' : ''} ${focus && threadId ? 'focus' : ''}`}>
       {sidebar && !focus ? <Sidebar /> : null}
       <DetailsQuery.Provider value={details}><main className="main" inert={drawer} onWheelCapture={() => { if (restore.current) restore.current.moved = true; }}
-        onPointerDownCapture={() => { if (artifacts && restore.current) restore.current.moved = true; }}>{skillsPage ? <Suspense fallback={null}><SkillsPage /></Suspense> : market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
+        onPointerDownCapture={() => { if (artifacts && restore.current) restore.current.moved = true; }}>{skillsPage ? <Suspense fallback={null}><SkillsPage /></Suspense> : agentsPage ? <Suspense fallback={null}><AgentsPage /></Suspense> : market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
       {panel && !focus ? <SidePanel size={size} /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
       <SkillDraft />

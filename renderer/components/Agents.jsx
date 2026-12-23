@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm, openThread, setUi, errorText } from '../store.js';
+import { useStore, call, askConfirm, openThread, errorText } from '../store.js';
 import { Select } from './Select.jsx';
 
 export const STATES = { queued: 'Queued', starting: 'Starting', running: 'Running', waiting: 'Waiting for you', paused: 'Paused', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', interrupted: 'Interrupted' };
@@ -65,7 +65,6 @@ function LinkedRoutines({ agent, state, workspaces, locked, action }) {
   const threads = useStore(s => s.app.threads);
   const routines = state.routines.filter(r => r.agentId === agent.id);
   if (!routines.length) return null;
-  const open = async id => { setUi({ settings: null }); await openThread(id); };
   return <ul className="rows linked-routines" aria-label={`Routines for ${agent.name}`}>{routines.map(r => {
     const last = state.executions.findLast(e => e.source.id === r.id);
     const live = last && OPEN.includes(last.state);
@@ -78,7 +77,7 @@ function LinkedRoutines({ agent, state, workspaces, locked, action }) {
         {last && <span role="status">{live ? 'Current run' : 'Last run'} · {STATES[last.state]}{last.reason ? ' · ' + last.reason : ''}</span>}
       </div>
       {last?.threadId && threads.some(t => t.id === last.threadId) &&
-        <button className="btn sm" disabled={locked} onClick={() => action(() => open(last.threadId))}>Open run</button>}
+        <button className="btn sm" disabled={locked} onClick={() => action(() => openThread(last.threadId))}>Open run</button>}
       <button className="btn sm" disabled={locked || live || !agent.active || agent.held || r.held || !workspace}
         onClick={() => action(() => call('automation:run', r.id))}>Run now</button>
     </li>;
@@ -148,7 +147,6 @@ export function Agents() {
       </li>;
     })}</ul>
     {state && !state.agents.length && !editing && <p className="muted">No agent profiles yet.</p>}
-    {state && !editing && <button className="btn" disabled={busy} onClick={() => setUi({ settings: 'routines' })}>Manage routines</button>}
     {state && !editing && <button className="btn" disabled={readOnly || busy} onClick={() => setEditing('new')}><Plus size={14} /> Add agent</button>}
   </>;
 }

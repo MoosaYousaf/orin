@@ -1478,12 +1478,11 @@ app.whenReady().then(async () => {
     if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(pendingId)}, { 0: ['Red'] })`) !== false) throw new Error('a settled question accepted a second answer');
     if ((await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending')`)).length) throw new Error('an answered question is still pending');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(askId)})`);
-    // Manage a saved profile through Settings, then remove it before the routine exercise.
-    await click(win, '.sidebar-foot .foot-btn:last-child');
-    await until(win, `!!document.querySelector('.settings-nav')`, 'settings opens for agent profiles');
-    await clickText(win, '.settings-nav button', 'Agents');
-    await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Agents' && [...document.querySelectorAll('.settings-body button')].some(b => b.textContent.includes('Add agent'))`, 'agent settings load');
-    await clickText(win, '.settings-body button', 'Add agent');
+    // Manage a saved profile on the Agents page, then remove it before the routine exercise.
+    const conversation = await win.webContents.executeJavaScript(`document.querySelector('.thread')?.textContent.slice(0, 200)`);
+    await clickText(win, '.sidebar-foot .foot-btn', 'Agents');
+    await until(win, `document.querySelector('.agents-body h2')?.textContent === 'Agents' && [...document.querySelectorAll('.agents-body button')].some(b => b.textContent.includes('Add agent'))`, 'the Agents page loads');
+    await clickText(win, '.agents-body button', 'Add agent');
     const setAgentField = (selector, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await setAgentField('.agent-form input', 'Settings smoke');
     // The keyboard: an arrow opens the list, a letter moves to an option, and Escape closes only the list.
@@ -1494,36 +1493,40 @@ app.whenReady().then(async () => {
     await until(win, `getComputedStyle(document.activeElement).outlineOffset === '-2px' && getComputedStyle(document.activeElement).outlineWidth === '2px'`, 'keyboard focus shows the shared ring');
     await shot(win, '10b-select');
     await key(win, 'Escape');
-    await until(win, `!${openList} && document.activeElement?.dataset.picker === 'Workspace' && !!document.querySelector('.settings .agent-form')`, 'Escape closes only the list and gives the focus back');
+    await until(win, `!${openList} && document.activeElement?.dataset.picker === 'Workspace' && !!document.querySelector('.agents-page .agent-form')`, 'Escape closes only the list and gives the focus back');
     await choose(win, '.agent-form [data-picker="Connection"]', 'Fake API');
     await until(win, `!!document.querySelector('.agent-form [data-picker="Model"]:not(:disabled)')`, 'fake models load for the profile');
     await choose(win, '.agent-form [data-picker="Model"]', 'fake-a');
     await click(win, '.agent-form input[type="checkbox"]');
     await clickText(win, '.agent-form button', 'Save profile');
-    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke' && a.active && a.model === 'fake-a'))`, 'profile created from Settings');
-    await until(win, `!!document.querySelector('.settings-body [title="Edit agent"]') && !document.querySelector('.agent-form')`, 'created profile appears');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke' && a.active && a.model === 'fake-a'))`, 'profile created on the Agents page');
+    await until(win, `!!document.querySelector('.agents-body [title="Edit agent"]') && !document.querySelector('.agent-form')`, 'created profile appears');
     await win.webContents.executeJavaScript(`window.orin.invoke('automation:state').then(s => window.orin.invoke('automation:save', 'agents', s.agents[0].id, { effort: 'high' }))`);
-    await click(win, '.settings-body [title="Edit agent"]');
+    await click(win, '.agents-body [title="Edit agent"]');
     await setAgentField('.agent-form input', 'Settings smoke edited');
     await until(win, `!!document.querySelector('.agent-form .primary:not(:disabled)')`, 'saved model is available for editing');
     await clickText(win, '.agent-form button', 'Save profile');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && a.effort === 'high'))`, 'name-only edit preserves effort');
-    await until(win, `!document.querySelector('.agent-form') && document.querySelector('.settings-body .row strong')?.textContent === 'Settings smoke edited'`, 'edited profile appears');
-    await click(win, '.settings-body [title="Edit agent"]');
+    await until(win, `!document.querySelector('.agent-form') && document.querySelector('.agents-body .row strong')?.textContent === 'Settings smoke edited'`, 'edited profile appears');
+    await click(win, '.agents-body [title="Edit agent"]');
     await until(win, `!!document.querySelector('.agent-form .primary:not(:disabled)')`, 'models loaded for model edit');
     await choose(win, '.agent-form [data-picker="Model"]', 'fake-b');
     await clickText(win, '.agent-form button', 'Save profile');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && a.model === 'fake-b' && a.effort === ''))`, 'model edit clears effort');
     await until(win, `!document.querySelector('.agent-form')`, 'model edit closes');
-    await clickText(win, '.settings-body button', 'Deactivate');
+    await clickText(win, '.agents-body button', 'Deactivate');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && !a.active))`, 'profile deactivated');
-    await until(win, `!!document.querySelector('.settings-body [title="Delete agent"]:not(:disabled)')`, 'profile actions unlock after deactivation');
-    await click(win, '.settings-body [title="Delete agent"]');
+    await until(win, `!!document.querySelector('.agents-body [title="Delete agent"]:not(:disabled)')`, 'profile actions unlock after deactivation');
+    await click(win, '.agents-body [title="Delete agent"]');
     await until(win, `document.querySelector('.dialog-title')?.textContent === 'Delete Settings smoke edited?'`, 'profile deletion asks for confirmation');
     await click(win, '.dialog .btn.danger');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.length === 0)`, 'profile deleted before routine smoke');
-    await click(win, '.settings-close');
-    process.stdout.write('Agent settings smoke passed: create, edit, preserve and clear effort, deactivate, confirm delete.\n');
+    // The page covers the conversation. Its sidebar row is the current page, and the Chat or Code tab goes back.
+    await until(win, `document.querySelector('.sidebar-foot [aria-current="page"]')?.textContent.trim() === 'Agents' && !document.querySelector('.thread')`, 'the sidebar marks the Agents page');
+    await shot(win, '10c-agents');
+    await click(win, '.view-switch [aria-pressed="true"]');
+    await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.slice(0, 200) === ${JSON.stringify(conversation)}`, 'the sidebar tab goes back to the conversation');
+    process.stdout.write('Agents page smoke passed: create, edit, preserve and clear effort, deactivate, confirm delete.\n');
     // A routine runs through the same Runner in its own conversation (electron/automation). Its question waits in main
     // with the execution id, the execution waits, and after the answer it completes. Nothing is saved with a credential.
     const routineRun = await win.webContents.executeJavaScript(`(async () => {
@@ -1534,9 +1537,7 @@ app.whenReady().then(async () => {
     })()`);
     const executionState = `window.orin.invoke('automation:state').then(s => s.executions.find(e => e.id === ${JSON.stringify(routineRun.executionId)}))`;
     await until(win, `${executionState}.then(e => e?.state === 'waiting')`, 'a routine question puts its execution in the waiting state', 10000);
-    await click(win, '.sidebar-foot .foot-btn:last-child');
-    await until(win, `!!document.querySelector('.settings-nav')`, 'settings opens during a run');
-    await clickText(win, '.settings-nav button', 'Agents');
+    await clickText(win, '.sidebar-foot .foot-btn', 'Agents');
     await until(win, `document.querySelector('.linked-routines')?.textContent.includes('Smoke routine') && document.querySelector('.linked-routines [role="status"]')?.textContent.includes('Waiting for you') && [...document.querySelectorAll('.linked-routines button')].some(b => b.textContent === 'Run now' && b.disabled)`, 'agent shows the waiting routine and blocks a duplicate run');
     const routineQuestion = await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending').then(list => list.find(d => d.executionId === ${JSON.stringify(routineRun.executionId)}))`);
     if (!routineQuestion?.expiresAt) throw new Error('the routine question has no execution id or expiry');
@@ -1544,21 +1545,21 @@ app.whenReady().then(async () => {
     await until(win, `${executionState}.then(e => e?.state === 'completed')`, 'the routine execution completes after the answer', 10000);
     await until(win, `document.querySelector('.linked-routines [role="status"]')?.textContent.includes('Completed') && [...document.querySelectorAll('.linked-routines button')].some(b => b.textContent === 'Run now' && !b.disabled)`, 'agent follows completion without a reload');
     await clickText(win, '.linked-routines button', 'Open run');
-    await until(win, `!document.querySelector('.settings') && document.querySelector('.thread')?.textContent.includes('Answer recorded')`, 'agent opens the completed run');
+    await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.includes('Answer recorded')`, 'agent opens the completed run');
     const routineThread = await win.webContents.executeJavaScript(`${executionState}.then(e => window.orin.invoke('thread', e.threadId))`);
     if (routineThread.automation?.routineId !== routineRun.routineId || !JSON.stringify(routineThread.messages).includes('Answer recorded')) throw new Error('the routine conversation is not saved with its reply');
     const automationFile = await win.webContents.executeJavaScript(`window.orin.invoke('automation:export')`);
     if (automationFile.agents.length !== 1 || JSON.stringify(automationFile).includes('sk-smoke')) throw new Error('the automation export is wrong or holds a credential');
-    // Settings → Routines: create, run, answer a pause with Resume, cancel, open the conversation, edit, turn off, delete.
+    // Agents → Routines: create, run, answer a pause with Resume, cancel, open the conversation, edit, turn off, delete.
     {
       const savedRoutine = `window.orin.invoke('automation:state').then(s => s.routines.find(r => r.name.startsWith('Settings routine')))`;
       const inRow = (list, name, label) => `[...([...document.querySelectorAll('.${list} .row')].find(r => r.querySelector('strong')?.textContent === '${name}')?.querySelectorAll('button') || [])].find(b => (b.title || b.textContent) === '${label}' && !b.disabled)`;
       const press = async (list, name, label) => { await until(win, `!!${inRow(list, name, label)}`, `${label} is ready for ${name}`); await win.webContents.executeJavaScript(`${inRow(list, name, label)}.click()`); };
       const runState = (state, label) => until(win, `[...document.querySelectorAll('.run-rows .row')].find(r => r.querySelector('strong').textContent === 'Settings routine')?.querySelector('.status').textContent === '${state}'`, label, 10000);
-      const openRoutines = async () => { await click(win, '.sidebar-foot .foot-btn:last-child'); await until(win, `!!document.querySelector('.settings-nav')`, 'settings opens for routines'); await clickText(win, '.settings-nav button', 'Routines'); await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Routines' && !!document.querySelector('.routine-rows .row')`, 'the Routines page loads'); };
+      const openRoutines = async () => { await clickText(win, '.sidebar-foot .foot-btn', 'Agents'); await clickText(win, '.agents-page .segmented button', 'Routines'); await until(win, `document.querySelector('.agents-body h2')?.textContent === 'Routines' && !!document.querySelector('.routine-rows .row')`, 'the Routines page loads'); };
       await win.webContents.executeJavaScript(`window.orin.invoke('automation:save', 'routines', ${JSON.stringify(routineRun.routineId)}, { enabled: false })`);
       await openRoutines();
-      await clickText(win, '.settings-body button', 'Add routine');
+      await clickText(win, '.agents-body button', 'Add routine');
       await setAgentField('.routine-form input', 'Settings routine');
       await choose(win, '.routine-form [data-picker="Agent"]', 'Smoke agent');
       await until(win, `document.querySelector('.routine-form [data-picker="Workspace"]').textContent.trim() === 'orin'`, 'the routine takes the workspace of its agent');
@@ -1587,7 +1588,7 @@ app.whenReady().then(async () => {
       await runState('Canceled', 'Cancel ends the live run');
       const settingsRunThread = await win.webContents.executeJavaScript(`window.orin.invoke('automation:state').then(s => s.executions.at(-1).threadId)`);
       await press('run-rows', 'Settings routine', 'Open');
-      await until(win, `!document.querySelector('.settings') && document.querySelector('.thread')?.textContent.includes('settings routine colour')`, 'Open shows the conversation of the run');
+      await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.includes('settings routine colour')`, 'Open shows the conversation of the run');
       await openRoutines();
       await press('routine-rows', 'Settings routine', 'Edit routine');
       await until(win, `document.querySelector('.routine-form [data-picker="Day"]')?.textContent.trim() === 'Wednesday'`, 'the form loads the saved schedule');
@@ -1600,9 +1601,10 @@ app.whenReady().then(async () => {
       await click(win, '.dialog .btn.danger');
       await until(win, `${savedRoutine}.then(r => !r)`, 'the routine is deleted');
       await until(win, `[...document.querySelectorAll('.run-rows strong')].some(e => e.textContent === 'Deleted routine')`, 'the run history stays');
-      await click(win, '.settings-close');
+      await click(win, '.view-switch [aria-pressed="true"]');
+      await until(win, `!document.querySelector('.agents-page')`, 'the Agents page closes');
       await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(settingsRunThread)})`);
-      process.stdout.write('Routine settings smoke passed: create, validate, next time, pause, resume, cancel, open, edit, turn off, delete.\n');
+      process.stdout.write('Routines page smoke passed: create, validate, next time, pause, resume, cancel, open, edit, turn off, delete.\n');
     }
     await win.webContents.executeJavaScript(`(async () => {
       await window.orin.invoke('thread:delete', ${JSON.stringify(routineThread.id)});

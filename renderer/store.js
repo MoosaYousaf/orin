@@ -20,8 +20,9 @@ let state = {
   approvals: [], // approval requests and model questions; questions carry `questions`
   // panes: the thread IDs (or null for empty slots) in the current layout; threadId is the active pane.
   // layout: preset id from layouts.mjs. cols/rows: track fractions.
+  // agentsPage: the open part of the Agents page, 'agents' or 'routines'. It covers the conversation, as skillsPage does.
   // terminal: the Terminal page is open. tabs: the page each sidebar tab (chat, code) showed last.
-  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
+  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
   runs: {}, // planner run id -> run (electron/planner.js view)
@@ -121,7 +122,7 @@ function show(id, split = false, prefer = 'cols') {
   // A thread of the other tab starts a new layout there; the tab it leaves keeps its page.
   const next = leaving ? { layout: 'single', panes: [id] } : nextFor(id, split, prefer);
   const axes = next.layout === state.ui.layout && !leaving ? { cols: state.ui.cols, rows: state.ui.rows } : resetAxes(next.layout);
-  setUi({ threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null, ...next, ...axes,
+  setUi({ threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, searchTarget: null, ...next, ...axes,
     workspaceId: workspace?.id ?? state.ui.workspaceId, view, tabs: leaving ? remembered() : state.ui.tabs });
 }
 
@@ -133,7 +134,7 @@ const remembered = () => {
 // Switching tabs opens the page the tab showed last. A tab that showed nothing yet opens its newest conversation.
 export function switchView(next) {
   const { ui, app } = state;
-  if (next === ui.view) return setUi({ skillsPage: null });
+  if (next === ui.view) return setUi({ skillsPage: null, agentsPage: null });
   const tabs = remembered();
   const saved = tabs[next];
   const exists = id => app.threads.some(t => t.id === id);
@@ -155,13 +156,14 @@ export function switchView(next) {
     const newest = app.threads.filter(t => !t.provisional && inTab(app.workspaces.find(w => w.id === t.workspaceId))).toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
     if (newest) Object.assign(page, { threadId: newest.id, panes: [newest.id], layout: 'single', cols: [1], rows: [1], workspaceId: newest.workspaceId });
   }
-  setUi({ view: next, workspaceId, market: false, skillsPage: null, ...page, tabs });
+  setUi({ view: next, workspaceId, market: false, skillsPage: null, agentsPage: null, ...page, tabs });
   if (page.threadId) loadThread(page.threadId).catch(toast);
 }
-export const openSkills = (workspaceId, tab = 'mine') => setUi({ skillsTab: tab, skillsPage: workspaceId || state.ui.workspaceId || state.app.workspaces[0]?.id || true, settings: null });
-export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, skillsPage: null, workspaceId: id, ...emptyPanes() });
-export const openTerminal = () => setUi({ skillsPage: null, terminal: true, threadId: null, projectId: null, market: false, ...emptyPanes() });
-export const openMarket = tab => setUi({ skillsPage: null, market: true, terminal: false, threadId: null, projectId: null, ...emptyPanes(), ...(typeof tab === 'string' ? { marketTab: tab } : {}) });
+export const openSkills = (workspaceId, tab = 'mine') => setUi({ skillsTab: tab, skillsPage: workspaceId || state.ui.workspaceId || state.app.workspaces[0]?.id || true, agentsPage: null, settings: null });
+export const openAgents = (part = 'agents') => setUi({ agentsPage: part, skillsPage: null, settings: null });
+export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, workspaceId: id, ...emptyPanes() });
+export const openTerminal = () => setUi({ skillsPage: null, agentsPage: null, terminal: true, threadId: null, projectId: null, market: false, ...emptyPanes() });
+export const openMarket = tab => setUi({ skillsPage: null, agentsPage: null, market: true, terminal: false, threadId: null, projectId: null, ...emptyPanes(), ...(typeof tab === 'string' ? { marketTab: tab } : {}) });
 export async function openThread(id) {
   show(id);
   await loadThread(id);
@@ -224,7 +226,7 @@ export async function fillSlot(index, id) {
   if (panes.includes(id)) { focusPane(id); await loadThread(id); return; }
   if (index < 0 || index >= panes.length) { await openThread(id); return; }
   const next = panes.map((p, i) => (i === index ? id : p));
-  setUi({ panes: next, pending: { ...state.ui.pending, [index]: undefined }, workspaceId: workspaceOf(id), threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null });
+  setUi({ panes: next, pending: { ...state.ui.pending, [index]: undefined }, workspaceId: workspaceOf(id), threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, searchTarget: null });
   await loadThread(id);
 }
 export function closeSlot(index) {
@@ -278,7 +280,7 @@ export async function newThread(workspaceId, { split = false, prefer = 'cols', s
   if (slot !== null && (state.ui.replacements?.[slot] !== token || state.ui.panes[slot] !== previous || state.ui.layout !== ui.layout)) return thread;
   if (slot !== null && slot >= 0 && slot < state.ui.panes.length) {
     const panes = state.ui.panes.map((p, i) => (i === slot ? thread.id : p));
-    setUi({ panes, pending: { ...state.ui.pending, [slot]: undefined }, workspaceId, threadId: thread.id, projectId: null, terminal: false, market: false, skillsPage: null, searchTarget: null });
+    setUi({ panes, pending: { ...state.ui.pending, [slot]: undefined }, workspaceId, threadId: thread.id, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, searchTarget: null });
   } else {
     show(thread.id, split, prefer);
   }

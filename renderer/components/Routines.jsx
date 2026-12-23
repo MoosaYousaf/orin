@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm, openThread, setUi, errorText } from '../store.js';
+import { useStore, call, askConfirm, openThread, openAgents, errorText } from '../store.js';
 import { OPEN, STATES } from './Agents.jsx';
 import { Select } from './Select.jsx';
 
@@ -68,7 +68,7 @@ function RoutineForm({ initial, advancedSchedule, canSchedule, routines, agents,
       const next = agents.find(a => a.id === agentId);
       setForm(f => ({ ...f, agentId, workspaceId: f.workspaceId || (workspaces.some(w => w.id === next?.workspaceId) ? next.workspaceId : '') }));
     }} /></label>
-    {agent && !agent.active && <p className="hint warn">This agent is inactive. Activate it in Settings → Agents, or the routine cannot run.</p>}
+    {agent && !agent.active && <p className="hint warn">This agent is inactive. Activate it on the Agents page, or the routine cannot run.</p>}
     {danger && <p className="hint warn">This agent has full access. Its runs change files and run commands without asking you.</p>}
     <label className="field"><span>Workspace</span><Select label="Workspace" value={form.workspaceId} placeholder="Choose a workspace" options={workspaces.map(w => [w.id, w.name])} onPick={set('workspaceId')} /></label>
     <label className="field"><span>Task</span><textarea aria-label="Task" rows={5} maxLength={20000} value={form.prompt} onChange={field('prompt')} placeholder="What the agent does in each run" /></label>
@@ -120,7 +120,6 @@ export function Routines() {
     setBusy(true); setError('');
     try { await fn(); await refresh(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
-  const open = async threadId => { setUi({ settings: null }); await openThread(threadId); };
   if (!state) return <><h2>Routines</h2>{error && <p className="hint warn" role="alert">{error}</p>}</>;
 
   const canSchedule = !!advancedSchedule && state.advancedScheduling === true;
@@ -166,7 +165,7 @@ export function Routines() {
         <button className="icon-btn sm" title="Delete routine" aria-label={`Delete ${routine.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${routine.name}?`, message: `This deletes the routine${active ? ' and cancels its open run' : ''}. Its conversations stay.`, confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'routines', routine.id); })}><Trash2 size={13} /></button>
       </li>;
     })}</ul>
-    {!state.agents.length ? <p className="muted">A routine needs an agent. <button className="link" onClick={() => setUi({ settings: 'agents' })}>Add an agent first</button></p>
+    {!state.agents.length ? <p className="muted">A routine needs an agent. <button className="link" onClick={() => openAgents()}>Add an agent first</button></p>
       : !state.routines.length && !editing ? <p className="muted">No routines yet.</p> : null}
     {!editing && state.agents.length ? <button className="btn" disabled={readOnly || busy} onClick={() => setEditing('new')}><Plus size={14} /> Add routine</button> : null}
     {recent.length ? <>
@@ -174,7 +173,7 @@ export function Routines() {
       <ul className="rows agent-rows run-rows">{recent.map(e => <li className="row" key={e.id}>
         <div className="row-main"><strong>{state.routines.find(r => r.id === e.source.id)?.name || 'Deleted routine'}</strong><span>{when(e.startedAt || e.createdAt)} · {e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? summary({ ...e.trigger.event, kind: 'event' }) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand'}{e.reason ? ` · ${e.reason}` : e.state === 'queued' ? ' · Starts when its workspace and connection are free' : ''}</span></div>
         <span className={`status ${e.state === 'completed' ? 'ok' : 'off'}`}><i />{STATES[e.state]}</span>
-        {e.threadId && threads.some(t => t.id === e.threadId) ? <button className="btn sm" onClick={() => open(e.threadId)}>Open</button> : null}
+        {e.threadId && threads.some(t => t.id === e.threadId) ? <button className="btn sm" onClick={() => openThread(e.threadId)}>Open</button> : null}
         {state.workflowRecovery && ['failed', 'interrupted'].includes(e.state) &&
           state.routines.some(r => r.id === e.source.id && r.workspaceId === e.workspaceId && !problem(r)) &&
           !newest.some(other => other.source.id === e.source.id && isOpen(other)) && <>

@@ -22,7 +22,7 @@ export function selection(ui, threadId, block, live = false, automatic = false) 
 export function artifactStream(threadId) {
   const readers = new Map(), seen = new Set();
   return (ui, parts, saved = null) => {
-    const active = ui.threadId === threadId && !ui.skillsPage && !ui.focus;
+    const active = ui.threadId === threadId && !ui.skillsPage && !ui.agentsPage && !ui.focus;
     const current = ui.artifact?.threadId === threadId && ui.artifact.live ? ui.artifact : null;
     // Follow new artifacts only while the panel is still following this reply.
     // A manual selection, another tool or a pinned Code view takes precedence.

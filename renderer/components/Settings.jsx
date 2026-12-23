@@ -1,10 +1,8 @@
-import { Agents } from './Agents.jsx';
-import { Routines } from './Routines.jsx';
 import { AdvancedSkills } from './Skills.jsx';
 import { Component, useEffect, useRef, useState } from 'react';
 import { useModal } from '../focus.js';
 import { settingsPages } from '../extensions/index.js';
-import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, LogOut, BookOpen, CalendarClock } from 'lucide-react';
+import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, LogOut, BookOpen } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askConfirm, errorText } from '../store.js';
 import { routeIcon } from './ModelPicker.jsx';
 import { LocalModels } from './LocalModels.jsx';
@@ -16,8 +14,6 @@ import { Select } from './Select.jsx';
 const sections = [
   { id: 'subscriptions', label: 'Subscriptions', icon: Terminal },
   { id: 'models', label: 'Models', icon: Cpu },
-  { id: 'agents', label: 'Agents', icon: Cpu },
-  { id: 'routines', label: 'Routines', icon: CalendarClock },
   { id: 'connectors', label: 'Connectors', icon: Plug },
   { id: 'skills', label: 'Skills', icon: BookOpen },
   { id: 'general', label: 'General', icon: SlidersHorizontal }
@@ -461,7 +457,7 @@ export default function Settings() {
         </nav>
         <div className="settings-body">
           <button className="icon-btn settings-close" title="Close (Esc)" aria-label="Close Settings" onClick={close}><X size={16} /></button>
-          {Page ? <ExtensionPage key={section}><Page /></ExtensionPage> : section === 'agents' ? <Agents /> : section === 'routines' ? <Routines /> : section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
+          {Page ? <ExtensionPage key={section}><Page /></ExtensionPage> : section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
         </div>
       </div>
     </div>

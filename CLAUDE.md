@@ -1,6 +1,6 @@
 # Orin
 
-Desktop harness for any LLM (CLI subscriptions, API keys, local models, MCP). Electron 43.10.1 (pinned for macOS 12) + React/Vite renderer. Before you edit an area, read its section in `docs/ARCHITECTURE.md` (list them with `grep -n '^#'`). The module map at the top shows where each part is. Do not read the whole file.
+Desktop harness for any LLM (CLI subscriptions, API keys, local models, MCP). Electron 43.10.1 (pinned for macOS 12) + React/Vite renderer. Before you edit an area, read its section in `docs/ARCHITECTURE.md` (list them with `grep -n '^#'`). The module map at the top shows where each part is. Do not read the whole file. To find a feature in the UI, its selectors, and its test, use `docs/FEATURE_MAP.md`.
 
 Work that can start now is in `docs/BACKLOG.md` (with a loop protocol for `/loop`). Plans that need decisions are in `docs/ROADMAP.md`.
 
