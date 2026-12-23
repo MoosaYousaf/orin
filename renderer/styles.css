@@ -210,6 +210,8 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .rewind-menu button span, .rewind-note { font-size: 11.5px; font-weight: 400; color: var(--text-3); }
 .rewind-note { padding: 7px 9px; }
 .msg-action:hover { color: var(--text); background: var(--hover); }
+/* The time a reply took stays at its end, where the live timer was. */
+.msg-time { align-self: center; margin: 4px 6px 0; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .msg-meta { font-size: 11.5px; color: var(--text-3); margin-bottom: 6px; }
 .msg-error > span { flex: 1; min-width: 0; }
 .msg-error-action { margin-left: auto; }

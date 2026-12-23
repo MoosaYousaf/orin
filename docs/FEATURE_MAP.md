@@ -80,6 +80,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Plan usage ring | Hover the ring in the composer | `.usage-ring`, `.usage-card` | `renderer/limits.js` | `electron/limits.js` | `test/limits.test.js` |
 | Replies, tools, thinking | Read a reply | `.msg.assistant`, `.activity`, `.tool-head` | `renderer/components/Message.jsx` | `electron/draft.js` | `test/core.test.js` |
 | Tool approval, model question | Appears in the reply | `[aria-label="Tool approval"]`, `[aria-label="Questions from the model"]` | `renderer/components/Message.jsx` | `electron/pending-decisions.js` | `test/pending-decisions.test.js` |
+| Time worked | At the end of a finished reply | `.msg-time` | `renderer/components/Message.jsx` | `electron/runner.js` | `test/api.test.js` |
 | Edit, rewind, branch | Hover your message | `.msg-action`, `[aria-label="Edit message"]`, `.rewind-menu` | `renderer/components/Message.jsx` | `electron/git.js` | `test/core.test.js` |
 | File cards and viewer | Click a file | `.file-card`, `.viewer` | `renderer/components/Files.jsx`, `renderer/components/Viewer.jsx` | `electron/files.js` | `test/files.test.js` |
 | Links and controls in replies | Click a link in a reply | `.prose` | `renderer/components/ReplyLink.jsx`, `renderer/components/VisualFrame.jsx` | `electron/visuals.js` | `test/reply-links.test.js`, `test/visuals.test.js` |

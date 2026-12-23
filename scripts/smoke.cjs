@@ -1568,6 +1568,14 @@ app.whenReady().then(async () => {
     await clickText(win, '.question-option', 'Blue');
     await clickText(win, '.question .btn', 'Send answers');
     await until(win, `[...document.querySelectorAll('.msg.assistant')].some(m => m.textContent.includes('Answer recorded') && m.textContent.includes('Blue'))`, 'the run continues with the answer');
+    // The time stays at the end of a finished reply, also in focus mode, after the live timer is gone.
+    const worked = `!document.querySelector('.activity-time') && (e => !!e && /^Worked for (\\d+s|\\d+m \\d\\ds)$/.test(e.textContent) && e.offsetHeight > 0 && getComputedStyle(e).opacity === '1')([...document.querySelectorAll('.msg.assistant .msg-time')].at(-1))`;
+    await until(win, worked, 'a finished reply shows the time it took');
+    await shot(win, '10-time');
+    await click(win, '.top-actions [title="Focus mode (⇧⌘F)"]');
+    await until(win, `!!document.querySelector('.app.focus') && ${worked}`, 'focus mode shows the time too');
+    await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await until(win, `!document.querySelector('.app.focus')`, 'Escape leaves focus mode after the time check');
     if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(pendingId)}, { 0: ['Red'] })`) !== false) throw new Error('a settled question accepted a second answer');
     if ((await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending')`)).length) throw new Error('an answered question is still pending');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(askId)})`);

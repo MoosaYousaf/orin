@@ -338,7 +338,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, mo
   return (
     <article className="msg assistant" data-message-id={message.id}>
       {message.woke ? <div className="msg-note">{message.woke.checkIn ? 'Check-in: background tasks still run after 30 quiet minutes.' : message.woke.notices?.length ? message.woke.notices.join(' · ') : 'A background task ended.'}</div> : null}
-      <div className="msg-meta">{modelLabel}{message.route?.effort ? ` · ${message.route.effort}` : ''}{message.duration ? ` · ${elapsed(message.duration)}` : ''}{message.stopped ? ' · stopped' : ''}
+      <div className="msg-meta">{modelLabel}{message.route?.effort ? ` · ${message.route.effort}` : ''}{message.stopped ? ' · stopped' : ''}
         {message.route ? <span className="msg-route" title={ROUTE_BY[message.route.by]}> · Overseer: {message.route.reason}</span> : null}</div>
       <Parts parts={message.parts} artifacts={!message.stopped && !message.error}
         messageIndex={message.role === 'assistant' && !message.compact ? messageIndex : null}
@@ -352,8 +352,10 @@ export const Message = memo(function Message({ message, messageIndex, thread, mo
       {message.usedSkills?.length > 0 && <div className="msg-note">Used {message.usedSkills.length === 1 ? 'skill' : 'skills'} · {message.usedSkills.map(s => s.name + (s.inferred ? ' (inferred)' : '')).join(', ')}</div>}
       {message.compact ? <div className="msg-note">Earlier turns are summarized. From here the model sees this summary and the turns after it.</div> : null}
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}
-      {textOf(message) ? <div className="msg-actions start"><CopyAction message={message} /><DownloadAction message={message} />
-        {thread && !busy && !message.error && <Action label="Save as skill" onClick={() => saveAsSkill(thread, message.id)}><BookPlus size={14} /></Action>}</div> : null}
+      {textOf(message) || message.duration ? <div className="msg-actions start">
+        {message.duration ? <span className="msg-time">Worked for {elapsed(Math.max(1000, message.duration))}</span> : null}
+        {textOf(message) ? <><CopyAction message={message} /><DownloadAction message={message} />
+          {thread && !busy && !message.error && <Action label="Save as skill" onClick={() => saveAsSkill(thread, message.id)}><BookPlus size={14} /></Action>}</> : null}</div> : null}
     </article>
   );
 });
