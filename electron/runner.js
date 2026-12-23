@@ -50,8 +50,8 @@ const FILE_OUTPUT = [
   'For ordinary file requests, including splitting scripts, deliver each complete file immediately with its original extension (.pine for Pine Script). For a named fence use one fenced code block per file, for example ```pinescript KeyLevels.pine. For pasteable messages or short notes use an unnamed text fence and do not save a file.'
 ].join('\n');
 
-function outputInstructions({ cli, planner, writeFile, compact }) {
-  if (planner) return [PLANNER_PROMPT, cli === 'codex' && CODEX_PLANNER_RULE].filter(Boolean).join('\n\n');
+function outputInstructions({ cli, planner, rules, writeFile, compact }) {
+  if (planner) return [PLANNER_PROMPT, rules, cli === 'codex' && CODEX_PLANNER_RULE].filter(Boolean).join('\n\n');
   if (compact) return '';
   return FILE_OUTPUT + '\n' + (writeFile
     ? 'Prefer orin__write_file for ordinary file downloads unless the user requests fences. After success describe the file briefly. Never repeat it or use this tool for visual or artifact fences.'
@@ -372,7 +372,7 @@ class Runner {
           plannerServer = await this.planner.connector(await this.planner.ensure(threadId), { codex: codexPlanner });
           common.thread = thread = claude ? { ...thread, tools: PLANNER_TOOLS, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
-        const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, compact: compact != null });
+        const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, compact: compact != null });
         const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};
         if (isolatedId) common.thread = { ...thread, id: isolatedId, ephemeral: true, sessionId: null, catchUp: null, replay: history.length > 0 };
         const native = claude || preset.cli === 'codex' || preset.cli === 'agy' || (preset.cli === 'copilot' && thread.mode === 'ask');
@@ -410,7 +410,7 @@ class Runner {
           ? await this.skills.api(workspace, { usage: draft.skillUsage, route: target.route, target, requested: options.requested, explicit: selected, automatic, window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
         const tools = compact != null ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
         const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
-        const instructions = outputInstructions({ planner: thread.planner, writeFile: tools.includes(WRITE_TOOL), compact: compact != null });
+        const instructions = outputInstructions({ planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, writeFile: tools.includes(WRITE_TOOL), compact: compact != null });
         const system = [instructions, this.store.data.preferences.systemPrompt, ...(thread.planner ? [] : [project?.instructions, skillSet?.catalog])].filter(Boolean).join('\n\n');
         const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, reference: project?.reference || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.

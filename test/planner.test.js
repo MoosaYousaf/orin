@@ -407,23 +407,23 @@ test('planner: ledger resolves legacy tiers lazily and tolerates a missing runne
 });
 
 // A planner with a real repository and MCP server, and an engineer that the test ends by hand.
-async function heldEngineer(t) {
+async function heldEngineer(t, { policy, cli = null } = {}) {
   const { startRun } = require('../electron/worktree');
   const repo = tmp('orin-wait-repo-'), dir = tmp('orin-wait-run-');
   sh(repo, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(repo, 'base'), 'base');
   sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'base');
   const threads = [{ id: 'planner', connectionId: 'planner', model: 'p', mode: 'auto' }];
-  const store = { data: { preferences: { overseer: {} }, threads }, thread: id => threads.find(x => x.id === id), addThread: (_, x) => { const thread = { ...x, id: `engineer-${threads.length}` }; threads.push(thread); return thread; } };
-  const candidate = { connectionId: 'engineer', cli: null, model: 'fast', tier: 'fast', label: 'Fast' };
-  const engineer = { stops: 0, starts: 0, end: null };
+  const store = { data: { preferences: { overseer: { allowUnknownUsage: true } }, threads }, thread: id => threads.find(x => x.id === id), addThread: (_, x) => { const thread = { ...x, id: `engineer-${threads.length}` }; threads.push(thread); return thread; } };
+  const candidate = { connectionId: 'engineer', cli, model: 'fast', tier: 'fast', label: 'Fast' };
+  const engineer = { stops: 0, starts: 0, end: null, jobs: new Map() }; // jobs: thread id -> its own end
   const runner = {
     overseerCandidates: () => [candidate], resolve: () => ({ preset: {} }), setThreadSettings() {},
-    start: () => { engineer.starts++; engineer.ended = new Promise(resolve => { engineer.end = resolve; }); },
-    done: () => engineer.ended,
-    stop: () => { engineer.stops++; engineer.end({ stopped: true, parts: [{ type: 'text', text: 'partial' }] }); }
+    start: id => { engineer.starts++; const job = {}; job.ended = new Promise(resolve => { job.end = resolve; }); engineer.jobs.set(id, job); engineer.end = job.end; },
+    done: id => engineer.jobs.get(id).ended,
+    stop: id => { engineer.stops++; engineer.jobs.get(id).end({ stopped: true, parts: [{ type: 'text', text: 'partial' }] }); }
   };
-  const planner = new Planner({ store, runner, dir });
+  const planner = new Planner({ store, runner, dir, policy });
   planner.waitMs = 60;
   const run = { id: 'held', dir: path.join(dir, 'held'), threadId: 'planner', workspaceId: 'w', token: 'a'.repeat(48), state: 'running', createdAt: 1, ...await startRun(repo, path.join(dir, 'held', 'work'), 'held'),
     plan: '', start: {}, tasks: [], used: { top: 0, plannerRead: 0 }, limits: { top: 1, week: 20, dispatches: 5, engineerMinutes: 1, plannerRead: 1000 } };
@@ -433,8 +433,9 @@ async function heldEngineer(t) {
     headers: { Authorization: `Bearer ${run.token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
   const call = async (name, args) => { const { result } = await (await post(name, args)).json(); return { text: result.content[0].text, isError: !!result.isError }; };
-  t.after(() => { planner.close(); for (const d of [repo, dir]) fs.rmSync(d, { recursive: true, force: true }); });
-  return { planner, run, engineer, post, call, dir };
+  // An engineer that still works would use its worktree after the folders are gone.
+  t.after(async () => { planner.close(); const left = planner.working(run); planner.endTurn(run); await Promise.all(left.map(w => w.ended)); for (const d of [repo, dir]) fs.rmSync(d, { recursive: true, force: true }); });
+  return { planner, run, engineer, runner, candidate, post, call, dir };
 }
 const until = async check => { for (let i = 0; i < 500; i++) { if (check()) return; await new Promise(r => setTimeout(r, 10)); } assert.fail('timed out'); };
 const TASK = { title: 'Fix', task: 'x', strength: 'fast', files: ['src/'] };
@@ -489,7 +490,7 @@ test('planner: the end of the reply stops the engineer, saves its work, and refu
   const { run, engineer, planner, post, call, dir } = await heldEngineer(t);
   await call('dispatch', TASK);
   fs.writeFileSync(path.join(run.tasks[0].worktree, 'part.txt'), 'part\n');
-  const { ended } = planner.live.get(run.id);
+  const [{ ended }] = planner.working(run);
   planner.replyEnded('another conversation');
   assert.equal(engineer.stops, 0);
   planner.replyEnded('planner');
@@ -516,4 +517,159 @@ test('planner: the end of the reply stops the engineer, saves its work, and refu
   // Orin quit while an engineer worked: the task is not shown as running after the restart.
   fs.writeFileSync(path.join(run.dir, 'run.json'), JSON.stringify({ ...run, tasks: [{ ...run.tasks[0], status: 'running' }] }));
   assert.equal(new Planner({ dir }).runs.get('held').tasks[0].status, 'stopped');
+});
+
+// A bundled policy decides what may run side by side; Orin's own limits and guards stay in the planner.
+const lanes = max => () => ({ prompt: 'Independent tasks can run at the same time.', admit: ({ working }) => (working.length >= max ? `All ${max} lanes are busy.` : '') });
+const PARALLEL = n => ({ title: `Part ${n}`, task: 'x', strength: 'fast', files: [`part${n}/`], parallel: true });
+const write = (task, file) => { fs.mkdirSync(path.dirname(path.join(task.worktree, file)), { recursive: true }); fs.writeFileSync(path.join(task.worktree, file), `${file}\n`); };
+const report = text => ({ parts: [{ type: 'text', text }] });
+
+test('planner: without a policy a run keeps one engineer and has no parallel option', async t => {
+  const { planner, run, call } = await heldEngineer(t, { cli: 'codex' });
+  const api = await planner.apiTools(run);
+  assert.equal(api.tools.find(x => x.name === 'dispatch').inputSchema.properties.parallel, undefined);
+  await api.close();
+  assert.match((await call('dispatch', PARALLEL(1))).text, /still runs/, 'the option is ignored');
+  assert.match((await call('dispatch', PARALLEL(2))).text, /already working/);
+});
+
+test('planner: a policy lets independent engineers work at once, and each ends, merges, and stops on its own', async t => {
+  const { planner, run, engineer, runner, call } = await heldEngineer(t, { cli: 'codex', policy: lanes(3) });
+  planner.waitMs = 60000; // a parallel dispatch must not wait for its engineer
+  const started = await Promise.all([1, 2, 3].map(n => call('dispatch', PARALLEL(n))));
+  assert.deepEqual(started.map(x => x.isError), [false, false, false]);
+  assert.match(started[0].text, /^Task 1 \(Fast\) started\./);
+  assert.deepEqual(run.tasks.map(x => [x.n, x.title, x.status]), [[1, 'Part 1', 'running'], [2, 'Part 2', 'running'], [3, 'Part 3', 'running']]);
+  assert.equal(new Set(run.tasks.map(x => x.worktree)).size, 3);
+  const fourth = await call('dispatch', PARALLEL(4));
+  assert.equal(fourth.isError, true);
+  assert.match(fourth.text, /All 3 lanes are busy/);
+  assert.match((await call('dispatch', { ...PARALLEL(1), followup_of: 1 })).text, /Task 1 still runs/);
+  assert.equal(run.tasks.length, 3);
+
+  const [one, two, three] = run.tasks;
+  for (const task of run.tasks) write(task, `part${task.n}/a.txt`);
+  engineer.jobs.get(two.threadId).end(report('second is ready'));
+  assert.match((await call('wait')).text, /^Task 2 \(Fast\): done[\s\S]*second is ready[\s\S]*part2\/a\.txt/, 'the first one to end answers');
+  assert.match((await call('merge', { task: 2 })).text, /Task 2 merged/);
+  assert.match((await call('merge', { task: 1 })).text, /still runs/);
+  assert.match((await call('finish', { summary: 's' })).text, /still works/);
+
+  runner.stop(one.threadId);
+  assert.match((await call('wait')).text, /^Task 1 \(Fast\): stopped/);
+  assert.equal(three.status, 'running', 'one stopped engineer leaves the others working');
+  engineer.jobs.get(three.threadId).end(report('third is ready'));
+  assert.match((await call('wait')).text, /^Task 3 \(Fast\): done/);
+  assert.match((await call('merge', { task: 3 })).text, /Task 3 merged/);
+  assert.match((await call('finish', { summary: 'done' })).text, /Run finished/);
+  assert.match(run.result.stat, /part2\/a\.txt[\s\S]*part3\/a\.txt/);
+  assert.doesNotMatch(run.result.stat, /part1/);
+});
+
+test('planner: wait gives each result that no call returned yet before it repeats one', async t => {
+  const { planner, run, engineer, call } = await heldEngineer(t, { cli: 'codex', policy: lanes(3) });
+  for (const n of [1, 2]) await call('dispatch', PARALLEL(n));
+  const ends = planner.working(run).map(w => w.ended);
+  for (const task of run.tasks) engineer.jobs.get(task.threadId).end(report(`report ${task.n}`));
+  await Promise.all(ends);
+  const seen = [(await call('wait')).text, (await call('wait')).text].map(x => x.match(/report \d/)[0]);
+  assert.deepEqual(seen.sort(), ['report 1', 'report 2']);
+});
+
+test('planner: the end of the reply stops every engineer, saves their work, and refuses queued starts', async t => {
+  const { planner, run, engineer, call } = await heldEngineer(t, { cli: 'codex', policy: lanes(3) });
+  for (const n of [1, 2]) { await call('dispatch', PARALLEL(n)); write(run.tasks[n - 1], `part${n}/a.txt`); }
+  const ends = planner.working(run).map(w => w.ended);
+  const queued = [planner.dispatch(run, PARALLEL(3)), planner.dispatch(run, PARALLEL(4))];
+  planner.replyEnded('planner');
+  for (const start of queued) await assert.rejects(start, /stopped before the engineer started/);
+  await Promise.all(ends);
+  assert.equal(engineer.stops, 2);
+  assert.deepEqual(run.tasks.map(x => [x.status, !!x.commit]), [['stopped', true], ['stopped', true]]);
+  assert.equal(planner.working(run).length, 0);
+});
+
+test('planner: discard stops every engineer and removes their worktrees', async t => {
+  const { planner, run, engineer, call } = await heldEngineer(t, { cli: 'codex', policy: lanes(3) });
+  for (const n of [1, 2]) await call('dispatch', PARALLEL(n));
+  const gone = planner.discard(run.id);
+  await assert.rejects(planner.dispatch(run, PARALLEL(3)), /stopped before the engineer started/, 'nothing starts while the run goes away');
+  await gone;
+  assert.equal(engineer.stops, 2);
+  assert.equal(run.tasks.length, 2);
+  assert.ok(run.tasks.every(x => !fs.existsSync(x.worktree)));
+});
+
+test('planner: merges asked for at the same time run one after the other', async t => {
+  const { run, engineer, planner, call } = await heldEngineer(t, { cli: 'codex', policy: lanes(3) });
+  for (const n of [1, 2, 3]) { await call('dispatch', PARALLEL(n)); write(run.tasks[n - 1], `part${n}/a.txt`); }
+  const ends = planner.working(run).map(w => w.ended);
+  for (const job of engineer.jobs.values()) job.end(report('ready'));
+  await Promise.all(ends);
+  const merged = [1, 2, 3].map(n => call('merge', { task: n }));
+  const finished = call('finish', { summary: 'done' });
+  assert.deepEqual((await Promise.all(merged)).map(x => x.text.split('\n')[0]), ['Task 1 merged.', 'Task 2 merged.', 'Task 3 merged.']);
+  assert.match((await finished).text, /Run finished/);
+  assert.match(run.result.stat, /3 files changed/, 'finish waits for the merges before it');
+});
+
+test('planner: losing the policy keeps running engineers and refuses another one', async t => {
+  let on = true;
+  const { planner, run, engineer, call } = await heldEngineer(t, { cli: 'codex', policy: () => (on ? lanes(3)() : null) });
+  for (const n of [1, 2]) await call('dispatch', PARALLEL(n));
+  on = false;
+  assert.match((await call('dispatch', PARALLEL(3))).text, /already working/);
+  assert.equal(engineer.stops, 0);
+  assert.equal(planner.working(run).length, 2);
+});
+
+test('planner: the policy sees work in other runs, and only CLI engineers work beside another one', async t => {
+  const asked = [];
+  const { planner, run, candidate, call } = await heldEngineer(t, { cli: 'codex', policy: () => ({ prompt: '', admit: x => { asked.push(x); return ''; } }) });
+  planner.live.set('elsewhere', { run: 'other', task: 1, threadId: 'elsewhere', ended: Promise.resolve() });
+  await call('dispatch', PARALLEL(1));
+  assert.deepEqual(asked[0], { files: ['part1/'], working: [], total: 1 });
+  candidate.cli = null; // an API or local model gets no file or shell tools
+  assert.match((await call('dispatch', PARALLEL(2))).text, /No eligible engineer/);
+  assert.deepEqual(asked[1], { files: ['part2/'], working: [{ n: 1, title: 'Part 1', files: ['part1/'] }], total: 2 });
+  assert.equal(run.tasks.length, 1);
+  planner.live.delete('elsewhere');
+});
+
+test('planner: two engineer processes work at the same time and both results reach the run branch', async t => {
+  const home = tmp('orin-parallel-home-'), bin = path.join(home, '.local/bin'), repo = tmp('orin-parallel-repo-'), meet = tmp('orin-parallel-meet-');
+  const saved = Object.fromEntries(['HOME', 'FAKE_ORIN_ROOT', 'FAKE_ENGINEERS_MEET'].map(k => [k, process.env[k]]));
+  fs.mkdirSync(bin, { recursive: true });
+  for (const [name, file] of [['claude', 'fake-planner-claude.cjs'], ['codex', 'fake-engineer-codex.cjs']]) { fs.copyFileSync(path.join(__dirname, 'fixtures', file), path.join(bin, name)); fs.chmodSync(path.join(bin, name), 0o755); }
+  const project = path.join(__dirname, '..');
+  const modules = fs.existsSync(path.join(project, 'node_modules')) ? path.join(project, 'node_modules') : process.env.NODE_PATH?.split(path.delimiter)[0];
+  if (modules) fs.symlinkSync(modules, path.join(home, 'node_modules'), 'dir');
+  sh(repo, 'init', '-q', '-b', 'main'); fs.writeFileSync(path.join(repo, 'base'), 'base'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'base');
+  Object.assign(process.env, { HOME: home, FAKE_ORIN_ROOT: home, FAKE_ENGINEERS_MEET: meet });
+  let planner;
+  t.after(() => {
+    planner?.close();
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    cli.cliPath('claude', true); cli.cliPath('codex', true);
+    for (const d of [home, repo, meet]) fs.rmSync(d, { recursive: true, force: true });
+  });
+  cli.cliPath('claude', true); cli.cliPath('codex', true);
+  const store = new Store(path.join(home, 'data.json'));
+  store.data.preferences.overseer = { allowUnknownUsage: true, include: ['codex::gpt-6-luna'] };
+  const workspace = store.addWorkspace(repo);
+  const thread = store.addThread(workspace.id, { connectionId: 'claude-code', model: '', effort: '', mode: 'auto' });
+  let end; const ended = new Promise(resolve => { end = resolve; });
+  const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { enabledConfigs: () => [], cliConfigs: async () => [] }, send: (c, v) => { if (c === 'run-state' && !v.running && v.threadId === thread.id) end(); } });
+  planner = runner.planner = new Planner({ store, runner, limits: null, dir: path.join(home, 'Runs'), policy: () => ({ prompt: 'Test rules for parallel work.', admit: () => '' }) });
+  runner.setThreadSettings(thread.id, { planner: true });
+  runner.start(thread.id, { text: 'Do both parts' });
+  await ended;
+  const log = store.thread(thread.id).messages.at(-1).parts.map(p => p.text).join('');
+  assert.match(log, /parallel rules=true/);
+  assert.equal(log.match(/wait: Task \d \(.*Codex\): done/g)?.length, 2, log);
+  assert.match(log, /finish: Run finished/);
+  const [run] = planner.list(thread.id);
+  assert.match(run.result.stat, /task-1\.txt[\s\S]*task-2\.txt/);
+  assert.deepEqual(fs.readdirSync(repo).filter(f => f !== '.git'), ['base'], 'the user checkout is unchanged');
 });

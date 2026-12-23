@@ -185,3 +185,21 @@ test('agent activity is limited to active official access even from a retained c
   assert.throws(activity, /unavailable/);
   assert.equal(reads, 1);
 });
+
+test('parallel engineers need a complete official policy and live Pro access', () => {
+  const policy = { prompt: 'Parallel work.', admit: () => '' };
+  let grant = { plan: 'pro', status: 'active', validUntil: Date.now() + 60000 };
+  const load = () => ({ edition: 'official', orchestration: policy, readGrant: () => grant, register() {} });
+  assert.equal(setup(() => ({ ...load(), edition: 'community' })).host.orchestration(), null);
+  assert.equal(setup(() => ({ ...load(), orchestration: { prompt: 'x' } })).host.orchestration(), null);
+  assert.equal(setup(() => ({ ...load(), orchestration: { admit() {} } })).host.orchestration(), null);
+  assert.equal(setup(() => { throw Error('load'); }).host.orchestration(), null);
+  const { host } = setup(load);
+  assert.equal(host.orchestration(), policy);
+  assert.equal(host.snapshot().orchestration, undefined);
+  grant = { plan: 'pro', status: 'active', validUntil: Date.now() - 1 };
+  assert.equal(host.orchestration(), null);
+  grant = { plan: 'pro', status: 'active', validUntil: Date.now() + 60000 };
+  host.dispose();
+  assert.equal(host.orchestration(), null);
+});

@@ -77,12 +77,18 @@ function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdit
       if (controller.signal.aborted || edition !== 'official' || !policy.snapshot().capabilities.workflowRecovery) return null;
       return typeof extension.continuePrompt === 'string' ? extension.continuePrompt : null;
     }
-    return { invoke, dispose, advancedSchedule, recovery, snapshot: () => ({ ...policy.snapshot(), settingsPages: [...entries.pages] }) };
+    // The rules for engineers that work at the same time in one Overseer run. The planner asks again at each start.
+    const parallel = edition === 'official' && extension.orchestration;
+    function orchestration() {
+      if (controller.signal.aborted || !parallel || !policy.snapshot().capabilities.advancedOrchestration) return null;
+      return typeof parallel.admit === 'function' && typeof parallel.prompt === 'string' ? parallel : null;
+    }
+    return { invoke, dispose, advancedSchedule, recovery, orchestration, snapshot: () => ({ ...policy.snapshot(), settingsPages: [...entries.pages] }) };
   } catch {
     dispose();
     console.warn('Orin extensions unavailable. Starting with Free features.');
     const fallback = createPolicy('community');
-    return { invoke, dispose, advancedSchedule: () => null, recovery: () => null, snapshot: () => ({ ...fallback.snapshot(), settingsPages: [] }) };
+    return { invoke, dispose, advancedSchedule: () => null, recovery: () => null, orchestration: () => null, snapshot: () => ({ ...fallback.snapshot(), settingsPages: [] }) };
   }
 }
 module.exports = { startExtensions };

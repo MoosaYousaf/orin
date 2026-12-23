@@ -14,6 +14,8 @@ Private packaging, account authentication, payment handling and license verifica
 
 The descriptor has an `edition` of `community` or `official`, a synchronous `register(context)`, and an optional synchronous `readGrant()` for official builds. Read only cached, previously verified local access here. All network refresh and grant verification belong to a future account service. Call `changed()` when local state changes so open windows refresh.
 
+An official descriptor can also have `orchestration: { prompt, admit }`. Main gives it to the planner only with live `advancedOrchestration` access. `prompt` is added to the planner's instructions. `admit({ files, working, total })` runs synchronously before each engineer starts and returns a refusal text, or an empty string. `working` lists the engineers of the same run and `total` counts the engineers of all runs. It cannot raise the planner's own limits, choose a model, or change access.
+
 The context supports these registrations during startup only.
 
 | Method | Responsibility |
