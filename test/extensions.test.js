@@ -133,7 +133,7 @@ test('an official module gets only its own secrets, gated background work, and h
   const host = startExtensions({
     ipcMain: { handle() {}, removeHandler() {} }, assertSender() {}, changed() {},
     host: {
-      secrets: { get: k => stored.get(k), set: (k, v) => stored.set(k, v) },
+      secrets: { get: k => stored.get(k), has: k => stored.has(k), set: (k, v) => stored.set(k, v) },
       backgroundChecks: { add: (job, options) => jobs.push([job, options]) },
       openExternal: url => opened.push(url)
     },
@@ -142,6 +142,7 @@ test('an official module gets only its own secrets, gated background work, and h
   api.secrets.set('license', { a: 1 });
   assert.deepEqual(stored.get('extension:license'), { a: 1 });
   assert.deepEqual(api.secrets.get('license'), { a: 1 });
+  assert.deepEqual([api.secrets.has('license'), api.secrets.has('other')], [true, false]);
   assert.throws(() => api.secrets.get('key:openai'), /Invalid secret name/);
   api.openExternal('https://example.com/a');
   for (const url of ['http://example.com', 'file:///etc/passwd', 'https://u:p@example.com']) assert.throws(() => api.openExternal(url), /Unsupported/);

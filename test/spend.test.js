@@ -90,12 +90,10 @@ test('an API connection records its estimated spend and refuses new replies at i
     assert.equal((await run(other.id, 'Hi')).error, undefined);
     assert.equal(spend.spent(store.data, 'free'), 0);
     assert.equal(runner.connections().find(c => c.id === 'free').capped, false);
-    // The Overseer does not pick a capped connection.
-    store.data.preferences.overseer.allowPaid = true;
+    // An API connection is never an engineer, so the Overseer spends no API credit through one.
     store.data.modelCache.paid = { models: [{ id: 'priced' }] };
     store.data.modelCache.free = { models: [{ id: 'unpriced' }] };
-    const picks = runner.overseerCandidates({ all: true }).map(c => c.connectionId);
-    assert.ok(picks.includes('free') && !picks.includes('paid'), picks.join());
+    assert.deepEqual(runner.overseerCandidates({ all: true }).filter(c => ['free', 'paid'].includes(c.connectionId)), []);
   } finally {
     fake.server.close();
     fs.rmSync(root, { recursive: true, force: true });

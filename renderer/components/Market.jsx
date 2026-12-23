@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { PanelLeftOpen, RefreshCw } from 'lucide-react';
 import { call, guard, newThread, setUi, toast, useStore } from '../store.js';
 import { OpenModels } from './OpenModels.jsx';
+import { Select } from './Select.jsx';
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
 const price = n => n == null ? '—' : n < 0.01 && n !== 0 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
@@ -48,6 +49,8 @@ function ApiModels() {
     const q = query.trim().toLowerCase();
     return !q || `${m.name} ${m.id} ${m.provider}`.toLowerCase().includes(q);
   }), [data, provider, weights, maxPrice, query]);
+  // A changed filter starts the list from its first page.
+  const filter = change => value => { change(value); setLimit(200); };
   const useModel = guard(async model => {
     const thread = await newThread();
     if (thread) await call('thread:settings', thread.id, { connectionId: model.connectionId, model: model.id });
@@ -57,9 +60,9 @@ function ApiModels() {
       <p>Public model listings from models.dev and OpenRouter. Prices are USD per million input or output tokens. A ready connection lets you start a conversation.</p>
       <div className="market-filters">
         <input aria-label="Search market models" placeholder="Search models" value={query} onChange={e => { setQuery(e.target.value); setLimit(200); }} />
-        <select aria-label="Provider" value={provider} onChange={e => { setProvider(e.target.value); setLimit(200); }}><option value="">All providers</option>{providers.map(p => <option key={p} value={p}>{p}</option>)}</select>
-        <select aria-label="Weights" value={weights} onChange={e => { setWeights(e.target.value); setLimit(200); }}><option value="all">Open and closed</option><option value="open">Open weights</option><option value="closed">Closed weights</option></select>
-        <select aria-label="Maximum price" value={maxPrice} onChange={e => { setMaxPrice(e.target.value); setLimit(200); }}><option value="">Any price</option><option value="0">Free</option><option value="1">Up to $1</option><option value="10">Up to $10</option><option value="100">Up to $100</option></select>
+        <Select label="Provider" value={provider} onPick={filter(setProvider)} options={[['', 'All providers'], ...providers.map(p => [p, p])]} />
+        <Select label="Weights" value={weights} onPick={filter(setWeights)} options={[['all', 'Open and closed'], ['open', 'Open weights'], ['closed', 'Closed weights']]} />
+        <Select label="Maximum price" value={maxPrice} onPick={filter(setMaxPrice)} options={[['', 'Any price'], ['0', 'Free'], ['1', 'Up to $1'], ['10', 'Up to $10'], ['100', 'Up to $100']]} />
       </div>
       <div className="market-count">{busy && !data ? 'Loading models…' : `${filtered.length} models`}{data?.warning ? ` · OpenRouter unavailable: ${data.warning}` : ''}</div>
       <div className="market-list">

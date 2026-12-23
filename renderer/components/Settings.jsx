@@ -4,13 +4,14 @@ import { AdvancedSkills } from './Skills.jsx';
 import { Component, useEffect, useRef, useState } from 'react';
 import { useModal } from '../focus.js';
 import { settingsPages } from '../extensions/index.js';
-import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, BookOpen, CalendarClock } from 'lucide-react';
-import { useStore, setUi, call, guard, toast, askConfirm } from '../store.js';
+import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, LogOut, BookOpen, CalendarClock } from 'lucide-react';
+import { useStore, setUi, call, guard, toast, askConfirm, errorText } from '../store.js';
 import { routeIcon } from './ModelPicker.jsx';
 import { LocalModels } from './LocalModels.jsx';
 import { CliUpdate } from './CliUpdate.jsx';
 import { routeLabel } from '../labels.js';
-import { useLimits, refreshLimits, leftText, resetText, level } from '../limits.js';
+import { agoText, level, refreshLimits, useLimits, windowText } from '../limits.js';
+import { Select } from './Select.jsx';
 
 const sections = [
   { id: 'subscriptions', label: 'Subscriptions', icon: Terminal },
@@ -33,7 +34,7 @@ function ConnectionForm({ initial, onDone }) {
   const save = guard(async () => {
     const id = await call('connection:save', { ...form, name: form.name || preset.name });
     try { const models = await call('models:refresh', id); toast(`${form.name || preset.name}: ${models.length} models available.`); }
-    catch (error) { toast(`Saved, but the model list did not load: ${String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`); }
+    catch (error) { toast(`Saved, but the model list did not load: ${errorText(error)}`); }
     onDone();
   });
   return (
@@ -117,35 +118,49 @@ function ModelsPane() {
 
 // Subscription CLIs, grouped by state: ready (with the plan and its usage windows) and not installed.
 const VENDOR = { claude: 'Anthropic', codex: 'OpenAI', copilot: 'GitHub', agy: 'Google' };
-const SIGN_IN = ['claude', 'codex'];
 function PlanUsage({ connection, cli }) {
   const reading = useLimits(connection.id, cli);
   if (!reading) return <span className="plan-note">Reading plan usage…</span>;
   return (
     <div className="plan-windows">
       {reading.plan ? <span className="plan-name">{reading.plan}</span> : null}
-      {reading.note && <span className="plan-note">{reading.note}</span>}
-      {(reading.windows || []).map(w => (
+      {reading.windows.map(w => (
         <div key={w.id} className={`plan-window ${level(w.used)}`}>
           <span className="plan-label">{w.label}</span>
-          <span className="plan-bar" role="img" aria-label={`${w.used}% used`}><i style={{ width: `${Math.max(0, Math.min(100, w.used))}%` }} /></span>
-          <span className="plan-left">{leftText(w)}{w.resetsAt ? ` · ${resetText(w.resetsAt)}` : ''}</span>
+          <span className="plan-bar" role="img" aria-label={w.used == null ? 'No reading since the reset' : `${w.used}% used`}><i style={{ width: `${w.used || 0}%` }} /></span>
+          <span className="plan-left">{windowText(w)}</span>
         </div>
       ))}
+      {reading.windows.length ? <span className="plan-note">{reading.old ? 'Last reading' : 'Updated'} {agoText(reading.at)}</span> : null}
+      {reading.note ? <span className="plan-note">{reading.note}</span> : null}
     </div>
   );
 }
+// signedIn comes from the CLI's own status command. It is null when the CLI does not say.
 function SubscriptionCard({ connection, preset }) {
-  const [signing, setSigning] = useState(false);
-  const signIn = guard(async () => { setSigning(true); try { await call('cli:sign-in', connection.id); toast(`${connection.name}: signed in.`); refreshLimits(connection.id, preset.cli); } finally { setSigning(false); } });
+  const [account, setAccount] = useState(null);
+  const [changing, setChanging] = useState(false);
+  const load = () => call('cli:account', connection.id).then(setAccount, toast);
+  useEffect(() => { if (connection.ready) load(); }, [connection.id, connection.ready]);
+  const change = (channel, done) => guard(async () => {
+    setChanging(true);
+    try { await call(channel, connection.id); toast(`${connection.name}: ${done}.`); }
+    finally { setChanging(false); await load(); refreshLimits(connection.id, preset.cli, 0); }
+  });
+  const signOut = guard(async () => {
+    if (await askConfirm({ title: `Sign out of ${connection.name}?`, message: 'Terminal and other apps use the same sign-in, so they are signed out too. Conversations with this CLI stop working until you sign in again.', confirmLabel: 'Sign out', danger: true })) await change('cli:sign-out', 'signed out')();
+  });
+  const state = !connection.ready ? 'Not found' : !account ? 'Checking…' : account.signedIn ? 'Signed in' : account.signedIn === false ? 'Signed out' : 'Installed';
   return (
     <li className="sub-card">
       <div className="sub-head">
         <routeIcon.subscription size={15} />
         <div className="row-main"><strong>{connection.name}</strong><span>{VENDOR[preset.cli] || ''}{preset.note ? ` · ${preset.note}` : connection.ready ? ' · Uses your CLI sign-in, with its tools and file access.' : ''}</span></div>
-        <Status ok={connection.ready}>{connection.ready ? 'Installed' : 'Not found'}</Status>
-        {connection.ready && SIGN_IN.includes(preset.cli) ? <button className="btn sm" disabled={signing} onClick={signIn}><LogIn size={13} /> {signing ? 'Finish in your browser…' : 'Sign in'}</button> : null}
+        <Status ok={!!account && account.signedIn !== false}>{state}</Status>
+        {account?.signedIn && account.canSignOut ? <button className="btn sm" disabled={changing} onClick={signOut}><LogOut size={13} /> Sign out</button> : null}
+        {account && !account.signedIn && account.canSignIn ? <button className="btn sm" disabled={changing} onClick={change('cli:sign-in', 'signed in')}><LogIn size={13} /> {changing ? 'Finish in your browser…' : 'Sign in'}</button> : null}
       </div>
+      {account?.signedIn === false && !account.canSignIn ? <span className="plan-note">Run <code>{preset.cli} login</code> in Terminal to sign in.</span> : null}
       {connection.ready ? <PlanUsage connection={connection} cli={preset.cli} /> : <span className="plan-note">Install the CLI and sign in from Terminal, then rescan.</span>}
       {['codex', 'claude', 'agy'].includes(preset.cli) ? <CliUpdate cli={preset.cli} title={connection.name} /> : null}
     </li>
@@ -338,9 +353,7 @@ function VoiceSection() {
       <p className="hint">Click the microphone to start and click again to stop, or hold it to talk and release to stop. <kbd>Fn</kbd> works the same way, and Esc cancels. The words show in the message box while you speak. Apple speech recognition runs on this Mac; audio is not sent anywhere. The first use asks for the Speech Recognition permission.</p>
       {!voice.available ? <p className="hint warn">The speech helper is missing from this copy of Orin. Install the Xcode Command Line Tools (xcode-select --install), then run npm run build.</p> : null}
       <label className="field voice-language"><span>Language you speak</span>
-        <select className="mini-select" value={voice.language} onChange={e => setVoice({ language: e.target.value })}>
-          {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-        </select>
+        <Select label="Language you speak" value={voice.language} onPick={language => setVoice({ language })} options={LANGUAGES} />
       </label>
     </>
   );
@@ -350,7 +363,7 @@ function VoiceSection() {
 function OverseerSection() {
   const prefs = useStore(s => s.app.preferences.overseer) || {};
   const [list, setList] = useState(null);
-  useEffect(() => { call('overseer:candidates').then(setList, toast); }, [prefs.allowPaid]);
+  useEffect(() => { call('overseer:candidates').then(setList, toast); }, []);
   const setOverseer = patch => guard(() => call('prefs:set', { overseer: { ...prefs, ...patch } }))();
   // Turning a model on removes it from exclude and adds it to include; turning it off does the opposite.
   const toggle = c => {
@@ -363,17 +376,16 @@ function OverseerSection() {
       <h3>Overseer</h3>
       <p className="hint">Turn on Overseer in the model menu of a code conversation in git, then choose the model that plans. Claude Code, Codex, API, and local models can plan; a strong model plans best. The Overseer writes a plan and gives each task to an engineer, in its own git worktree. For each task, Orin skips plans at 90% usage or higher and prefers a different plan from the Overseer's. You apply or discard the result.</p>
       <h3>Engineers</h3>
-      <p className="hint">The models the Overseer may give tasks to. An installed CLI is on only after it answered in one of your conversations, because it may not be signed in.</p>
+      <p className="hint">The models the Overseer may give tasks to. Engineers edit files and run commands, so only the models of your CLIs can be engineers. A CLI is on after it answered in one of your conversations.</p>
       <label className="check"><input type="checkbox" checked={!!prefs.allowUnknownUsage} onChange={e => setOverseer({ allowUnknownUsage: e.target.checked })} /> Allow CLI engineers when plan usage is unknown</label>
       <p className="hint">These engineers are a fallback. Orin can only enforce plan budgets for reported windows. You can always select a model yourself.</p>
-      <label className="check"><input type="checkbox" checked={!!prefs.allowPaid} onChange={e => setOverseer({ allowPaid: e.target.checked })} /> Allow models that use paid API keys</label>
       {list?.length ? (
         <div className="overseer-models">
           {list.map(c => (
             <label key={c.id} className="check"><input type="checkbox" checked={c.on} onChange={() => toggle(c)} /> {c.label} <span className="muted">· {c.tier}</span></label>
           ))}
         </div>
-      ) : list ? <p className="hint warn">No models are ready. Install Claude Code or Codex, or add a model in Models.</p> : null}
+      ) : list ? <p className="hint warn">No CLI is ready. Install Claude Code, Codex, or Antigravity.</p> : null}
     </>
   );
 }
@@ -415,9 +427,7 @@ function SkillSettings() {
   const workspaceId = workspaces.find(w => w.id === selected)?.id || workspaces[0]?.id;
   return <>
     <h2>Skills</h2>
-    <label className="skill-workspace">Workspace <select value={workspaceId} onChange={e => setSelected(e.target.value)}>
-      {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
-    </select></label>
+    <label className="skill-workspace">Workspace <Select label="Workspace" value={workspaceId} onPick={setSelected} options={workspaces.map(w => [w.id, w.name])} /></label>
     {workspaceId && <AdvancedSkills key={workspaceId} workspaceId={workspaceId} />}
   </>;
 }

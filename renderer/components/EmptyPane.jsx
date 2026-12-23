@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { useStore, fitsView, fillSlot, closeSlot, newThread, openThread, guard } from '../store.js';
 import { Menu, MenuItem } from './Menu.jsx';
+import { Select } from './Select.jsx';
 
 export function WorkspacePicker({ index, workspace }) {
   const { threads, workspaces } = useStore(s => s.app);
@@ -20,10 +21,8 @@ export function WorkspacePicker({ index, workspace }) {
       aria-haspopup="dialog" aria-expanded={!!anchor} onClick={e => anchor ? close() : setAnchor(e.currentTarget)}>{workspace?.name || 'Choose workspace'}</button>
     {anchor && <Menu trigger={anchor} anchor={anchor.getBoundingClientRect()} onClose={close} role="dialog" label="Choose workspace and conversation">
       <div className="pane-picker">
-        <select aria-label="Destination workspace" value={current?.id} onChange={e => { select(e.target.value); search(''); }}>
-          {workspaces.toSorted((a,b) => Number(b.id === workspace?.id) - Number(a.id === workspace?.id)).map(w =>
-            <option key={w.id} value={w.id}>{w.name}{fitsView(w, view) ? '' : w.kind === 'code' ? ' · Switch to Code' : ' · Switch to Chat'}</option>)}
-        </select>
+        <Select label="Destination workspace" value={current?.id} onPick={id => { select(id); search(''); }}
+          options={workspaces.toSorted((a, b) => Number(b.id === workspace?.id) - Number(a.id === workspace?.id)).map(w => [w.id, w.name + (fitsView(w, view) ? '' : w.kind === 'code' ? ' · Switch to Code' : ' · Switch to Chat')])} />
         <MenuItem role={undefined} icon={Plus} disabled={!current} onClick={act(() => newThread(current.id, local ? { slot: index } : {}))}>New conversation</MenuItem>
         <input type="search" aria-label="Search conversations" placeholder="Search conversations" value={query} onChange={e => search(e.target.value)} />
         <div className="pane-recent">

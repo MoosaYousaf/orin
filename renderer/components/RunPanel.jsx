@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from 'react';
-import { useStore, getState, set, call, guard, toast, askConfirm, openThread } from '../store.js';
+import { useStore, getState, set, call, guard, toast, askConfirm, openThread, errorText } from '../store.js';
 
 const STATE = { running: 'Running', paused: 'Paused', finished: 'Finished: apply or discard', applied: 'Applied to your branch', discarded: 'Discarded' };
+const checkText = check => (!check ? '' : check.running ? ' · checking' : check.passed ? ' · check passed' : ' · check failed');
 const TASK = { queued: 'Queued', running: 'Working', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 
 // The planner runs of a conversation: the latest in full, and every earlier finished run that still waits for Apply or Discard.
@@ -39,7 +40,7 @@ function RunActions({ run }) {
       if (applying) toast('Run applied to your branch.');
     } catch (error) {
       if (!applying) throw error;
-      const message = String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+      const message = errorText(error);
       set(s => ({ plannerApplyErrors: { ...s.plannerApplyErrors, [run.id]: message } }));
     } finally {
       set({ plannerAction: false });
@@ -82,12 +83,13 @@ function Run({ run, earlier = false }) {
         {run.tasks.map(t => (
           <li key={t.n} className={`run-task ${t.status}`}>
             {(() => {
-              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{TASK[t.status] || t.status}{t.merged ? ' · merged' : ''} · {t.engineer.label} · {t.strength}</span></>;
+              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{TASK[t.status] || t.status}{t.merged ? ' · merged' : ''}{checkText(t.check)} · {t.engineer.label} · {t.strength}</span></>;
               // After Apply or Discard the engineer conversations are gone; the summary stays here.
               return closed ? <div className="run-task-head">{body}</div> : <button className="run-task-head" onClick={guard(() => openThread(t.threadId))} title="Open the engineer's conversation">{body}</button>;
             })()}
             {closed && t.summary ? <p className="run-summary">{t.summary.slice(0, 400)}</p> : null}
             {t.stat ? <pre className="run-stat">{t.stat.split('\n').at(-1)}</pre> : null}
+            {t.check?.output ? <details className="run-plan"><summary>Check output</summary><pre>{t.check.command}{'\n\n'}{t.check.output}</pre></details> : null}
           </li>
         ))}
       </ol>

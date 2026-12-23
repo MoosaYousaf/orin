@@ -216,14 +216,11 @@ test('planner: search handles literal queries, limits output, and reports Git fa
 test('planner: unknown plan usage is not zero; it is opt-in, ranks last, and a blocked plan stays off', async () => {
   const list = [
     { connectionId: 'claude-code', model: 'claude-haiku-5-5', cli: 'claude', tier: 'fast', label: 'Haiku', price: 4 },
-    { connectionId: 'codex', model: 'gpt-6-luna', cli: 'codex', tier: 'fast', label: 'Luna', price: 2 },
-    { connectionId: 'local', model: 'qwen', cli: null, tier: 'fast', label: 'Local', price: 0 }];
+    { connectionId: 'codex', model: 'gpt-6-luna', cli: 'codex', tier: 'fast', label: 'Luna', price: 2 }];
   const readings = { claude: { status: 'unknown', windows: [] }, codex: { status: 'stale', windows: [] } };
   const prefs = { allowUnknownUsage: false };
   const store = { data: { preferences: { overseer: prefs } } };
   const planner = new Planner({ store, runner: { overseerCandidates: () => list }, limits: { supports: cli => cli !== null, get: async cli => readings[cli] }, dir: tmp('orin-unknown-') });
-  assert.equal((await planner.pick('fast', 'claude')).model, 'qwen', 'only the model without a plan is eligible');
-  list.pop();
   assert.equal(await planner.pick('fast', 'claude'), null, 'unknown usage is off by default');
   prefs.allowUnknownUsage = true;
   assert.equal((await planner.pick('fast', 'claude')).model, 'gpt-6-luna', 'opted in: unknown plans, another plan than the planner first');
@@ -323,9 +320,10 @@ test('planner: a Codex Overseer gets the planner connector without prompts and a
 
 test('planner: exact planner identity is excluded at every tier', async () => {
   const list = [
-    { connectionId: 'a', model: 'shared', tier: 'fast', price: 0 },
-    { connectionId: 'b', model: 'shared', tier: 'mid', price: 1 }];
-  const planner = new Planner({ runner: { overseerCandidates: () => list }, dir: tmp('orin-identity-') });
+    { connectionId: 'a', cli: 'claude', model: 'shared', tier: 'fast', price: 0 },
+    { connectionId: 'b', cli: 'codex', model: 'shared', tier: 'mid', price: 1 }];
+  const limits = { supports: () => true, get: async () => ({ windows: [{ id: 'week', used: 10 }] }) };
+  const planner = new Planner({ runner: { overseerCandidates: () => list }, limits, dir: tmp('orin-identity-') });
   const identity = { connectionId: 'a', model: 'shared' };
   assert.equal((await planner.pick('fast', null, null, null, identity)).connectionId, 'b');
   list.pop();
@@ -624,16 +622,85 @@ test('planner: losing the policy keeps running engineers and refuses another one
   assert.equal(planner.working(run).length, 2);
 });
 
-test('planner: the policy sees work in other runs, and only CLI engineers work beside another one', async t => {
+// A policy with a check: Orin runs it on the merged work in a separate worktree, before the run branch moves.
+async function checkedRun(t, run, waitMs = 20000) {
+  const seen = [], policy = () => ({ prompt: '', admit: () => '', check: id => (id === 'w' ? { command: 'npm test', run: async job => { seen.push(job); return run(job, seen.length); } } : null) });
+  const held = await heldEngineer(t, { cli: 'codex', policy });
+  const work = async (n, file, text, args = {}) => {
+    await held.call('dispatch', { ...TASK, files: [], parallel: true, ...args });
+    const task = held.run.tasks[n - 1];
+    fs.writeFileSync(path.join(task.worktree, file), text);
+    held.engineer.end({ parts: [] });
+    await held.call('wait', { task: n });
+    return task;
+  };
+  held.planner.waitMs = waitMs;
+  const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: held.run.integration, encoding: 'utf8' }).trim();
+  return { ...held, seen, work, head };
+}
+
+test('planner: a merge reaches the run branch only after the check passed on that commit', async t => {
+  const { run, call, seen, work, head } = await checkedRun(t, async ({ dir }, n) => {
+    fs.writeFileSync(path.join(dir, 'left-by-check'), 'x');
+    return fs.readFileSync(path.join(dir, 'a'), 'utf8') === 'good' ? { passed: true, code: 0, output: 'ok' } : { passed: false, code: 1, output: `run ${n}: a is bad` };
+  });
+  const base = head(), task = await work(1, 'a', 'bad');
+  const refused = await call('merge', { task: 1 });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /check failed \(exit code 1\)[\s\S]*run 1: a is bad/);
+  assert.equal(head(), base, 'the run branch did not move');
+  assert.equal(fs.existsSync(path.join(run.integration, 'a')), false);
+  assert.deepEqual([task.merged, task.check.passed, task.check.command, task.check.code], [false, false, 'npm test', 1]);
+  assert.notEqual(seen[0].dir, run.integration);
+  await work(1, 'a', 'good', { followup_of: 1 });
+  assert.match((await call('merge', { task: 1 })).text, /Task 1 merged\. The check passed/);
+  assert.equal(head(), task.check.commit);
+  assert.equal(fs.readFileSync(path.join(run.integration, 'a'), 'utf8'), 'good');
+  assert.equal(fs.existsSync(path.join(run.integration, 'left-by-check')), false, 'files of the check never enter the run');
+  assert.equal((await call('finish', { summary: 's' })).isError, false);
+});
+
+test('planner: a check that cannot start stops the merge', async t => {
+  const { call, work, head } = await checkedRun(t, async () => { throw new Error('Orin cannot read the saved checks'); });
+  const base = head(), task = await work(1, 'a', 'x');
+  const refused = await call('merge', { task: 1 });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /cannot read the saved checks/);
+  assert.deepEqual([head(), !!task.merged, task.check], [base, false, undefined]);
+});
+
+test('planner: a long check answers before the client limit, runs once, and holds back finish', async t => {
+  let pass; const held = new Promise(resolve => { pass = resolve; });
+  const { call, seen, work } = await checkedRun(t, () => held, 1500);
+  const task = await work(1, 'a', 'x');
+  const first = await call('merge', { task: 1 });
+  assert.equal(first.isError, false);
+  assert.match(first.text, /check of task 1 still runs\. Call merge with task 1 again/i);
+  assert.equal(task.check.running, true);
+  assert.match((await call('finish', { summary: 's' })).text, /check still runs/i);
+  pass({ passed: true, code: 0, output: '' });
+  await until(() => task.merged);
+  assert.match((await call('merge', { task: 1 })).text, /Task 1 merged/);
+  assert.equal(seen.length, 1);
+});
+
+test('planner: the end of the reply stops the check, and nothing is merged', async t => {
+  const { planner, run, call, work, head } = await checkedRun(t, ({ signal }) => new Promise(resolve => signal.addEventListener('abort', () => resolve({ passed: true, code: 0, output: '' }))), 1500);
+  const base = head(), task = await work(1, 'a', 'x');
+  await call('merge', { task: 1 });
+  planner.replyEnded('planner');
+  await planner.merges.get(run.id).catch(() => {});
+  assert.deepEqual([head(), task.merged, task.check], [base, false, undefined]);
+});
+
+test('planner: the policy sees the work in this run and in other runs', async t => {
   const asked = [];
-  const { planner, run, candidate, call } = await heldEngineer(t, { cli: 'codex', policy: () => ({ prompt: '', admit: x => { asked.push(x); return ''; } }) });
+  const { planner, call } = await heldEngineer(t, { cli: 'codex', policy: () => ({ prompt: '', admit: x => { asked.push(x); return ''; } }) });
   planner.live.set('elsewhere', { run: 'other', task: 1, threadId: 'elsewhere', ended: Promise.resolve() });
   await call('dispatch', PARALLEL(1));
   assert.deepEqual(asked[0], { files: ['part1/'], working: [], total: 1 });
-  candidate.cli = null; // an API or local model gets no file or shell tools
-  assert.match((await call('dispatch', PARALLEL(2))).text, /No eligible engineer/);
+  await call('dispatch', PARALLEL(2));
   assert.deepEqual(asked[1], { files: ['part2/'], working: [{ n: 1, title: 'Part 1', files: ['part1/'] }], total: 2 });
-  assert.equal(run.tasks.length, 1);
   planner.live.delete('elsewhere');
 });
 

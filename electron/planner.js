@@ -9,6 +9,7 @@ const { z } = require('zod');
 const worktree = require('./worktree');
 const git = require('./git');
 const overseer = require('./overseer');
+const { childEnv } = require('./providers/cli');
 const { textOf } = require('./providers/transcript');
 const { writeJson } = require('./atomic');
 
@@ -24,9 +25,9 @@ const PLANNER_ALLOWED = ['mcp__orin'];
 // jobs, and WebSearch all work outside Orin's budgets and review. PLANNER_DISALLOWED stays as a second guard.
 const PLANNER_TOOLS = ['AskUserQuestion', 'ToolSearch'];
 const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
-const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20 };
+const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20, checkMinutes: 30 };
 const RANK = { fast: 0, mid: 1, top: 2 };
-const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 1024 * 1024;
+const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 1024 * 1024, CHECK_OUTPUT_MAX = 6000;
 // Loopback responses: never cached, never sniffed as another content type.
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const newToken = () => crypto.randomBytes(24).toString('hex');
@@ -104,6 +105,8 @@ function searchRun(cwd, query) {
 class Planner {
   // policy() returns the bundled rules for engineers that work at the same time ({ prompt, admit }), or null: then a run
   // has one engineer at a time. It is read at each start, so a lost plan refuses the next engineer and stops none.
+  // Its optional check(workspaceId) returns the user's check command as { command, run({ dir, temp, env, signal }) }, or
+  // null. Then a merge reaches the run branch only after run() returned { passed: true, code, output } for that commit.
   constructor({ store, runner, limits, dir, send = () => {}, removeThread = () => {}, policy = () => null }) {
     Object.assign(this, { store, runner, limits, dir, send, removeThread, policy });
     this.runs = new Map(); // id -> run
@@ -112,11 +115,13 @@ class Planner {
     this.live = new Map(); // engineer thread id -> { run, task, threadId, parallel, ended }: the engineers that work now
     this.unread = new Set(); // thread ids of parallel tasks that ended and whose result no call returned yet
     this.merges = new Map(); // run id -> its last merge in line
+    this.merging = new Map(); // run id and task -> { commit, job }: a merge whose result no call returned yet
+    this.checks = new Map(); // run id -> the AbortController of its check command
     this.waitMs = WAIT_MS;
     this.starting = new Map(); // run id -> its last start in line
     fs.mkdirSync(dir, { recursive: true });
     for (const id of fs.readdirSync(dir)) {
-      try { const run = JSON.parse(fs.readFileSync(path.join(dir, id, 'run.json'), 'utf8')); if (run.state === 'running') run.state = 'paused'; for (const t of run.tasks || []) if (['queued', 'running'].includes(t.status)) t.status = 'stopped'; delete run.token; this.runs.set(run.id, run); } catch {}
+      try { const run = JSON.parse(fs.readFileSync(path.join(dir, id, 'run.json'), 'utf8')); if (run.state === 'running') run.state = 'paused'; for (const t of run.tasks || []) { if (['queued', 'running'].includes(t.status)) t.status = 'stopped'; if (t.check?.running) delete t.check; } delete run.token; this.runs.set(run.id, run); } catch {}
     }
   }
 
@@ -279,17 +284,8 @@ class Planner {
       }));
     server.registerTool('status', { description: 'The tasks and the ledger.', inputSchema: {} },
       guard(async () => this.text(run, run.tasks.map(t => `${t.n}. ${t.title} — ${t.status}${t.engineer ? ` (${t.engineer.label})` : ''}${t.merged ? ', merged' : ''}`).join('\n') || 'No tasks yet.')));
-    server.registerTool('merge', { description: 'Merge a reviewed task into the run branch.', inputSchema: { task: z.number().int() } },
-      guard(({ task }) => this.integrate(run, async () => {
-        const t = run.tasks.find(x => x.n === task);
-        if (t && this.live.has(t.threadId)) throw new Error(`Task ${task} still runs. Call wait, then review its result.`);
-        if (!t?.commit) throw new Error(`Task ${task} has no change to merge.`);
-        if (t.outside?.length) throw new Error(`Task ${task} changed files outside its allowed list: ${t.outside.join(', ')}. Dispatch a follow-up that undoes them.`);
-        const result = await worktree.merge(run, t.branch);
-        if (!result.merged) return this.fail(run, `Merge conflict in: ${result.conflicts.join(', ') || result.error}. Dispatch a fix task.`);
-        t.merged = true; this.changed(run);
-        return this.text(run, `Task ${task} merged.`);
-      })));
+    server.registerTool('merge', { description: 'Merge a reviewed task into the run branch.' + (policy?.check?.(run.workspaceId) ? ' Orin first runs the check command of the user on the merged work. When it fails, the run branch does not change and you get its output. When it needs more than 4 minutes, call merge again for the result.' : ''), inputSchema: { task: z.number().int() } },
+      guard(({ task }) => this.merge(run, task)));
     server.registerTool('read_file', { description: 'Read a file of the run branch. Costs planner budget.', inputSchema: { path: z.string() } },
       guard(async ({ path: file }) => {
         // Links out of the worktree are refused, and the read stops at READ_MAX bytes.
@@ -298,7 +294,7 @@ class Planner {
     server.registerTool('search', { description: 'git grep in the run branch. Costs planner budget.', inputSchema: { query: z.string() } },
       guard(async ({ query }) => this.spend(run, await searchRun(run.integration, query))));
     server.registerTool('finish', { description: 'End the run with a summary. The user then applies or discards the result.', inputSchema: { summary: z.string() } },
-      guard(({ summary }) => this.integrate(run, async () => {
+      guard(({ summary }) => this.checks.has(run.id) ? Promise.reject(new Error('A check still runs. Call merge for its task again before finish.')) : this.integrate(run, async () => {
         if (this.working(run).length || this.starting.has(run.id)) throw new Error('An engineer still works. Call wait before finish.');
         run.summary = summary.slice(0, 10000);
         const head = (await git.git(run.integration, ['rev-parse', 'HEAD'])).trim();
@@ -307,6 +303,54 @@ class Planner {
         return this.text(run, 'Run finished. The user decides whether to apply it.');
       })));
     return server;
+  }
+
+  // A check can need more time than one tool call may take, so the merge goes on without its call, and a later call for
+  // the same commit gets the result.
+  async merge(run, n) {
+    if (!this.policy()?.check?.(run.workspaceId)) return this.integrate(run, () => this.mergeTask(run, n));
+    const since = Date.now(), key = `${run.id}:${n}`, commit = run.tasks.find(t => t.n === n)?.commit;
+    let entry = this.merging.get(key);
+    if (!entry || entry.commit !== commit) {
+      entry = { commit, job: this.integrate(run, () => this.mergeTask(run, n)) };
+      entry.job.catch(() => {}); // the call that waits reports it
+      this.merging.set(key, entry);
+    }
+    let result;
+    try { result = await this.within(entry.job, since); } catch (error) { this.merging.delete(key); throw error; }
+    if (!result) return this.text(run, `The check of task ${n} still runs. Call merge with task ${n} again for its result.`);
+    this.merging.delete(key);
+    return result;
+  }
+  async mergeTask(run, n) {
+    const t = run.tasks.find(x => x.n === n);
+    if (t && this.live.has(t.threadId)) throw new Error(`Task ${n} still runs. Call wait, then review its result.`);
+    if (!t?.commit) throw new Error(`Task ${n} has no change to merge.`);
+    if (t.outside?.length) throw new Error(`Task ${n} changed files outside its allowed list: ${t.outside.join(', ')}. Dispatch a follow-up that undoes them.`);
+    const check = this.policy()?.check?.(run.workspaceId);
+    const result = await (check ? worktree.candidate : worktree.merge)(run, t.branch);
+    if (!result.merged) return this.fail(run, `Merge conflict in: ${result.conflicts.join(', ') || result.error}. Dispatch a fix task.`);
+    if (check) {
+      await this.check(run, t, check, result);
+      if (!t.check.passed) return this.fail(run, `The check failed (${t.check.code == null ? 'no exit code' : `exit code ${t.check.code}`}), so task ${n} is not merged. Command: ${t.check.command}\n\nEnd of its output:\n${t.check.output || '(none)'}\n\nDispatch a follow-up that fixes the cause. You cannot change or skip the check. When the cause is not in this task, tell the user.`);
+      await worktree.promote(run, result.commit);
+    }
+    t.merged = true; this.changed(run);
+    return this.text(run, `Task ${n} merged.${check ? ' The check passed on the merged work.' : ''}`);
+  }
+  async check(run, t, { command, run: start }, { dir, commit }) {
+    const stop = new AbortController(), limit = AbortSignal.timeout((run.limits.checkMinutes || DEFAULTS.checkMinutes) * 60000);
+    const temp = path.join(run.dir, 'check-temp');
+    fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
+    this.checks.set(run.id, stop);
+    t.check = { command, commit, running: true };
+    this.changed(run);
+    try {
+      if (!run.token) stop.abort(); // the reply ended while this merge waited in line
+      const { passed, code, output } = stop.signal.aborted ? {} : await start({ dir, temp, env: childEnv(), signal: AbortSignal.any([stop.signal, limit]) });
+      if (stop.signal.aborted) { delete t.check; throw new Error('The Overseer stopped, so the check was stopped too.'); }
+      t.check = { command, commit, passed: passed === true && !limit.aborted, code: code ?? null, output: `${String(output || '').slice(-CHECK_OUTPUT_MAX)}${limit.aborted ? '\n[The check took too long and was stopped.]' : ''}`.trim() };
+    } catch (error) { delete t.check; throw error; } finally { this.checks.delete(run.id); this.changed(run); }
   }
 
   spend(run, text) {
@@ -320,17 +364,17 @@ class Planner {
   }
 
   // Recheck policy and plan room on follow-ups as well as new tasks. Unknown usage
-  // is opt-in and ranks after every eligible measured or non-subscription model.
-  async pick(strength, plannerCli, run, follow, plannerIdentity, engineerCli, cliOnly = false) {
+  // is opt-in and ranks after every eligible measured model.
+  async pick(strength, plannerCli, run, follow, plannerIdentity, engineerCli) {
     const matchesRoute = c => c.cli === engineerCli && (engineerCli !== 'agy' || /(^|[-_.:/])gemini($|[-_.:/])/i.test(c.model));
     const candidates = this.runner.overseerCandidates();
     const original = follow && candidates.find(c => c.model === follow.model && c.connectionId === follow.connectionId);
     if (follow && engineerCli && original && !matchesRoute(original)) {
       throw new Error('The requested engineer route conflicts with the original task. Omit engineerCli or use the original route.');
     }
-    const list = candidates.filter(c => (!follow || (c.model === follow.model && c.connectionId === follow.connectionId)) && (!engineerCli || matchesRoute(c)) && (!cliOnly || c.cli));
+    const list = candidates.filter(c => (!follow || (c.model === follow.model && c.connectionId === follow.connectionId)) && (!engineerCli || matchesRoute(c)));
     const readings = new Map();
-    const clis = new Set([...Object.keys(run?.start || {}), ...list.map(c => c.cli).filter(Boolean)]);
+    const clis = new Set([...Object.keys(run?.start || {}), ...list.map(c => c.cli)]);
     await Promise.all([...clis].map(async cli => {
       readings.set(cli, this.limits?.supports(cli) ? await this.limits.get(cli).catch(() => null) : null);
     }));
@@ -344,7 +388,7 @@ class Planner {
       if (follow && (c.model !== follow.model || c.connectionId !== follow.connectionId)) continue;
       if (!follow && (RANK[c.tier] < RANK[strength] || (strength !== 'top' && c.tier === 'top'))) continue;
       const reading = readings.get(c.cli);
-      const use = c.cli ? overseer.planUse(reading, c.model) : 0;
+      const use = overseer.planUse(reading, c.model);
       if (use == null ? !allowUnknown || reading?.blocked : use >= 90) continue;
       eligible.push({ c, use });
     }
@@ -374,12 +418,11 @@ class Planner {
     return this.outcome(run, task, since);
   }
 
-  // Whether one more engineer may start now. Returns true when it may only be a CLI engineer: API and local models get no
-  // file or shell tools, and one local model is in memory at a time.
+  // Throws when one more engineer may not start now.
   admit(run, args, follow) {
     const policy = this.policy(), working = this.working(run);
     if (follow && this.live.has(follow.threadId)) throw new Error(policy ? `Task ${follow.n} still runs. Call wait for its result.` : BUSY);
-    if (!policy) { if (working.length) throw new Error(BUSY); return false; }
+    if (!policy) { if (working.length) throw new Error(BUSY); return; }
     const filesOf = task => task?.files || [];
     const refusal = policy.admit({
       files: (follow ? filesOf(follow) : args.files || []).map(String),
@@ -387,7 +430,6 @@ class Planner {
       total: this.live.size + [...this.starting.keys()].filter(id => id !== run.id).length
     });
     if (refusal) throw new Error(refusal);
-    return !!args.parallel || working.length > 0;
   }
 
   // The engineer belongs to the planner's reply, not to one tool call: a dropped connection leaves it working, and
@@ -397,6 +439,7 @@ class Planner {
   }
   endTurn(run) {
     run.token = null;
+    this.checks.get(run.id)?.abort();
     for (const work of this.working(run)) this.runner.stop(work.threadId);
   }
 
@@ -406,7 +449,7 @@ class Planner {
     if (ended()) throw new Error('The Overseer stopped before the engineer started.');
     const follow = args.followup_of != null ? run.tasks.find(t => t.n === args.followup_of) : null;
     if (args.followup_of != null && !follow) throw new Error(`Task ${args.followup_of} does not exist.`);
-    const cliOnly = this.admit(run, args, follow);
+    this.admit(run, args, follow);
     if (!follow && run.tasks.length >= run.limits.dispatches) throw new Error('The run reached its dispatch limit. Finish, or ask the user to raise it.');
     if (this.runGrowth(run) >= run.limits.week) throw new Error(`The run used ${run.limits.week}% of a weekly plan. Finish now.`);
     this.accountTop(run);
@@ -416,8 +459,8 @@ class Planner {
     }
     const planner = this.store.thread(run.threadId);
     const plannerCli = this.runner.resolve(planner.connectionId).preset.cli;
-    const engineer = await this.pick(follow?.strength || args.strength, plannerCli, run, follow?.engineer, planner, args.engineerCli, cliOnly);
-    if (!engineer) throw new Error(args.engineerCli ? `No eligible ${args.engineerCli === 'agy' ? 'Antigravity Gemini' : args.engineerCli} engineer has confirmed plan room. Check the route, model access, exclusions, tier, and plan usage or unknown-usage setting in Overseer settings.` : 'No eligible engineer has confirmed plan room. Check model access and plan usage in Overseer settings.' + (cliOnly ? ' Only CLI engineers can work in parallel.' : ''));
+    const engineer = await this.pick(follow?.strength || args.strength, plannerCli, run, follow?.engineer, planner, args.engineerCli);
+    if (!engineer) throw new Error(args.engineerCli ? `No eligible ${args.engineerCli === 'agy' ? 'Antigravity Gemini' : args.engineerCli} engineer has confirmed plan room. Check the route, model access, exclusions, tier, and plan usage or unknown-usage setting in Overseer settings.` : 'No eligible engineer has confirmed plan room. Check model access and plan usage in Overseer settings.');
     if (ended()) throw new Error('The Overseer stopped before the engineer started.');
     let task = follow;
     if (!task) {
@@ -443,7 +486,7 @@ class Planner {
       `The main checkout, read-only, is at ${run.top}. Do not change files there. Do not commit; Orin commits your work.`
     ].filter(Boolean).join('\n\n');
     task.status = 'running'; task.rounds++;
-    const work = { run: run.id, task: task.n, threadId: task.threadId, parallel: cliOnly && !!args.parallel };
+    const work = { run: run.id, task: task.n, threadId: task.threadId, parallel: !!args.parallel && !!this.policy() };
     this.live.set(task.threadId, work);
     this.unread.delete(task.threadId);
     this.changed(run);
@@ -478,11 +521,11 @@ class Planner {
     this.changed(run);
   }
 
-  // Waits for a promise, but not longer than one tool call may take.
+  // Waits for a promise, but not longer than one tool call may take (then the result is undefined).
   async within(promise, since) {
     let timer;
     const limit = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, since + this.waitMs - Date.now())); });
-    try { await Promise.race([promise, limit]); } finally { clearTimeout(timer); }
+    try { return await Promise.race([promise, limit]); } finally { clearTimeout(timer); }
   }
   // The task that a wait without a number means: a result not read yet, else the first of several engineers to end
   // (null when none ends in time), else the one that works, else the latest task.

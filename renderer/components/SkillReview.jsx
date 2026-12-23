@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
-import { askConfirm, call, getState, guard, setUi, toast, useStore } from '../store.js';
+import { askConfirm, call, getState, guard, setUi, toast, useStore, errorText } from '../store.js';
+import { Select } from './Select.jsx';
 
 const validName = /^(?!-)(?!.*--)[a-z0-9-]{1,64}(?<!-)$/;
 const size = n => n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
@@ -89,7 +90,7 @@ export function SkillReview({ initial, workspaceId, share, reload, onClose, queu
           toast(`${item.update ? 'Updated' : 'Installed'} ${name}.`);
         }
       }
-    } catch (e) { setError(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+    } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   };
   return (
@@ -125,20 +126,15 @@ export function ModelAccess({ models, setModels, activation, setActivation, comp
     <h3>Models</h3>
     <label><input type="checkbox" checked={models === 'all'} onChange={e => setModels(e.target.checked ? 'all' : [])} />{providerSpecific ? 'All models on supported integrations' : 'All models, including future models'}</label>
     {models !== 'all' && <>
-      <select aria-label="Add a model or connection" value="" onChange={e => setModels([...models, choices[Number(e.target.value)].value])}>
-        <option value="" disabled>Choose a connection or model…</option>
-        {choices.map((c, i) => <option key={i} value={i} disabled={models.some(m => key(m) === key(c.value))}>{c.label}</option>)}
-      </select>
+      <Select label="Add a model or connection" placeholder="Choose a connection or model…" onPick={i => setModels([...models, choices[i].value])}
+        options={choices.map((c, i) => ({ id: i, label: c.label, disabled: models.some(m => key(m) === key(c.value)) }))} />
       {models.map(m => <button className="btn sm" key={key(m)} onClick={() => setModels(models.filter(x => x !== m))}>
         {choices.find(c => key(c.value) === key(m))?.label || [m.connectionId, m.model].join(' ')} ×
       </button>)}
     </>}
     {setActivation && <>
     <h3>Activation</h3>
-    <select aria-label="Activation" value={activation} onChange={e => setActivation(e.target.value)}>
-      <option value="automatic">Automatic where supported</option>
-      <option value="manual">On demand only</option>
-    </select></>}
+    <Select label="Activation" value={activation} onPick={setActivation} options={[['automatic', 'Automatic where supported'], ['manual', 'On demand only']]} /></>}
   </>;
 }
 
@@ -174,10 +170,7 @@ function ReviewDetails({ trial, cancelLabel, edit, item, share, busy, cancel, su
       {trial ? <p>{ineligible ? 'Try once supports instruction-only skills without supporting files or runtime settings. Use the install review for this skill.'
         : 'Add this skill to the next message in your conversation. Orin keeps the reviewed copy for up to an hour so you can install it after trying it.'}</p> :
       update ? <div>Keep current model and activation settings · {item.priorScope.all ? 'All workspaces with existing exceptions' : item.priorScope.workspaces.length + ' workspaces'}</div> :
-        <div className="skill-settings"><label>Install in<select aria-label="Install in" value={scope} onChange={e => setScope(e.target.value)}>
-          <option value="here">This workspace</option><option value="all">All workspaces</option>
-          <option value="none">Install only</option>
-        </select></label>
+        <div className="skill-settings"><label>Install in<Select label="Install in" value={scope} onPick={setScope} options={[['here', 'This workspace'], ['all', 'All workspaces'], ['none', 'Install only']]} /></label>
         <ModelAccess {...{ models, setModels, activation, setActivation }} compatibility={source.compatibility} /></div>}
       {!trial && share && !Array.isArray(source.compatibility) && scope === 'all' && models === 'all' && activation === 'automatic' && <div className="hint warn">Terminal sharing will also place personal copies.</div>}
       {item.diff && <details open><summary>Upstream changes</summary><pre>{item.diff}</pre></details>}

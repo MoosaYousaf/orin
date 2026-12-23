@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { call, guard, toast, useStore, askConfirm } from '../store.js';
+import { Select } from './Select.jsx';
 
 const explanations = {
   available: 'Available',
@@ -98,16 +99,9 @@ export function SkillDiagnostics({ workspaceId }) {
       <h1>Diagnostics</h1>
       <p className="muted">Check skill availability for the selected workspace and model.</p>
       <div className="library-tools">
-        <label>Connection <select aria-label="Diagnostics connection" value={choice.id}
-          onChange={event => setChoice({ id: event.target.value, model: '' })}>
-          {!targets?.length && <option value="">Choose a connection</option>}
-          {targets?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
-        </select></label>
-        <label>Model <select aria-label="Diagnostics model" value={choice.model}
-          onChange={event => setChoice({ ...choice, model: event.target.value })}>
-          <option value="">Default or unspecified</option>
-          {target?.models.map(model => <option key={model.id} value={model.id}>{model.label || model.id}</option>)}
-        </select></label>
+        <label>Connection <Select label="Diagnostics connection" value={choice.id} placeholder="Choose a connection" onPick={id => setChoice({ id, model: '' })} options={targets?.map(row => [row.id, row.name]) || []} /></label>
+        <label>Model <Select label="Diagnostics model" value={choice.model} onPick={model => setChoice({ ...choice, model })}
+          options={[['', 'Default or unspecified'], ...(target?.models || []).map(model => [model.id, model.label || model.id])]} /></label>
       </div>
       {error && <p className="hint warn" role="alert">{error}</p>}
       {!report && !error && <p role="status">Checking availability…</p>}
@@ -131,11 +125,8 @@ export function SkillDiagnostics({ workspaceId }) {
           {!report.collisions.length && <p className="muted">No duplicate names found in this workspace.</p>}
           {report.collisions.map(item => <div key={item.name} className="diagnostic-collision">
             <strong>{item.name}</strong>
-            <label>Source in this workspace <select aria-label={'Source for ' + item.name} value={item.copies.some(copy => copy.key === item.preferred) ? item.preferred : ''}
-              disabled={busy} onChange={event => source(item.name, event.target.value)}>
-              <option value="">Automatic priority</option>
-              {item.copies.map((copy, index) => <option key={copy.key} value={copy.key}>{copy.source} · {copy.path.split('/').slice(-3, -1).join('/') || index + 1}{copy.active ? '' : ' · Off here'}</option>)}
-            </select></label>
+            <label>Source in this workspace <Select label={'Source for ' + item.name} disabled={busy} value={item.copies.some(copy => copy.key === item.preferred) ? item.preferred : ''} onPick={key => source(item.name, key)}
+              options={[['', 'Automatic priority'], ...item.copies.map((copy, index) => [copy.key, `${copy.source} · ${copy.path.split('/').slice(-3, -1).join('/') || index + 1}${copy.active ? '' : ' · Off here'}`])]} /></label>
             {item.preferred && !item.copies.some(copy => copy.key === item.preferred) && <p className="hint warn">The preferred copy is missing. Orin uses automatic priority.</p>}
             {item.chosen ? <p className="muted">Composer uses {item.chosen}</p> : <p className="muted">No copy available for this model.</p>}
             {item.nativeLimit && <p className="hint warn">{item.nativeLimit}</p>}
@@ -146,13 +137,8 @@ export function SkillDiagnostics({ workspaceId }) {
           <h2>Installed skill status</h2>
           <p className="muted">Usage covers this workspace. CLI detection can miss uses. Switching to on demand applies in all of a skill’s assigned workspaces.</p>
           <div className="library-tools">
-            <select aria-label="Filter diagnostic skills" value={filter} onChange={event => setFilter(event.target.value)}>
-              <option value="all">All installed</option><option value="blocked">Unavailable to attach</option>
-              <option value="context">Context impact</option><option value="unused">No recorded use in 30 days</option>
-            </select>
-            <select aria-label="Sort diagnostic skills" value={sort} onChange={event => setSort(event.target.value)}>
-              <option value="name">Name A–Z</option><option value="recent">Recently used</option><option value="used">Most used here</option>
-            </select>
+            <Select label="Filter diagnostic skills" value={filter} onPick={setFilter} options={[['all', 'All installed'], ['blocked', 'Unavailable to attach'], ['context', 'Context impact'], ['unused', 'No recorded use in 30 days']]} />
+            <Select label="Sort diagnostic skills" value={sort} onPick={setSort} options={[['name', 'Name A–Z'], ['recent', 'Recently used'], ['used', 'Most used here']]} />
             {cleanup.length > 0 && <button className="btn sm" disabled={busy} onClick={() => pause(cleanup)}>Pause {cleanup.length} unused here…</button>}
           </div>
           <ul className="diagnostic-rows">{visible.map(entry => <li key={entry.id}>

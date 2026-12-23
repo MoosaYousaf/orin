@@ -1,3 +1,6 @@
+const fs = require('node:fs');
+const { writeJson } = require('./atomic');
+const agyUsage = require('./providers/agy-usage');
 const codexServer = require('./providers/codex-server');
 const copilotServer = require('./providers/copilot-quota');
 
@@ -86,7 +89,24 @@ async function copilot({ live }) {
   return { plan: 'GitHub Copilot', windows };
 }
 
-const SOURCES = { claude: () => claude(), codex, copilot, agy: () => unavailable('unsupported', 'Antigravity does not report plan usage to Orin.') };
+const AGY_WINDOWS = new Map([['5h', 'Session (5 hours)'], ['weekly', 'Week']]);
+async function agy({ live, now = Date.now() }) {
+  if (!live) return unavailable('unsupported', 'Plan usage requires an Antigravity CLI with the usage command.');
+  const groups = await live(), order = [...AGY_WINDOWS.keys()], windows = [];
+  for (const group of groups) for (const b of group.buckets || []) {
+    const resetsAt = Date.parse(b.reset_time);
+    if (!AGY_WINDOWS.has(b.window)) continue;
+    if (!valid(b.remaining_fraction, 1) || Number.isNaN(resetsAt)) return unavailable('unknown', 'Antigravity reported incomplete usage.');
+    if (resetsAt <= now) return unavailable('stale', 'Antigravity has not reported usage since reset.');
+    windows.push({ at: order.indexOf(b.window), id: b.id, label: AGY_WINDOWS.get(b.window) + (groups.length > 1 ? `, ${group.name}` : ''), used: Math.round((1 - b.remaining_fraction) * 100), resetsAt });
+  }
+  return { plan: 'Antigravity', windows: windows.sort((a, b) => a.at - b.at).map(({ at, ...w }) => w) };
+}
+
+const SOURCES = { claude: () => claude(), codex, copilot, agy };
+const LIVE = { codex: codexServer.rateLimits, copilot: copilotServer.quota, agy: agyUsage.usage };
+// `agy usage` takes about 4 seconds, so its reading serves longer.
+const FRESH = { agy: 5 * FRESH_MS };
 
 function normalize(data, now) {
   const windows = data?.windows || [];
@@ -100,18 +120,21 @@ function normalize(data, now) {
 }
 
 class Limits {
-  constructor({ cliPath, sources = SOURCES, onChange = () => {}, now = Date.now }) {
-    Object.assign(this, { cliPath, sources, onChange, now });
+  // file: the last numbers of each CLI, for the display only. They survive a restart and an expired reading.
+  constructor({ cliPath, sources = SOURCES, onChange = () => {}, now = Date.now, file = null }) {
+    Object.assign(this, { cliPath, sources, onChange, now, file });
+    this.last = {};
+    if (file) try { this.last = Object(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* no saved numbers yet */ }
     this.cache = new Map();
     this.loading = new Map();
   }
   supports(cli) { return Object.hasOwn(this.sources, cli); }
   live(cli) {
-    if (this.sources !== SOURCES || !['codex', 'copilot'].includes(cli)) return null;
+    if (this.sources !== SOURCES || !LIVE[cli]) return null;
     const executable = this.cliPath(cli);
     if (!executable) return null;
     const env = require('./providers/cli').childEnv();
-    return () => (cli === 'codex' ? codexServer.rateLimits : copilotServer.quota)({ executable, env });
+    return () => LIVE[cli]({ executable, env });
   }
   publish(cli, data) {
     const at = this.now();
@@ -120,9 +143,21 @@ class Limits {
     if (!reading.windows.length && (previous?.blocked || previous?.status === 'exhausted' || previous?.windows.some(w => w.used >= 90))) {
       reading.blocked = true;
     }
+    // `windows` stays empty for a reading without current numbers, so the Overseer never counts `last` as plan room.
+    if (reading.windows.length) this.keep(cli, { plan: reading.plan, windows: reading.windows, at: reading.at });
+    else if (this.last[cli]) reading.last = this.last[cli];
     this.cache.set(cli, reading);
     this.onChange(cli, reading);
     return reading;
+  }
+  keep(cli, last) {
+    this.last[cli] = last;
+    if (this.file) try { writeJson(this.file, this.last); } catch (error) { console.error(`Could not save the plan usage: ${error.message}`); }
+  }
+  // After a sign-in or a sign-out the numbers can belong to another account.
+  forget(cli) {
+    this.cache.delete(cli);
+    this.keep(cli, undefined);
   }
   observeClaude(info) {
     if (this.sources === SOURCES && info) this.publish('claude', claude(info, this.cache.get('claude'), this.now()));
@@ -134,7 +169,7 @@ class Limits {
     if (cached && cli === 'claude' && this.sources === SOURCES) {
       return cached.expiresAt <= this.now() ? this.publish(cli, normalize(cached, this.now())) : cached;
     }
-    if (!force && cached && this.now() - cached.at < FRESH_MS && !(cached.expiresAt <= this.now())) return cached;
+    if (!force && cached && this.now() - cached.at < (FRESH[cli] || FRESH_MS) && !(cached.expiresAt <= this.now())) return cached;
     const job = Promise.resolve().then(async () => {
       if (cli === 'claude' && this.sources === SOURCES) return this.cache.get(cli) || this.publish(cli, claude());
       try { return this.publish(cli, await this.sources[cli]({ live: this.live(cli), now: this.now() })); }
@@ -150,4 +185,4 @@ class Limits {
   }
 }
 
-module.exports = { Limits, codex, copilot, span };
+module.exports = { Limits, agy, codex, copilot, span };

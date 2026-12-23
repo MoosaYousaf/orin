@@ -9,6 +9,7 @@ import { SkillDiagnostics } from './SkillDiagnostics.jsx';
 import { SkillCollections } from './SkillCollections.jsx';
 import { DiscoverSkills, SkillCatalogSources } from './SkillDiscover.jsx';
 import { RemoveSkillDialog } from './RemoveSkill.jsx';
+import { Select } from './Select.jsx';
 
 export default function SkillsPage() {
   const selected = useStore(s => s.ui.skillsPage);
@@ -20,9 +21,7 @@ export default function SkillsPage() {
       <button className="icon-btn no-drag" aria-label="Back from Skills" onClick={() => setUi({ skillsPage: null })}><ArrowLeft size={16} /></button>
       <strong>Skills</strong><span className="grow" />
       <label className="no-drag library-workspace">Workspace
-        <select aria-label="Skills workspace" value={id || ''} onChange={e => openSkills(e.target.value, tab)}>
-          {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
-        </select>
+        <Select label="Skills workspace" value={id || ''} onPick={next => openSkills(next, tab)} options={workspaces.map(w => [w.id, w.name])} />
       </label>
       <button className="icon-btn no-drag" title="Skill settings" onClick={() => setUi({ settings: 'skills' })}><Settings size={16} /></button>
     </header>
@@ -274,10 +273,8 @@ function Library({ workspaceId }) {
         <label className="skill-search"><Search size={15} /><input aria-label="Search skills" placeholder="Search by name, description or source" value={query} onChange={e => { reset(); setQuery(e.target.value); }} />
           {query && <button aria-label="Clear skill search" onClick={() => { reset(); setQuery(''); }}><X size={14} /></button>}
         </label>
-        <select aria-label="Filter skills" value={filter} onChange={e => { reset(); setFilter(e.target.value); }}>
-          {Object.entries(filters).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}
-        </select>
-        <select aria-label="Sort skills" value={sort} onChange={e => setSort(e.target.value)}><option value="name">Name A–Z</option><option value="recent">Recently used</option></select>
+        <Select label="Filter skills" value={filter} onPick={key => { reset(); setFilter(key); }} options={Object.entries(filters).map(([key, [name]]) => [key, name])} />
+        <Select label="Sort skills" value={sort} onPick={setSort} options={[['name', 'Name A–Z'], ['recent', 'Recently used']]} />
       </div>
       <div className="library-tabs">
         {['all', 'here', 'global', 'disabled', 'external'].map(key => <button aria-pressed={filter === key} key={key} onClick={() => { reset(); setFilter(key); }}>{filters[key][0]}</button>)}

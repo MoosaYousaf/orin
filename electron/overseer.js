@@ -29,7 +29,8 @@ function planUse(reading, model = '') {
   return Math.max(...windows.map(w => w.used));
 }
 
-// Every model the Overseer may use: ready connections, listed or loaded models, no paid keys unless allowed.
+// Every model the Overseer may give tasks to: the listed or loaded models of ready CLIs. An engineer edits files and runs
+// commands in its worktree, and Orin gives API and local models no such tools.
 // An installed CLI may not be signed in, so a CLI counts only after it gave a reply (used) or the user included it.
 // on: false marks a model that the Overseer skips; all: true keeps those in the list for the settings.
 // tierOf(model id) gives a strength from the model catalog's prices; the built-in table and id words are the fallback.
@@ -38,14 +39,13 @@ function candidates({ connections, modelsOf, presets, prefs = {}, used = new Set
   const out = [];
   for (const c of connections) {
     const preset = presets[c.preset];
-    if (!c.ready || !preset || (c.route === 'key' && !prefs.allowPaid)) continue;
+    if (!c.ready || preset?.kind !== 'cli') continue;
     for (const m of modelsOf(c.id) || []) {
       if (!m.id || m.id === 'auto') continue;
       const id = `${c.id}::${m.id}`;
-      // A CLI may be installed but not signed in, and a local model is slow on a small Mac: both need a reply or a choice.
       // An older model of a family ("More models" in the menu) needs a choice too, so the newest models get the work.
-      const on = !exclude.has(id) && (!m.older && (preset.kind !== 'cli' && c.route !== 'local' || used.has(c.id)) || include.has(id));
-      if (on || all) out.push({ id, on, connectionId: c.id, model: m.id, label: `${m.label || m.id} · ${c.name}`, route: c.route, cli: preset.cli, efforts: preset.efforts, tier: (c.route !== 'local' && catalogTier?.(m.id)) || tierOf(m.id, c.route), price: c.route === 'local' ? 0 : priceOf?.(m.id) ?? null });
+      const on = !exclude.has(id) && (!m.older && used.has(c.id) || include.has(id));
+      if (on || all) out.push({ id, on, connectionId: c.id, model: m.id, label: `${m.label || m.id} · ${c.name}`, route: c.route, cli: preset.cli, efforts: preset.efforts, tier: catalogTier?.(m.id) || tierOf(m.id), price: priceOf?.(m.id) ?? null });
     }
   }
   return out;

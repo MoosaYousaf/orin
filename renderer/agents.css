@@ -1,13 +1,11 @@
-.agent-form select, .agent-form textarea {
+.agent-form textarea {
   width: 100%;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   padding: 7px 10px;
 }
-.agent-form textarea { resize: vertical; }
-
-.agent-form select, .agent-form textarea { box-sizing: border-box; min-width: 0; }
+.agent-form textarea { resize: vertical; min-width: 0; }
 .agent-rows .row { flex-wrap: wrap; }
 .agent-rows .row-main { flex: 1 1 180px; overflow-wrap: anywhere; }
 .agent-rows .row-main span { white-space: normal; overflow-wrap: anywhere; }

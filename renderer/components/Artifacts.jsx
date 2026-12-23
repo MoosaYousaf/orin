@@ -5,6 +5,7 @@ import { artifactIndex, selection, selectedEntry } from '../artifact-state.mjs';
 import { location, reference } from '../../electron/artifacts.mjs';
 import { useStore, copyText, getState, setUi, guard, call, loadThread, focusPane } from '../store.js';
 import { ThreadContext, exportText, SnippetPreview, snippetName, previewKind } from './Files.jsx';
+import { Select } from './Select.jsx';
 
 export function toggleArtifacts(thread) {
   focusPane(thread.id);
@@ -158,15 +159,10 @@ export function ArtifactPanel({ threadId, size }) {
     </div>
     <div className="panel-body">
       {(groups.size > 0 || view.live) && <div className="artifact-tools artifact-selectors">
-        <select aria-label="Artifact" value={entry?.slug || ''} onChange={e => choose(groups.get(e.target.value).at(-1))}>
-          {!entry && <option value="" disabled>Choose an artifact</option>}
-          {view.live && !groups.has(entry.slug) && <option value={entry.slug}>{entry.title}</option>}
-          {[...groups].map(([slug, list]) => <option key={slug} value={slug}>{list.at(-1).title} · {slug}</option>)}
-        </select>
+        <Select label="Artifact" value={entry?.slug} placeholder="Choose an artifact" onPick={slug => choose(groups.get(slug).at(-1))}
+          options={[...(view.live && !groups.has(entry.slug) ? [[entry.slug, entry.title]] : []), ...[...groups].map(([slug, list]) => [slug, `${list.at(-1).title} · ${slug}`])]} />
         {view.live ? <span className="muted">Generating…</span> :
-          entry && <select aria-label="Artifact version" value={entry.version} onChange={e => choose(groups.get(entry.slug)[Number(e.target.value) - 1])}>
-            {groups.get(entry.slug).map(v => <option key={v.key} value={v.version}>v{v.version}</option>)}
-          </select>}
+          entry && <Select label="Artifact version" value={entry.version} onPick={version => choose(groups.get(entry.slug)[version - 1])} options={groups.get(entry.slug).map(v => [v.version, `v${v.version}`])} />}
       </div>}
       {entry ? <>
         <strong>{entry.title}</strong>

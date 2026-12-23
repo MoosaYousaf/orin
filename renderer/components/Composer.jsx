@@ -7,9 +7,10 @@ import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, new
 import { CommandMenu, useCommands, useMenuItems, trigger, builtin, BUILTINS, optionId } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
 import { PromptLibrary } from './PromptLibrary.jsx';
-import { ModelPicker, OptionPicker } from './ModelPicker.jsx';
+import { ModelPicker } from './ModelPicker.jsx';
 import { Attachments } from './Attachments.jsx';
-import { useLimits, refreshLimits, level, leftText, resetText, WARN } from '../limits.js';
+import { useLimits, refreshLimits, level, leftText, WARN, agoText, windowText } from '../limits.js';
+import { Select } from './Select.jsx';
 
 const MAX_IMAGE = 5 * 1024 * 1024; // the API limit for one image
 const MAX_FILES = 10;
@@ -27,7 +28,6 @@ const cap = text => text.charAt(0).toUpperCase() + text.slice(1);
 // The plan's usage windows for CLI subscriptions: the ring shows the session window (the shortest one) and turns
 // amber at 80% and red at 95% of any window. The hover card shows every window, what is left, the resets, and the context size.
 // API and local models have no plan limits, so their ring shows how full the context was after the last reply.
-const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
 function UsageRing({ thread, preset }) {
   const cli = preset?.cli || null;
   const limits = useLimits(thread.connectionId, cli);
@@ -37,12 +37,13 @@ function UsageRing({ thread, preset }) {
     : usage.window ? `Context: ${tokens(usage.used)} of ${tokens(usage.window)} tokens (${Math.round(contextShare * 100)}%)`
     : `Context: ${tokens(usage.used)} tokens. This model does not report its context size.`;
   const windows = limits?.windows || [];
-  const session = windows[0];
-  const share = session ? Math.max(0, Math.min(1, session.used / 100)) : contextShare;
-  const tone = level(windows.length ? Math.max(...windows.map(w => w.used)) : contextShare * 100);
-  const nearest = windows.filter(w => w.used >= WARN).sort((a, b) => b.used - a.used)[0];
+  const known = windows.filter(w => w.used != null);
+  const session = known[0];
+  const share = session ? Math.max(0, Math.min(1, session.used / 100)) : windows.length ? 0 : contextShare;
+  const tone = limits?.status === 'exhausted' ? 'full' : level(known.length ? Math.max(...known.map(w => w.used)) : windows.length ? 0 : contextShare * 100);
+  const nearest = known.filter(w => w.used >= WARN).sort((a, b) => b.used - a.used)[0];
   // The label says all that the card shows, because the card opens only for the eye.
-  const label = [limits?.plan, ...windows.map(w => `${w.label}: ${w.used}% used, ${leftText(w)}`), limits?.note, context].filter(Boolean).join('. ').replaceAll('..', '.');
+  const label = [limits?.plan, ...windows.map(w => (w.used == null ? `${w.label}: ${windowText(w)}` : `${w.label}: ${w.used}% used, ${leftText(w)}`)), limits?.old && `Last reading ${agoText(limits.at)}`, limits?.note, context].filter(Boolean).join('. ').replaceAll('..', '.');
   const r = 6.5;
   return (
     <>
@@ -56,14 +57,14 @@ function UsageRing({ thread, preset }) {
           {limits?.plan ? <span className="usage-plan">{limits.plan}</span> : cli && !limits ? <span className="usage-misc">Reading plan usage…</span> : null}
           {windows.map(w => (
             <span key={w.id} className="usage-row">
-              <span className="usage-head"><span>{w.label}</span><span>{w.used}% used</span></span>
-              <span className={`usage-bar ${level(w.used)}`}><i style={{ width: `${w.used}%` }} /></span>
-              <span className="usage-foot">{leftText(w)}{w.resetsAt ? ` · ${resetText(w.resetsAt)}` : ''}</span>
+              <span className="usage-head"><span>{w.label}</span><span>{w.used == null ? '' : `${w.used}% used`}</span></span>
+              <span className={`usage-bar ${level(w.used)}`}><i style={{ width: `${w.used || 0}%` }} /></span>
+              <span className="usage-foot">{windowText(w)}</span>
             </span>
           ))}
           <span className="usage-misc">{context}</span>
           {limits?.note ? <span className="usage-misc">{limits.note}</span> : null}
-          {windows.length && limits?.at ? <span className="usage-misc">Updated {ago(limits.at)}</span> : null}
+          {windows.length && limits?.at ? <span className="usage-misc">{limits.old ? 'Last reading' : 'Updated'} {agoText(limits.at)}</span> : null}
         </span>
       </span>
     </>
@@ -571,7 +572,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
           onCompare={selection.length || trial || running || waiting || thread.planner || thread.task != null || (!text.trim() && !files.length) ? null : () => setComparing(true)} />
         {comparing ? <ModelPicker thread={thread} label="Compare with…" onChoose={compareWith} onDismiss={() => setComparing(false)} /> : null}
         <MicButton threadId={thread.id} />
-        <OptionPicker options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
+        <Select chip options={modes} value={mode.id} disabled={running || waiting} onPick={onAccess} title={mode.detail} danger={mode.danger} label="Access mode" openKey={`${thread.id}:access`} />
         <PromptLibrary draft={text} messages={thread.messages} insert={body => {
           setMenu(null);
           update(text ? text + '\n\n' + body : body);
@@ -584,7 +585,7 @@ export function Composer({ thread, workspace, modelLabel, navigation }) {
         <span className="grow" />
         <ModelPicker thread={thread} label={thread.planner ? `Overseer · ${modelLabel.split(' · ')[0]}` : modelLabel} disabled={running || waiting} openKey={`${thread.id}:model`} />
         {preset?.efforts?.length > 1 ? (
-          <OptionPicker options={preset.efforts.map(e => ({ id: e, label: e ? cap(e) : 'Default effort' }))} value={thread.effort} disabled={running || waiting} onPick={effort => setting({ effort })} title="Effort" label="Effort" align="end" openKey={`${thread.id}:effort`} />
+          <Select chip options={preset.efforts.map(e => [e, e ? cap(e) : 'Default effort'])} value={thread.effort} disabled={running || waiting} onPick={effort => setting({ effort })} title="Effort" label="Effort" align="end" openKey={`${thread.id}:effort`} />
         ) : null}
         <UsageRing thread={thread} preset={preset} />
       </div>

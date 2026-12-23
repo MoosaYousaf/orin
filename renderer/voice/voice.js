@@ -1,7 +1,7 @@
 // Voice input: one recording at a time for the whole window. Main runs Apple speech recognition on this Mac
 // (electron/speech.js). The words go into the conversation's composer while the user speaks, after any text
 // already there, so the user can check them before sending. Esc puts the composer back as it was.
-import { set, getState, call, toast } from '../store.js';
+import { set, getState, call, toast, errorText } from '../store.js';
 import { getDraft, setDraft } from '../components/Composer.jsx';
 
 let before = '', lastApplied = '', stopAsked = false, generation = 0, startPending, stopPending;
@@ -56,7 +56,7 @@ export async function stopVoice({ finish = false } = {}) {
     const words = await call('voice:stop');
     if (token === generation) applyWords(threadId, words);
   } catch (error) {
-    toast(`Voice input failed: ${String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`);
+    toast(`Voice input failed: ${errorText(error)}`);
   } finally {
     if (token === generation) setVoice({ state: 'idle', threadId: null, level: 0 });
   }

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Layers, PackagePlus, Plus, Search } from 'lucide-react';
-import { askConfirm, call, guard, setUi, toast } from '../store.js';
+import { askConfirm, call, guard, setUi, toast, errorText } from '../store.js';
 import { SkillReview } from './SkillReview.jsx';
+import { Select } from './Select.jsx';
 
 const empty = { title: '', members: [] };
 const memberKey = member => member.skillId ? 'skill:' + member.skillId : 'catalog:' + member.catalogId;
@@ -66,10 +67,7 @@ function VariantEditor({ group, data, onSave, onCancel, busy }) {
       </label>)}
     </div>
     <label>Preferred version
-      <select value={preferred} onChange={event => setPreferred(event.target.value)}>
-        <option value="">Choose automatically</option>
-        {available.filter(skill => members.includes(skill.id)).map(skill => <option key={skill.id} value={skill.id}>{skill.name}</option>)}
-      </select>
+      <Select label="Preferred version" value={preferred} onPick={setPreferred} options={[['', 'Choose automatically'], ...available.filter(skill => members.includes(skill.id)).map(skill => [skill.id, skill.name])]} />
     </label>
     <p className="muted">Orin uses the preferred version where eligible. Otherwise it favors the most specific model match. Each version keeps its own scope and settings.</p>
     <div className="collection-actions">
@@ -153,7 +151,7 @@ export function SkillCollections({ workspaceId }) {
       if (mounted.current) setReview(staged);
       else await call('skills:discard', staged.stageId);
     } catch (error) {
-      if (mounted.current) setFailure(error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      if (mounted.current) setFailure(errorText(error));
     } finally {
       if (mounted.current) setBusy(false);
     }

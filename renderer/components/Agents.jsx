@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm, openThread, setUi } from '../store.js';
+import { useStore, call, askConfirm, openThread, setUi, errorText } from '../store.js';
+import { Select } from './Select.jsx';
 
 export const STATES = { queued: 'Queued', starting: 'Starting', running: 'Running', waiting: 'Waiting for you', paused: 'Paused', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', interrupted: 'Interrupted' };
 export const OPEN = ['queued', 'starting', 'running', 'waiting', 'paused'];
 
-export const message = error => String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 function AgentForm({ initial, connections, presets, modes, workspaces, onCancel, onSave }) {
   const [form, setForm] = useState(() => initial ? { ...initial } : { name: '', connectionId: '', model: null, mode: '', workspaceId: '', instructions: '', active: false });
@@ -20,10 +20,11 @@ function AgentForm({ initial, connections, presets, modes, workspaces, onCancel,
   useEffect(() => {
     let current = true;
     setModelState(null);
-    if (connection) call('models:list', connection.id).then(list => { if (current) setModelState({ id: connection.id, list }); }, e => { if (current) setModelState({ id: connection.id, error: message(e) }); });
+    if (connection) call('models:list', connection.id).then(list => { if (current) setModelState({ id: connection.id, list }); }, e => { if (current) setModelState({ id: connection.id, error: errorText(e) }); });
     return () => { current = false; };
   }, [connection?.id]);
-  const field = key => e => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  const set = key => value => setForm(f => ({ ...f, [key]: value }));
+  const field = key => e => set(key)(e.target.type === 'checkbox' ? e.target.checked : e.target.value);
   const modelResult = modelState?.id === connection?.id ? modelState : null;
   const models = modelResult?.list;
   const validModel = !!models?.some(m => m.id === form.model);
@@ -35,23 +36,24 @@ function AgentForm({ initial, connections, presets, modes, workspaces, onCancel,
     setError('');
     try {
       await onSave(initial?.id, { name: form.name, connectionId: form.connectionId, model: form.model, mode: form.mode, workspaceId: form.workspaceId || null, instructions: form.instructions, active: form.active, ...(initial && (form.connectionId !== initial.connectionId || form.model !== initial.model) ? { effort: '' } : {}) });
-    } catch (e) { setError(message(e)); } finally { savingRef.current = false; setSaving(false); }
+    } catch (e) { setError(errorText(e)); } finally { savingRef.current = false; setSaving(false); }
   };
   return <div className="form agent-form">
     <label className="field"><span>Name</span><input value={form.name} maxLength={100} onChange={field('name')} /></label>
-    <label className="field"><span>Connection</span><select value={connection?.id || ''} onChange={e => {
-      const c = connections.find(item => item.id === e.target.value);
+    <label className="field"><span>Connection</span><Select label="Connection" value={form.connectionId} placeholder="Choose a ready connection" options={connections.filter(c => c.ready && !c.capped).map(c => [c.id, c.name])} onPick={connectionId => {
+      const c = connections.find(item => item.id === connectionId);
       const p = c && presets[c.preset];
       const available = c ? (modes[c.kind === 'cli' ? 'cli' : 'api'] || []).filter(m => !m.asks || p?.asks) : [];
-      setForm(f => ({ ...f, connectionId: e.target.value, model: null, mode: available.find(m => m.id === 'read')?.id || available.find(m => m.id === 'ask')?.id || available[0]?.id || '' }));
+      setForm(f => ({ ...f, connectionId, model: null, mode: available.find(m => m.id === 'read')?.id || available.find(m => m.id === 'ask')?.id || available[0]?.id || '' }));
       setError('');
-    }}><option value="">Choose a ready connection</option>{connections.filter(c => c.ready && !c.capped).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-    <label className="field"><span>Model</span><select value={validModel ? String(models.findIndex(m => m.id === form.model)) : ''} onChange={e => setForm(f => ({ ...f, model: e.target.value === '' ? null : models[Number(e.target.value)].id }))} disabled={!connection || !models}><option value="">{!connection ? 'Select a connection' : modelResult?.error ? 'Models unavailable' : models ? 'Choose a model' : 'Loading models…'}</option>{models?.map((m, i) => <option key={i} value={i}>{m.label || m.id || 'Default model'}</option>)}</select></label>
+    }} /></label>
+    <label className="field"><span>Model</span><Select label="Model" value={form.model} onPick={set('model')} disabled={!connection || !models} options={models?.map(m => [m.id, m.label || m.id || 'Default model']) || []}
+      placeholder={!connection ? 'Select a connection' : modelResult?.error ? 'Models unavailable' : models ? 'Choose a model' : 'Loading models…'} /></label>
     {modelResult?.error && <p className="hint warn" role="alert">Could not load models: {modelResult.error}</p>}
     {initial && models && !validModel && form.model !== null ? <p className="hint warn">Saved model is unavailable. Choose an available connection and model to save changes.</p> : null}
-    <label className="field"><span>Access mode</span><select value={validMode ? form.mode : ''} onChange={field('mode')}><option value="">Choose access</option>{choices.map(m => <option key={m.id} value={m.id}>{m.label}{m.danger ? ' — full access' : ''}</option>)}</select></label>
+    <label className="field"><span>Access mode</span><Select label="Access mode" value={form.mode} placeholder="Choose access" onPick={set('mode')} options={choices.map(m => [m.id, m.label + (m.danger ? ' — full access' : '')])} /></label>
     {choices.find(m => m.id === form.mode) ? <p className={`hint ${choices.find(m => m.id === form.mode).danger ? 'warn' : ''}`}>{choices.find(m => m.id === form.mode).detail}</p> : null}
-    <label className="field"><span>Workspace (optional)</span><select value={form.workspaceId || ''} onChange={field('workspaceId')}><option value="">No workspace</option>{workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+    <label className="field"><span>Workspace (optional)</span><Select label="Workspace" value={form.workspaceId || ''} onPick={set('workspaceId')} options={[['', 'No workspace'], ...workspaces.map(w => [w.id, w.name])]} /></label>
     <label className="field"><span>Instructions</span><textarea rows={4} maxLength={20000} value={form.instructions} onChange={field('instructions')} /></label>
     <label className="check"><input type="checkbox" checked={form.active} onChange={field('active')} /> Active (scheduled routines may run)</label>
     {error && <p className="hint warn" role="alert">{error}</p>}
@@ -101,7 +103,7 @@ export function Agents() {
     if (n === latest.current) setState(next);
   };
   useEffect(() => {
-    const read = () => refresh().catch(e => setError(message(e)));
+    const read = () => refresh().catch(e => setError(errorText(e)));
     read();
     const off = window.orin.on('automation-changed', read);
     return () => { latest.current++; off?.(); };
@@ -116,7 +118,7 @@ export function Agents() {
   const action = async fn => {
     if (busyRef.current || editing) return;
     busyRef.current = true; setBusy(true); setError('');
-    try { await fn(); await refresh(); } catch (e) { setError(message(e)); } finally { busyRef.current = false; setBusy(false); }
+    try { await fn(); await refresh(); } catch (e) { setError(errorText(e)); } finally { busyRef.current = false; setBusy(false); }
   };
   const readOnly = state?.readOnly.includes('agents');
   return <>
@@ -125,7 +127,7 @@ export function Agents() {
     {state?.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
     {readOnly && <p className="hint warn">Agent profiles are read only in this version of Orin.</p>}
     {error && <p className="hint warn" role="alert">{error}</p>}
-    {editing && <AgentForm key={editing.id || 'new'} initial={editing === 'new' ? null : editing} {...{ connections, presets, modes, workspaces }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'agents', id || null, input); setEditing(null); try { await refresh(); } catch (e) { setError(message(e)); } }} />}
+    {editing && <AgentForm key={editing.id || 'new'} initial={editing === 'new' ? null : editing} {...{ connections, presets, modes, workspaces }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'agents', id || null, input); setEditing(null); try { await refresh(); } catch (e) { setError(errorText(e)); } }} />}
     <ul className="rows agent-rows">{state?.agents.map(agent => {
       const connection = connections.find(c => c.id === agent.connectionId);
       const workspace = workspaces.find(w => w.id === agent.workspaceId);

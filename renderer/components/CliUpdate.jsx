@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { call, guard, toast } from '../store.js';
+import { call, guard, toast, errorText } from '../store.js';
 
 export function CliUpdate({ cli, title }) {
   const [status, setStatus] = useState(null);
@@ -23,7 +23,7 @@ export function CliUpdate({ cli, title }) {
       setStatus(value);
       if (value.modelError) setError(`${title} updated, but its models could not be refreshed: ${value.modelError}`);
       else toast(`${value.version} ready. ${title} models refreshed.`);
-    } catch (e) { setError(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+    } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   });
   return <div className="plan-note">

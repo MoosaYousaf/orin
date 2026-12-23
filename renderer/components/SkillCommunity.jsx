@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Flag, Plus, RefreshCw, Search, ThumbsUp } from 'lucide-react';
-import { call, guard, setUi, toast } from '../store.js';
+import { call, guard, setUi, toast, errorText } from '../store.js';
 import { SkillReview } from './SkillReview.jsx';
+import { Select } from './Select.jsx';
 
 const categories = ['Development', 'Design', 'Testing', 'Writing', 'Research', 'Data', 'Planning', 'Other'];
 const modelNames = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', copilot: 'GitHub Copilot' };
@@ -36,7 +37,7 @@ function Submission({ close, published }) {
         published(url);
       }
     } catch (failure) {
-      setError(failure.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      setError(errorText(failure));
       if (preview) setPreview(null);
     } finally { setBusy(false); }
   };
@@ -53,12 +54,9 @@ function Submission({ close, published }) {
         <label>Title<input required value={fields.title} minLength={3} maxLength={120} onChange={event => change('title', event.target.value)} /></label>
         <label>Description<textarea required value={fields.description} minLength={12} maxLength={500} rows={3} onChange={event => change('description', event.target.value)} /></label>
         <div className="community-fields">
-          <label>Category<select value={fields.category} onChange={event => change('category', event.target.value)}>{categories.map(item => <option key={item}>{item}</option>)}</select></label>
-          <label>Model compatibility<select value={Array.isArray(fields.compatibility) ? fields.compatibility[0] : fields.compatibility}
-            onChange={event => change('compatibility', Object.hasOwn(modelNames, event.target.value) ? [event.target.value] : event.target.value)}>
-            <option value="unknown">Unspecified</option><option value="all">All models</option>
-            {Object.entries(modelNames).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
-          </select></label>
+          <label>Category<Select label="Category" value={fields.category} onPick={value => change('category', value)} options={categories.map(item => [item, item])} /></label>
+          <label>Model compatibility<Select label="Model compatibility" value={Array.isArray(fields.compatibility) ? fields.compatibility[0] : fields.compatibility}
+            onPick={value => change('compatibility', Object.hasOwn(modelNames, value) ? [value] : value)} options={[['unknown', 'Unspecified'], ['all', 'All models'], ...Object.entries(modelNames)]} /></label>
         </div>
       </>}
       {error && <p className="hint warn" role="alert">{error}</p>}
@@ -204,12 +202,8 @@ export function SkillCommunityPage({ workspaceId }) {
         <button className="btn" disabled={busy} onClick={async () => { setBusy(true); await load(true); if (live.current) setBusy(false); }}><RefreshCw size={14} />Refresh</button>
       </div>
       <div className="library-tools community-filters">
-        <select aria-label="Community category" value={category} onChange={event => { setCategory(event.target.value); setLimit(36); }}>
-          <option value="">All categories</option>{groups.map(group => <option key={group}>{group}</option>)}
-        </select>
-        <select aria-label="Sort community skills" value={order} onChange={event => { setOrder(event.target.value); setLimit(36); }}>
-          <option value="liked">Most liked</option><option value="new">Newest</option>
-        </select>
+        <Select label="Community category" value={category} onPick={value => { setCategory(value); setLimit(36); }} options={[['', 'All categories'], ...groups.map(group => [group, group])]} />
+        <Select label="Sort community skills" value={order} onPick={value => { setOrder(value); setLimit(36); }} options={[['liked', 'Most liked'], ['new', 'Newest']]} />
         <span role="status" className="muted">{data ? rows.length + (rows.length === 1 ? ' skill' : ' skills') : 'Loading community skills…'}</span>
       </div>
       {error && <p className="hint warn" role="alert">{data?.cachedAt ? 'Showing the cached index. ' : ''}{error}</p>}

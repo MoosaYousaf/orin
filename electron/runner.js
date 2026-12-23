@@ -224,8 +224,7 @@ class Runner {
   overseerCandidates({ all = false } = {}) {
     const prefs = this.store.data.preferences.overseer || {};
     const used = new Set(this.store.data.threads.flatMap(t => t.messages.filter(m => m.role === 'assistant' && !m.error && m.connectionId).map(m => m.connectionId)));
-    // A connection at its monthly spend limit is not a candidate.
-    return overseer.candidates({ connections: this.connections().filter(c => !c.capped), modelsOf: id => this.models(id), presets, prefs, used, all, tierOf: this.catalog && (id => this.catalog.tier(id)), priceOf: this.catalog && (id => this.catalog.price(id)) });
+    return overseer.candidates({ connections: this.connections(), modelsOf: id => this.models(id), presets, prefs, used, all, tierOf: this.catalog && (id => this.catalog.tier(id)), priceOf: this.catalog && (id => this.catalog.price(id)) });
   }
   async startWithSkills(threadId, message) {
     const thread = this.store.thread(threadId);

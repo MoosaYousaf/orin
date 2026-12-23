@@ -14,7 +14,7 @@ Private packaging, account authentication, payment handling and license verifica
 
 The descriptor has an `edition` of `community` or `official`, a synchronous `register(context)`, and an optional synchronous `readGrant()` for official builds. Read only cached, previously verified local access here. All network refresh and grant verification belong to a future account service. Call `changed()` when local state changes so open windows refresh.
 
-An official descriptor can also have `orchestration: { prompt, admit }`. Main gives it to the planner only with live `advancedOrchestration` access. `prompt` is added to the planner's instructions. `admit({ files, working, total })` runs synchronously before each engineer starts and returns a refusal text, or an empty string. `working` lists the engineers of the same run and `total` counts the engineers of all runs. It cannot raise the planner's own limits, choose a model, or change access.
+An official descriptor can also have `orchestration: { prompt, admit, check? }`. Main gives it to the planner only with live `advancedOrchestration` access. `prompt` is added to the planner's instructions. `admit({ files, working, total })` runs synchronously before each engineer starts and returns a refusal text, or an empty string. `working` lists the engineers of the same run and `total` counts the engineers of all runs. `check(workspaceId)` returns null or `{ command, run({ dir, temp, env, signal }) }`; `run` resolves to `{ passed, code, output }` and gates each merge (Planner runs in `docs/ARCHITECTURE.md`). The bundled module owns the sandbox. The policy cannot raise the planner's own limits, choose a model, or change access.
 
 The context supports these registrations during startup only.
 
@@ -26,7 +26,7 @@ The context supports these registrations during startup only.
 | `activity()` | Read current automation, planner runs, pending decision metadata and thread summaries in main with live advanced orchestration access. The reply lookup returns saved assistant parts only. Never return the raw snapshot to IPC. |
 | `settingsPage(id)` | Enable a matching, bundled Settings destination. |
 | `invoke(id, ...args)` | Dispatch an operation internally after setup using the same policy as IPC. |
-| `secrets.get(key)`, `secrets.set(key, value)` | Keep the module's own values encrypted through the Keychain. Main stores each one as `extension:<key>`; other saved keys are out of reach. |
+| `secrets.get(key)`, `secrets.has(key)`, `secrets.set(key, value)` | Keep the module's own values encrypted through the Keychain. `get` returns null for a value that the Keychain cannot unlock, and `has` still returns true. Main stores each one as `extension:<key>`; other saved keys are out of reach. |
 | `background(job, { delay, every })` | Run a check now or after a delay, then on a timer. It follows **Connect automatically** and stops on abort. |
 | `openExternal(url)` | Open an https link in the browser. |
 | `signal` | Observe the shutdown AbortSignal in long-running work. |

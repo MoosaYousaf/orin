@@ -14,10 +14,17 @@ const modelsOf = id => (presets[id]?.models || [{ id: 'gpt-x-mini', label: 'mini
 const used = new Set(['claude-code', 'codex']);
 const list = overseer.candidates({ connections, modelsOf, presets, used });
 
-test('overseer: candidates skip CLI defaults, missing or unused CLIs, paid keys (unless allowed), and excluded models', () => {
-  assert.ok(list.every(c => c.model && c.on && c.connectionId !== 'antigravity' && c.connectionId !== 'k1'));
+// An engineer edits files and runs commands in its worktree. Orin gives API and local models no such tools.
+test('overseer: only CLI connections can be engineers, whatever the saved settings say', () => {
+  const others = [...connections, { id: 'local', preset: 'local', name: 'Local', route: 'local', ready: true }];
+  const prefs = { allowPaid: true, include: ['k1::gpt-x-mini', 'local::qwen'] };
+  const ids = overseer.candidates({ connections: others, modelsOf: id => (id === 'local' ? [{ id: 'qwen' }] : modelsOf(id)), presets, used: new Set([...used, 'k1', 'local']), prefs, all: true }).map(c => c.connectionId);
+  assert.deepEqual([...new Set(ids)], ['claude-code', 'codex']);
+});
+
+test('overseer: candidates skip CLI defaults, missing or unused CLIs, and excluded models', () => {
+  assert.ok(list.every(c => c.model && c.on && c.connectionId !== 'antigravity'));
   assert.equal(list.length, 8);
-  assert.ok(overseer.candidates({ connections, modelsOf, presets, used, prefs: { allowPaid: true } }).some(c => c.connectionId === 'k1'));
   assert.ok(!overseer.candidates({ connections, modelsOf, presets, used, prefs: { exclude: ['codex::gpt-6-luna'] } }).some(c => c.id === 'codex::gpt-6-luna'));
   // A CLI with no reply yet is off unless the user included its model; the settings list shows it as off.
   assert.deepEqual(overseer.candidates({ connections, modelsOf, presets, used: new Set(['codex']), prefs: { include: ['claude-code::claude-haiku-5-5'] } }).filter(c => c.connectionId === 'claude-code').map(c => c.model), ['claude-haiku-5-5']);

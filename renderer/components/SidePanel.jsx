@@ -3,7 +3,7 @@ import './Skills.css';
 import { addSkillToDraft } from './Composer.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { X, ExternalLink, Plus, Minus, GitBranch, GitPullRequest, Check, Circle, ChevronDown, ArrowUp, ArrowDown, Search, ArrowUpRight } from 'lucide-react';
-import { useStore, setUi, openSkills, call, guard, toast, askText } from '../store.js';
+import { useStore, setUi, openSkills, call, guard, toast, askText, errorText } from '../store.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { useCommands } from './CommandMenu.jsx';
 import { RunPanel } from './RunPanel.jsx';
@@ -64,7 +64,7 @@ function PullRequests({ workspaceId, status }) {
   const [creating, setCreating] = useState(false);
   const [menu, setMenu] = useState(null); // { pr, anchor }
   const load = useCallback(() => Promise.all([call('github:current', workspaceId), call('github:list', workspaceId)])
-    .then(([current, list]) => setState({ current, list }), error => setState({ error: String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })), [workspaceId]);
+    .then(([current, list]) => setState({ current, list }), error => setState({ error: errorText(error) })), [workspaceId]);
   useEffect(() => { load(); }, [load, status.branch, status.upstream, status.ahead]);
   if (!state) return <p className="muted pad">Loading pull requests…</p>;
   if (state.error) return <p className="muted pad pr-error">{state.error}</p>;

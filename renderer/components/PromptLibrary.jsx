@@ -1,11 +1,10 @@
 import { useRef, useState } from 'react';
 import { Bookmark, Heart, Star, X, RefreshCw, Upload, Flag } from 'lucide-react';
-import { call, copyText, toast, askText, askConfirm } from '../store.js';
+import { call, copyText, toast, askText, askConfirm, errorText } from '../store.js';
 import { blanks, fill } from '../blanks.mjs';
 
 const tabs = ['Favorites', 'Saved', 'Recent', 'Community'];
 const textOf = m => m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n');
-const clean = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 // Asks for each blank in order. Null when the user cancels one.
 async function fillBlanks(body) {
@@ -47,7 +46,7 @@ export function PromptLibrary({ draft, messages, insert }) {
   const loadMarket = async refresh => {
     setMarketError('');
     try { const result = await call('prompt-market:list', refresh); setMarket(result); if (result.error) setMarketError(result.error); }
-    catch (error) { setMarket({ items: [] }); setMarketError(clean(error)); }
+    catch (error) { setMarket({ items: [] }); setMarketError(errorText(error)); }
   };
   const open = async () => {
     try { setData(await call('prompts:get')); } catch (error) { toast(error); return; }
@@ -58,13 +57,13 @@ export function PromptLibrary({ draft, messages, insert }) {
   };
   // Every change returns the whole library; an error shows in the status line.
   const change = async (channel, ...args) => {
-    try { setData(await call(channel, ...args)); setNotice(''); return true; } catch (error) { setNotice(clean(error)); return false; }
+    try { setData(await call(channel, ...args)); setNotice(''); return true; } catch (error) { setNotice(errorText(error)); return false; }
   };
   const select = name => { setTab(name); setQuery(''); setNotice(''); if (name === 'Community' && !market) loadMarket(false); };
   const like = async item => {
     const on = !data.liked.includes(`gh#${item.number}`);
     try { const result = await call('prompt-market:like', item.number, on); setData(result.library); setMarket({ items: result.items }); setNotice(''); }
-    catch (error) { setNotice(clean(error)); }
+    catch (error) { setNotice(errorText(error)); }
   };
   // A report is a public 👎 on GitHub. Reported prompts are hidden; the prompt gate removes them for everyone.
   const report = async item => {

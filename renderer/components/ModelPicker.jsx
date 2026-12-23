@@ -176,34 +176,3 @@ export function ModelPicker({ thread, label, disabled, openKey, onChoose, onDism
     </div>
   );
 }
-
-// A short list of choices (access mode, effort) in the same popover as the model list. Native selects use the
-// system menu, which ignores the theme and opens scrolled to the selected item.
-export function OptionPicker({ options, value, onPick, disabled, title, danger, label: name, align = 'start', openKey }) {
-  const [open, setOpen] = useState(false);
-  useOpenOn(disabled ? null : openKey, useCallback(() => setOpen(true), []));
-  const close = useCallback(() => setOpen(false), []);
-  const ref = useDismiss(open, close);
-  useTopLayer(ref, open);
-  const current = options.find(o => o.id === value) || options[0];
-  return (
-    <div className="picker" ref={ref}>
-      <button className={`chip ${danger ? 'danger' : ''}`} disabled={disabled} onClick={() => setOpen(!open)} title={title} aria-haspopup="listbox" aria-expanded={open} aria-label={name ? `${name}: ${current?.label}` : undefined} data-picker={name}>
-        <span className="chip-label">{current?.label}</span> <ChevronDown size={13} />
-      </button>
-      {open ? (
-        <div popover="manual" className={`popover picker-pop option-pop ${align} ${options.some(o => o.detail) ? 'wide' : ''}`} role="listbox" aria-label={name}
-          onKeyDown={e => listKeys(e, e.currentTarget)}>
-          <div className="pick-scroll">
-            {options.map(o => (
-              <button key={o.id} role="option" aria-selected={o.id === value} className={`pick-item option-item ${o.id === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`} onClick={() => { close(); if (o.id !== value) onPick(o.id); }}>
-                <span className="option-text"><span className="pick-label">{o.label}</span>{o.detail ? <span className="option-detail">{o.detail}</span> : null}</span>
-                {o.id === value ? <Check size={14} className="pick-check" /> : null}
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}

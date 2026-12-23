@@ -5,7 +5,9 @@ const path = require('node:path');
 
 // Selection and the live state show as a background, never as a bar on one edge. A side bar on a rounded element
 // draws as a crescent (the old active conversation row and the Market and Terminal buttons had one).
-const css = fs.readFileSync(path.join(__dirname, '../renderer/styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const root = path.join(__dirname, '../renderer');
+const sheets = fs.readdirSync(root, { recursive: true }).filter(name => name.endsWith('.css')).sort((a, b) => (b === 'styles.css') - (a === 'styles.css'));
+const css = sheets.map(name => fs.readFileSync(path.join(root, name), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selector: selector.trim(), body }));
 const STATE = /\.(active|on|selected|current|open|live|checked)\b|\[aria-(current|selected|pressed|checked|expanded)/;
 
@@ -25,6 +27,27 @@ test('styles: a focus ring never changes the shape of the element it marks', () 
   // A pseudo-element (a tooltip bubble) has its own shape; only the focused element itself counts.
   const bad = rules.filter(r => r.selector.split(',').some(part => /:focus(-visible|-within)?\b/.test(part) && !/::?(before|after)/.test(part)) && /(^|;)\s*border-radius\s*:/.test(r.body));
   assert.deepEqual(bad.map(r => r.selector), []);
+});
+
+// One ring for the whole app, for keyboard use. Chromium matches :focus-visible on a text field also after a mouse
+// click, so a text field shows its caret and no ring. A component adds no focus border, ring, or glow of its own.
+const FOCUS = [':focus-visible, .thread-row:has(> .thread-title:focus-visible)', ':is(.btn.primary, .send, a):focus-visible', ':is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, [tabindex="-1"], .thread-title):focus-visible'];
+const focusLooks = list => list.filter(r => /:focus(-visible|-within)?\b/.test(r.selector) && !/::?(before|after)/.test(r.selector)
+  && /(^|;)\s*(outline|border|box-shadow)[\w-]*\s*:/.test(r.body) || /(^|;)\s*outline\s*:\s*(0|none)\b/.test(r.body)).map(r => r.selector);
+test('styles: one focus ring for the whole app, and none on a text field', () => {
+  assert.deepEqual(focusLooks([{ selector: '.box:focus-within', body: ' border-color: red; ' }, { selector: '.box input', body: ' outline: 0; ' }, { selector: '.row:focus-visible', body: ' background: red; ' }]), ['.box:focus-within', '.box input']);
+  assert.deepEqual(focusLooks(rules), FOCUS);
+});
+
+// A halo is the live state (a running conversation, the microphone). Hover and selection are a background.
+test('styles: only the live state draws a halo', () => {
+  const halo = r => [...r.body.matchAll(/box-shadow\s*:([^;]+)/g)].some(([, value]) => /(^|,|inset)\s*0 0 0 (?!1px (rgba|var\(--border))/.test(value));
+  assert.equal(halo({ body: ' box-shadow: var(--shadow), 0 0 0 4px red; ' }), true);
+  assert.deepEqual(rules.filter(halo).map(r => r.selector).filter(selector => !/^(\.dot-live|\.icon-btn\.mic\.live|0%, 100%|50%)$/.test(selector)), []);
+});
+
+test('styles: the time field shows no native clock popup', () => {
+  assert.ok(rules.some(r => r.selector === 'input::-webkit-calendar-picker-indicator' && /display:\s*none/.test(r.body)));
 });
 
 test('styles: focus mode draws no bullet before replies, tools, or thinking', () => {

@@ -20,7 +20,8 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     if (process.env.FAKE_ENGINEERS_MEET) {
       log.push(`parallel rules=${/Test rules for parallel work/.test(arg('--append-system-prompt') || '')}`);
       for (const n of [1, 2]) await call('dispatch', { title: `Part ${n}`, task: 'x', files: [`task-${n}.txt`], strength: 'fast', parallel: true });
-      for (const n of [1, 2]) { await call('wait', {}); await call('merge', { task: n }); }
+      // wait returns the task that ended first.
+      for (let i = 0; i < 2; i++) await call('merge', { task: Number((await call('wait', {})).match(/^Task (\d+)/)[1]) });
       await call('finish', { summary: 'Both parts are in.' });
       await client.close();
       out({ type: 'assistant', message: { content: [{ type: 'text', text: log.join('\n') }] } });

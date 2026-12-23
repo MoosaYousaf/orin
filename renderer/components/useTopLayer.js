@@ -12,10 +12,12 @@ export function useTopLayer(ref, open, commands = false) {
     const position = () => {
       const r = anchor.getBoundingClientRect();
       const above = r.top - 14, below = innerHeight - r.bottom - 14;
-      const up = above >= below || popup.scrollHeight <= above;
+      // The composer's command menu always prefers the space above it. A picker opens below when its list fits there.
+      const up = (commands || popup.scrollHeight > below) && (above >= below || popup.scrollHeight <= above);
       const height = Math.max(80, Math.min(commands ? 340 : 520, up ? above : below));
       popup.style.maxHeight = height + 'px';
       if (commands) popup.style.width = r.width + 'px';
+      else popup.style.setProperty('--anchor', r.width + 'px');
       const x = popup.classList.contains('end') ? r.right - popup.offsetWidth : r.left;
       popup.style.left = Math.max(8, Math.min(x, innerWidth - popup.offsetWidth - 8)) + 'px';
       popup.style.top = Math.max(8, Math.min(up ? r.top - 6 - popup.offsetHeight : r.bottom + 6,
@@ -23,7 +25,11 @@ export function useTopLayer(ref, open, commands = false) {
     };
     position();
     // A list of options starts at the chosen one. The composer keeps the focus while its command menu is open.
-    if (!commands) ['input', '[aria-selected="true"]', 'button'].map(s => popup.querySelector(s)).find(Boolean)?.focus({ preventScroll: true });
+    if (!commands) {
+      const start = ['input', '[aria-selected="true"]', 'button'].map(s => popup.querySelector(s)).find(Boolean);
+      start?.focus({ preventScroll: true });
+      start?.scrollIntoView({ block: 'nearest' });
+    }
     const observer = new ResizeObserver(position);
     observer.observe(anchor);
     observer.observe(popup);

@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { Columns2, PanelLeftOpen, RotateCcw, Rows2, X } from 'lucide-react';
-import { useStore, getState, setUi, call, guard, toast, askConfirm } from '../store.js';
+import { useStore, getState, setUi, call, guard, toast, askConfirm, errorText } from '../store.js';
 import { LayoutPicker } from './LayoutPicker.jsx';
 
 // The Terminal page: a tmux client that main runs in a pseudo terminal (electron/terminal.js). Leaving the page
@@ -16,7 +16,6 @@ const theme = () => {
   return { background: v('--bg'), foreground: v('--text'), cursor: v('--accent'), cursorAccent: v('--bg'),
     selectionBackground: darkScheme.matches ? 'rgba(245, 246, 247, .28)' : 'rgba(15, 20, 25, .18)' };
 };
-const message = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 export default function TerminalView() {
   const sidebar = useStore(s => s.ui.sidebar);
@@ -88,7 +87,7 @@ export default function TerminalView() {
       id = client;
       early.filter(m => m.id === id).forEach(show);
       term.focus();
-    }, e => live && setError(message(e)));
+    }, e => live && setError(errorText(e)));
     const input = term.onData(data => { if (id) call('terminal:write', id, data).catch(() => {}); });
     const resized = term.onResize(({ cols, rows }) => { if (id) call('terminal:resize', id, cols, rows).catch(() => {}); });
     const observer = new ResizeObserver(() => { try { fit.fit(); } catch {} });

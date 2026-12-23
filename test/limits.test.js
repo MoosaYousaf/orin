@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Limits, codex, copilot, span } = require('../electron/limits');
+const { Limits, agy, codex, copilot, span } = require('../electron/limits');
 const { apply } = require('../electron/providers/cli');
 const { Draft } = require('../electron/draft');
 
@@ -147,4 +147,56 @@ test('limits: one shared refresh, a fresh cache, and no old numbers or provider 
   assert.equal((await timed.get('codex')).expiresAt, resetsAt);
   now += 1001;
   assert.equal((await timed.get('codex')).status, 'stale');
+});
+
+test('limits: Antigravity usage comes from its own usage command, with no model turn', async () => {
+  const { usage } = require('../electron/providers/agy-usage');
+  const now = Date.parse('2026-12-22T12:00:00Z');
+  const reply = groups => `if (process.argv.slice(2).join(' ') !== 'usage --json') process.exit(2);
+console.log(${JSON.stringify(JSON.stringify({ status: 'SUCCESS', num_turns: 0, command: { name: 'usage', data: { groups } } }))});`;
+  const buckets = [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.755, reset_time: '2026-12-29T04:33:22Z' }, { id: 'gemini-5h', window: '5h', remaining_fraction: 1, reset_time: '2026-12-22T16:00:00Z' }];
+  const read = groups => agy({ now, live: () => usage({ executable: script('agy', reply(groups)), env: process.env }) });
+  assert.deepEqual(await read([{ name: 'Gemini Models', buckets }]), { plan: 'Antigravity', windows: [
+    { id: 'gemini-5h', label: 'Session (5 hours)', used: 0, resetsAt: Date.parse('2026-12-22T16:00:00Z') },
+    { id: 'gemini-weekly', label: 'Week', used: 25, resetsAt: Date.parse('2026-12-29T04:33:22Z') }] });
+  // Two groups share the window names, so each window also names its group.
+  assert.deepEqual((await read([{ name: 'Gemini Models', buckets: [buckets[0]] }, { name: 'Other Models', buckets: [{ ...buckets[0], id: 'other-weekly' }] }])).windows.map(w => w.label), ['Week, Gemini Models', 'Week, Other Models']);
+  assert.equal((await read([{ name: 'Gemini Models', buckets: [{ ...buckets[0], remaining_fraction: 'x' }] }])).status, 'unknown');
+  assert.equal((await agy({ now })).status, 'unsupported');
+  await assert.rejects(usage({ executable: script('agy', 'process.exit(1)'), env: process.env }), /did not report/);
+});
+
+test('limits: the last numbers stay for the display, also after a restart, and never count as plan room', async () => {
+  const { planUse } = require('../electron/overseer');
+  const file = path.join(tmp('orin-usage-'), 'usage.json');
+  let now = Date.now();
+  const at = now, open = () => new Limits({ cliPath: () => null, now: () => now, file });
+  const limits = open();
+  limits.observeClaude({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.4, resetsAt: (now + 3600000) / 1000 });
+  now += 6 * 60000;
+  const expired = await limits.get('claude');
+  assert.deepEqual([expired.status, expired.windows, planUse(expired)], ['stale', [], null], 'an expired reading gives the Overseer no numbers');
+  assert.deepEqual([expired.last.plan, expired.last.at, expired.last.windows.map(w => w.used)], ['Claude Code', at, [40]]);
+  const reopened = await open().get('claude');
+  assert.deepEqual([reopened.windows, reopened.last], [[], expired.last]);
+  // Another account can sign in next, so a sign-out removes the numbers.
+  limits.forget('claude');
+  assert.equal((await limits.get('claude')).last, undefined);
+  assert.equal((await open().get('claude')).last, undefined);
+  fs.writeFileSync(file, 'not json');
+  assert.equal((await open().get('claude')).last, undefined, 'a damaged file is not an error');
+});
+
+test('usage display: old numbers keep their time, and a window that has reset shows no number', async () => {
+  const { shownUsage } = await import('../renderer/plan-usage.mjs');
+  const week = { id: 'w', label: 'Week', used: 60, resetsAt: 9000 }, session = { id: 's', label: 'Session', used: 80, resetsAt: 2000 };
+  assert.equal(shownUsage(null), null);
+  const fresh = { status: 'available', plan: 'P', windows: [session, week], at: 1000 };
+  assert.deepEqual(shownUsage(fresh, 1500), { ...fresh, old: false });
+  const old = shownUsage({ status: 'stale', note: 'Plan reading expired.', windows: [], at: 1900, last: { plan: 'P', at: 1000, windows: [session, week] } }, 3000);
+  assert.deepEqual([old.plan, old.at, old.old, old.note], ['P', 1000, true, '']);
+  assert.deepEqual(old.windows, [{ ...session, used: null }, week]);
+  // A limit the CLI reported stays visible next to the old numbers.
+  assert.equal(shownUsage({ status: 'exhausted', note: 'Limit.', windows: [], at: 1, last: { plan: 'P', at: 1, windows: [week] } }, 2).note, 'Limit.');
+  assert.deepEqual(shownUsage({ status: 'unknown', note: 'None yet.', windows: [], at: 1 }, 2).windows, []);
 });

@@ -76,6 +76,20 @@ async function merge(run, branch) {
   }
 }
 
+// The same merge in a separate detached worktree, for a check before the run branch moves (promote). Ignored files such
+// as node_modules stay there for the next check; everything else from the last check goes.
+async function candidate(run, branch) {
+  const dir = path.join(path.dirname(run.integration), 'candidate');
+  const head = (await git(run.integration, ['rev-parse', 'HEAD'])).trim();
+  if (fs.existsSync(dir)) {
+    await git(dir, ['reset', '-q', '--hard', head]);
+    await git(dir, ['clean', '-ffdq']);
+  } else await git(run.top, ['worktree', 'add', '--detach', dir, head]);
+  return { ...await merge({ integration: dir }, branch), dir };
+}
+// Moves the run branch to a commit that has the branch's own head as an ancestor.
+const promote = (run, commit) => git(run.integration, ['merge', '-q', '--ff-only', commit]);
+
 // Merges the integration branch into the branch the user has checked out.
 async function apply(run) {
   try {
@@ -151,4 +165,4 @@ async function removeCompare(c) {
   fs.rmSync(c.worktree, { recursive: true, force: true });
 }
 
-module.exports = { startRun, startTask, removeTask, commitTask, changedFiles, diff, merge, apply, discard, startCompare, compareChanges, applyCompare, removeCompare };
+module.exports = { startRun, startTask, removeTask, commitTask, changedFiles, diff, merge, candidate, promote, apply, discard, startCompare, compareChanges, applyCompare, removeCompare };

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, RefreshCw, Search, X } from 'lucide-react';
 import { setTrialDraft } from './Composer.jsx';
-import { call, getState, guard, openThread, refresh, setUi, toast } from '../store.js';
+import { call, getState, guard, openThread, refresh, setUi, toast, errorText } from '../store.js';
 import { SkillReview } from './SkillReview.jsx';
 import { RemoveSkillDialog } from './RemoveSkill.jsx';
+import { Select } from './Select.jsx';
 
 const pageSize = 36;
 const names = {
@@ -128,7 +129,7 @@ function CatalogDetails({ item, close, review, remove, reload, busy }) {
       },
       problem => {
         if (!live) return;
-        setError(String(problem?.message || problem).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+        setError(errorText(problem));
         setChecking(false);
       }
     );
@@ -370,21 +371,11 @@ export function DiscoverSkills({ workspaceId, active }) {
           {query && <button aria-label="Clear catalog search" onClick={() => filter(setQuery, '')}><X size={14} /></button>}
         </label>
         <button className="btn" aria-pressed={saved} onClick={() => filter(setSaved, !saved)}><Bookmark size={15} /> Saved</button>
-        <select aria-label="Sort catalog" value={sort} onChange={event => filter(setSort, event.target.value)}>
-          <option value="relevance">Relevance</option>
-          <option value="installs">Most installed</option>
-          <option value="name">Name A–Z</option>
-        </select>
+        <Select label="Sort catalog" value={sort} onPick={value => filter(setSort, value)} options={[['relevance', 'Relevance'], ['installs', 'Most installed'], ['name', 'Name A–Z']]} />
       </div>
       {publishers.length > 0 && <div className="library-tools">
-        <select aria-label="Publisher" value={publisher} onChange={e => { filter(setPublisher, e.target.value); setGroup(''); }}>
-          <option value="">All publishers</option>
-          {publishers.map(name => <option key={name}>{name}</option>)}
-        </select>
-        {groups.length > 0 && <select aria-label="Skill group" value={group} onChange={e => filter(setGroup, e.target.value)}>
-          <option value="">All groups</option>
-          {groups.map(name => <option key={name}>{name}</option>)}
-        </select>}
+        <Select label="Publisher" value={publisher} onPick={value => { filter(setPublisher, value); setGroup(''); }} options={[['', 'All publishers'], ...publishers.map(name => [name, name])]} />
+        {groups.length > 0 && <Select label="Skill group" value={group} onPick={value => filter(setGroup, value)} options={[['', 'All groups'], ...groups.map(name => [name, name])]} />}
       </div>}
       <div className="library-tabs discover-chips" role="group" aria-label="From">
         {chips.map(([id, label]) => (

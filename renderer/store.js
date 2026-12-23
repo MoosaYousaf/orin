@@ -56,10 +56,12 @@ export const setUi = patch => set(s => ({ ui: { ...s.ui, ...(patch.panes && patc
 const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 export const useStore = selector => useSyncExternalStore(subscribe, () => selector(state));
 
+// The text of an error for the user, without the prefix that Electron adds to an error from main.
+export const errorText = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 let toastTimer;
 export function toast(message) {
   clearTimeout(toastTimer);
-  set({ toast: String(message?.message || message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') });
+  set({ toast: errorText(message) });
   toastTimer = setTimeout(() => set({ toast: null }), 4200);
 }
 // Copies text through main and confirms it. Returns true when the text is on the clipboard.

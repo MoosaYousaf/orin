@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm, openThread, setUi } from '../store.js';
-import { message, OPEN, STATES } from './Agents.jsx';
+import { useStore, call, askConfirm, openThread, setUi, errorText } from '../store.js';
+import { OPEN, STATES } from './Agents.jsx';
+import { Select } from './Select.jsx';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const UNITS = [['day', 1440], ['hour', 60], ['minute', 1]];
@@ -43,14 +44,14 @@ function RoutineForm({ initial, advancedSchedule, canSchedule, routines, agents,
   const invalid = locked
     ? !saved || draft !== saved || (form.enabled && !initial.enabled)
     : advanced && advancedSchedule.error(draft, sources);
-  const changeKind = e => {
-    const kind = e.target.value;
+  const changeKind = kind => {
     if (extended(kind) && !drafts[kind]) setDrafts({ ...drafts, [kind]: advancedSchedule.initial(kind, form) });
-    field('kind')(e);
+    set('kind')(kind);
   };
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const field = key => e => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  const set = key => value => setForm(f => ({ ...f, [key]: value }));
+  const field = key => e => set(key)(e.target.type === 'checkbox' ? e.target.checked : e.target.value);
   const agent = agents.find(a => a.id === form.agentId);
   const workspace = workspaces.find(w => w.id === form.workspaceId);
   const cli = connections.find(c => c.id === agent?.connectionId)?.kind === 'cli';
@@ -59,25 +60,23 @@ function RoutineForm({ initial, advancedSchedule, canSchedule, routines, agents,
   const save = async () => {
     setSaving(true); setError('');
     const schedule = advanced && !locked ? advancedSchedule.serialize(draft) : saved;
-    try { await onSave(initial?.id, toRecord(form, schedule)); } catch (e) { setError(message(e)); setSaving(false); }
+    try { await onSave(initial?.id, toRecord(form, schedule)); } catch (e) { setError(errorText(e)); setSaving(false); }
   };
   return <div className="form agent-form routine-form">
     <label className="field"><span>Name</span><input value={form.name} maxLength={100} onChange={field('name')} /></label>
-    <label className="field"><span>Agent</span><select aria-label="Agent" value={agent?.id || ''} onChange={e => {
-      const next = agents.find(a => a.id === e.target.value);
-      setForm(f => ({ ...f, agentId: e.target.value, workspaceId: f.workspaceId || (workspaces.some(w => w.id === next?.workspaceId) ? next.workspaceId : '') }));
-    }}><option value="">Choose an agent</option>{agents.map(a => <option key={a.id} value={a.id}>{a.name}{a.active ? '' : ' (inactive)'}</option>)}</select></label>
+    <label className="field"><span>Agent</span><Select label="Agent" value={form.agentId} placeholder="Choose an agent" options={agents.map(a => [a.id, a.name + (a.active ? '' : ' (inactive)')])} onPick={agentId => {
+      const next = agents.find(a => a.id === agentId);
+      setForm(f => ({ ...f, agentId, workspaceId: f.workspaceId || (workspaces.some(w => w.id === next?.workspaceId) ? next.workspaceId : '') }));
+    }} /></label>
     {agent && !agent.active && <p className="hint warn">This agent is inactive. Activate it in Settings → Agents, or the routine cannot run.</p>}
     {danger && <p className="hint warn">This agent has full access. Its runs change files and run commands without asking you.</p>}
-    <label className="field"><span>Workspace</span><select aria-label="Workspace" value={workspace?.id || ''} onChange={field('workspaceId')}><option value="">Choose a workspace</option>{workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+    <label className="field"><span>Workspace</span><Select label="Workspace" value={form.workspaceId} placeholder="Choose a workspace" options={workspaces.map(w => [w.id, w.name])} onPick={set('workspaceId')} /></label>
     <label className="field"><span>Task</span><textarea aria-label="Task" rows={5} maxLength={20000} value={form.prompt} onChange={field('prompt')} placeholder="What the agent does in each run" /></label>
     <div className="field"><span>Schedule</span><div className="schedule-line">
-      <select aria-label="Schedule" value={form.kind} onChange={changeKind}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="interval">At an interval</option>
-        {(canSchedule || saved?.kind === 'advanced' || form.kind === 'advanced') && <option value="advanced">Advanced</option>}
-        {(canSchedule || saved?.kind === 'event' || form.kind === 'event') && <option value="event">On an event</option>}
-        <option value="manual">Only by hand</option></select>
-      {form.kind === 'interval' && <><input aria-label="Interval" type="number" min={1} step={1} value={form.every} onChange={field('every')} /><select aria-label="Interval unit" value={form.size} onChange={e => setForm(f => ({ ...f, size: Number(e.target.value) }))}>{UNITS.toReversed().map(([unit, size]) => <option key={unit} value={size}>{unit}s</option>)}</select></>}
-      {form.kind === 'weekly' && <select aria-label="Day" value={form.day} onChange={field('day')}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>}
+      <Select label="Schedule" value={form.kind} onPick={changeKind} options={[['daily', 'Daily'], ['weekly', 'Weekly'], ['interval', 'At an interval'],
+        ...[['advanced', 'Advanced'], ['event', 'On an event']].filter(([kind]) => canSchedule || saved?.kind === kind || form.kind === kind), ['manual', 'Only by hand']]} />
+      {form.kind === 'interval' && <><input aria-label="Interval" type="number" min={1} step={1} value={form.every} onChange={field('every')} /><Select label="Interval unit" value={form.size} onPick={set('size')} options={UNITS.toReversed().map(([unit, size]) => [size, `${unit}s`])} /></>}
+      {form.kind === 'weekly' && <Select label="Day" value={Number(form.day)} onPick={set('day')} options={DAYS.map((name, day) => [day, name])} />}
       {(form.kind === 'daily' || form.kind === 'weekly') && <input aria-label="Time" type="time" value={form.at} onChange={field('at')} />}
     </div></div>
     {advanced && canSchedule && <Editor value={draft} sources={sources} onChange={value => setDrafts({ ...drafts, [form.kind]: value })} error={invalid} />}
@@ -86,10 +85,10 @@ function RoutineForm({ initial, advancedSchedule, canSchedule, routines, agents,
       Advanced scheduling is unavailable. {invalid ? 'Choose a basic schedule to save these changes or cancel to discard them.' : 'Keep this schedule paused or choose a basic schedule.'}
     </p>}
     {!manual && <>
-      {form.kind !== 'event' && <label className="field"><span>If Orin was closed or the Mac slept</span><select aria-label="Missed time" value={form.missed} onChange={field('missed')}><option value="skip">Skip the missed time</option><option value="once">Run once when Orin is back</option></select></label>}
-      <label className="field"><span>If a scheduled run needs your approval or answer</span><select aria-label="Approvals" value={form.approvals} onChange={field('approvals')}><option value="pause">Wait for me</option><option value="stop">Deny it and pause the run</option></select></label>
+      {form.kind !== 'event' && <label className="field"><span>If Orin was closed or the Mac slept</span><Select label="Missed time" value={form.missed} onPick={set('missed')} options={[['skip', 'Skip the missed time'], ['once', 'Run once when Orin is back']]} /></label>}
+      <label className="field"><span>If a scheduled run needs your approval or answer</span><Select label="Approvals" value={form.approvals} onPick={set('approvals')} options={[['pause', 'Wait for me'], ['stop', 'Deny it and pause the run']]} /></label>
     </>}
-    {(manual || form.approvals === 'pause') && <label className="field"><span>Wait for an answer for at most</span><select aria-label="Longest wait" value={form.approvalMinutes} onChange={field('approvalMinutes')}>{WAITS.some(([m]) => m === Number(form.approvalMinutes)) ? null : <option value={form.approvalMinutes}>{count(form.approvalMinutes, 'minute')}</option>}{WAITS.map(([m, label]) => <option key={m} value={m}>{label}</option>)}</select></label>}
+    {(manual || form.approvals === 'pause') && <label className="field"><span>Wait for an answer for at most</span><Select label="Longest wait" value={Number(form.approvalMinutes)} onPick={set('approvalMinutes')} options={WAITS.some(([m]) => m === Number(form.approvalMinutes)) ? WAITS : [[Number(form.approvalMinutes), count(form.approvalMinutes, 'minute')], ...WAITS]} /></label>}
     {!manual && <label className="check"><input type="checkbox" disabled={locked && !initial?.enabled && !form.enabled} checked={form.enabled} onChange={field('enabled')} /> {locked ? 'On when advanced scheduling is available' : 'On (runs on its schedule)'}</label>}
     {error && <p className="hint warn" role="alert">{error}</p>}
     <div className="form-actions"><button className="btn" disabled={saving} onClick={onCancel}>Cancel</button><button className="btn primary" disabled={saving || !!invalid || !form.name.trim() || !form.prompt.trim() || !agent || !workspace} onClick={save}>Save routine</button></div>
@@ -111,7 +110,7 @@ export function Routines() {
   // Only the newest answer counts: executions can change several times during one read.
   const refresh = async () => { const n = ++latest.current; const next = await call('automation:state'); if (n === latest.current) setState(next); };
   useEffect(() => {
-    const read = () => refresh().catch(e => setError(message(e)));
+    const read = () => refresh().catch(e => setError(errorText(e)));
     read();
     const off = window.orin.on('automation-changed', read);
     return () => { latest.current = Infinity; off?.(); };
@@ -119,7 +118,7 @@ export function Routines() {
   const action = async fn => {
     if (busy) return;
     setBusy(true); setError('');
-    try { await fn(); await refresh(); } catch (e) { setError(message(e)); } finally { setBusy(false); }
+    try { await fn(); await refresh(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const open = async threadId => { setUi({ settings: null }); await openThread(threadId); };
   if (!state) return <><h2>Routines</h2>{error && <p className="hint warn" role="alert">{error}</p>}</>;
@@ -152,7 +151,7 @@ export function Routines() {
     {state.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
     {readOnly && <p className="hint warn">Routines are read only in this version of Orin.</p>}
     {error && <p className="hint warn" role="alert">{error}</p>}
-    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agents={state.agents} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); await refresh().catch(e => setError(message(e))); }} />}
+    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agents={state.agents} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); await refresh().catch(e => setError(errorText(e))); }} />}
     <ul className="rows agent-rows routine-rows">{state.routines.map(routine => {
       const why = problem(routine), manual = routine.schedule.kind === 'manual';
       const paused = extended(routine.schedule.kind) && !canSchedule;

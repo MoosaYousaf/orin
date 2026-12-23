@@ -1,6 +1,7 @@
 // Plan limits of the CLI subscriptions, from main's 'limits' event and the limits:get handler.
 import { useEffect } from 'react';
 import { set, getState, useStore, call, toast } from './store.js';
+import { shownUsage } from './plan-usage.mjs';
 
 export const WARN = 80, CRITICAL = 95;
 export const level = used => (used >= CRITICAL ? 'full' : used >= WARN ? 'high' : '');
@@ -15,6 +16,14 @@ export function resetText(ms) {
   return `resets ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
 }
 export const leftText = w => (w.total ? `${w.left} of ${w.total} left` : `${100 - w.used}% left`);
+// The line under or next to a window's bar. used is null after a reset with no new reading (plan-usage.mjs).
+export const windowText = w => (w.used == null ? 'Reset. No new reading yet' : [leftText(w), resetText(w.resetsAt)].filter(Boolean).join(' · '));
+export function agoText(ms) {
+  const minutes = Math.round((Date.now() - ms) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  return minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
+}
 
 // One warning per usage window and level (80%, 95%) until the window resets.
 const warned = new Set();
@@ -51,7 +60,7 @@ export function useLimits(connectionId, cli) {
     document.addEventListener('visibilitychange', read);
     return () => { clearInterval(timer); clearTimeout(reset); document.removeEventListener('visibilitychange', read); };
   }, [connectionId, cli, reading?.expiresAt]);
-  return reading;
+  return shownUsage(reading);
 }
 export function refreshLimits(connectionId, cli, maxAge = 60 * 1000) {
   const cached = getState().limits?.[cli];

@@ -195,17 +195,39 @@ function signInHint(name, error, connectionId) {
   if (LOGIN[name]) return { signIn: connectionId };
   return name === 'agy' ? { signInCommand: name } : {};
 }
-function login(cli, { signal } = {}) {
+const LOGOUT = { claude: ['auth', 'logout'], codex: ['logout'], agy: ['logout'] };
+const STATUS = { claude: ['auth', 'status', '--json'], codex: ['login', 'status'], agy: ['login', '--status'] };
+// Runs one of the CLI's own account commands. Orin reads no credential, and the output can name the account, so only
+// the caller sees it.
+function account(cli, args, { signal } = {}) {
   const executable = cliPath(cli);
-  if (!executable || !LOGIN[cli]) return Promise.reject(new Error('This CLI has no sign-in command Orin can run. Sign in from Terminal.'));
-  const child = track(spawn(executable, LOGIN[cli], { cwd: os.homedir(), env: { ...childEnv(), ...(cli === 'claude' && managedPath(cli) ? { DISABLE_UPDATES: '1' } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], signal }));
+  const child = track(spawn(executable, args, { cwd: os.homedir(), env: { ...childEnv(), ...(cli === 'claude' && managedPath(cli) ? { DISABLE_UPDATES: '1' } : {}) }, stdio: ['ignore', 'pipe', 'pipe'], signal }));
   let output = '';
   const keep = chunk => { output = (output + chunk).slice(-4000); };
   child.stdout.on('data', keep); child.stderr.on('data', keep);
   return new Promise((resolve, reject) => {
     child.on('error', reject);
-    child.on('close', code => (code === 0 ? resolve() : reject(new Error(output.trim().split('\n').at(-1) || `Sign-in exited with code ${code}.`))));
+    child.on('close', code => resolve({ code, output }));
   });
+}
+async function changeSignIn(cli, args, options) {
+  const { code, output } = await account(cli, args, options);
+  if (code !== 0) throw new Error(output.trim().split('\n').at(-1) || `${cli} ${args.join(' ')} exited with code ${code}.`);
+}
+async function login(cli, options) {
+  if (!cliPath(cli) || !LOGIN[cli]) throw new Error('This CLI has no sign-in command Orin can run. Sign in from Terminal.');
+  await changeSignIn(cli, LOGIN[cli], options);
+}
+async function logout(cli) {
+  if (!cliPath(cli) || !LOGOUT[cli]) throw new Error('This CLI has no sign-out command Orin can run. Sign out from Terminal.');
+  await changeSignIn(cli, LOGOUT[cli], { signal: AbortSignal.timeout(30000) });
+}
+// true, false, or null when the CLI does not say (no status command, or an older version without one).
+async function signedIn(cli) {
+  if (!cliPath(cli) || !STATUS[cli]) return null;
+  const { output } = await account(cli, STATUS[cli], { signal: AbortSignal.timeout(30000) }).catch(() => ({ output: '' }));
+  if (/not (logged|signed) in|"loggedIn":\s*false/i.test(output)) return false;
+  return /^(logged|signed) in\b|"loggedIn":\s*true/im.test(output) || null;
 }
 
 
@@ -387,4 +409,4 @@ const children = new Set();
 function track(child) { children.add(child); child.once('exit', () => children.delete(child)); child.once('error', () => children.delete(child)); return child; }
 function closeAll() { for (const child of children) child.kill('SIGKILL'); children.clear(); sessions.clear(); }
 
-module.exports = { childEnv, closeAll, background, claudeMcpConfig, codexMcp, claudeAllowed, searchPath, cliPath, command, apply, run, complete, completeArgs, login, signedOut, signInHint, LOGIN };
+module.exports = { childEnv, closeAll, background, claudeMcpConfig, codexMcp, claudeAllowed, searchPath, cliPath, command, apply, run, complete, completeArgs, login, logout, signedIn, signedOut, signInHint, LOGIN, LOGOUT };

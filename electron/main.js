@@ -13,7 +13,7 @@ const { Runner, mapMode } = require('./runner');
 const { presets, modes } = require('./providers/catalog');
 const projects = require('./projects');
 
-const { cliPath, searchPath: cliSearchPath, login: cliLogin } = require('./providers/cli');
+const { cliPath, searchPath: cliSearchPath, login: cliLogin, logout: cliLogout, signedIn, LOGIN, LOGOUT } = require('./providers/cli');
 const git = require('./git');
 const github = require('./github');
 const { Files, safeName, mediaType, runs, sweepTemp } = require('./files');
@@ -84,6 +84,11 @@ function send(channel, value) {
   if (channel === 'run-state' && !value.running) { const cli = cliOf(store.data.threads.find(t => t.id === value.threadId)?.connectionId); if (cli) limits.get(cli, { force: true }); }
   // A finished turn can free the workspace a queued routine waits for.
   if ((channel === 'run-state' && !value.running) || (channel === 'tasks' && !value.tasks.length)) coordinator?.pump();
+}
+function accountCli(connectionId) {
+  const { preset } = runner.resolve(connectionId);
+  if (preset.kind !== 'cli') throw new Error('Only CLI connections have a sign-in here.');
+  return preset.cli;
 }
 // The CLI of a connection when Orin can read its plan limits, else null.
 function cliOf(connectionId) {
@@ -619,9 +624,18 @@ const handlers = {
   'mcp:remove': async id => { audit('connector-removed', { connector: id }); await mcp.disconnect(id); store.remove('mcpServers', id); secrets.set(`mcp:${id}`, null); secrets.set(`mcp-oauth:${id}`, null); changed(); },
   // The CLI's own browser sign-in, from the Sign in button on a signed-out reply. The CLI opens the browser.
   'cli:sign-in': async connectionId => {
-    const { preset } = runner.resolve(connectionId);
-    if (preset.kind !== 'cli') throw new Error('Only CLI connections sign in here.');
-    await cliLogin(preset.cli, { signal: AbortSignal.timeout(10 * 60 * 1000) });
+    const cli = accountCli(connectionId);
+    await cliLogin(cli, { signal: AbortSignal.timeout(10 * 60 * 1000) });
+    limits.forget(cli);
+  },
+  'cli:sign-out': async connectionId => {
+    const cli = accountCli(connectionId);
+    await cliLogout(cli);
+    limits.forget(cli);
+  },
+  'cli:account': async connectionId => {
+    const cli = accountCli(connectionId);
+    return { signedIn: await signedIn(cli), canSignIn: !!LOGIN[cli], canSignOut: !!LOGOUT[cli] };
   },
   // Connect turns the connector on and connects; OAuth connectors open the provider's consent page.
   'mcp:connect': async id => {
@@ -647,7 +661,7 @@ const handlers = {
     if ('autoConnect' in patch) { store.data.preferences.autoConnect = !!patch.autoConnect; if (patch.autoConnect) backgroundChecks.runAll(); }
     if ('overseer' in patch) {
       const o = { ...(store.data.preferences.overseer || {}), ...patch.overseer };
-      store.data.preferences.overseer = { allowPaid: !!o.allowPaid, allowUnknownUsage: o.allowUnknownUsage === true, ...Object.fromEntries(['exclude', 'include'].map(k => [k, (Array.isArray(o[k]) ? o[k] : []).map(String).slice(0, 500)])) };
+      store.data.preferences.overseer = { allowUnknownUsage: o.allowUnknownUsage === true, ...Object.fromEntries(['exclude', 'include'].map(k => [k, (Array.isArray(o[k]) ? o[k] : []).map(String).slice(0, 500)])) };
     }
     if ('voice' in patch) {
       const voice = { ...(store.data.preferences.voice || {}), ...patch.voice };
@@ -1051,7 +1065,7 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler(() => false);
   // Smoke runs give fixed readings instead of the user's real accounts.
   const fixture = devEnv('ORIN_LIMITS_FIXTURE') ? JSON.parse(process.env.ORIN_LIMITS_FIXTURE) : null;
-  limits = new Limits({ cliPath, ...(fixture ? { sources: Object.fromEntries(Object.entries(fixture).map(([cli, reading]) => [cli, async () => reading])) } : {}), onChange: (cli, reading) => send('limits', { cli, ...reading }) });
+  limits = new Limits({ cliPath, file: path.join(app.getPath('userData'), 'orin-usage.json'), ...(fixture ? { sources: Object.fromEntries(Object.entries(fixture).map(([cli, reading]) => [cli, async () => reading])) } : {}), onChange: (cli, reading) => send('limits', { cli, ...reading }) });
   library = new hf.Library({ root: path.join(app.getPath('userData'), 'Models') });
   engine = new Engine({ dir: path.join(app.getPath('userData'), 'engine'), library, which: name => toolPath(name, cliSearchPath()), onChange: status => send('local', { engine: status }) });
   // Progress only updates the download list; a finished or failed download also refreshes the models and connections.

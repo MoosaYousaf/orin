@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Download, X, ChevronRight, Heart, ArrowDownToLine, TrendingUp } from 'lucide-react';
 import { useStore, call, guard, toast, setUi } from '../store.js';
+import { Select } from './Select.jsx';
 
 // The open-model market: search Hugging Face GGUF repositories, sort and filter them, and download a file to run on this Mac.
 // Settings → Models manages what is downloaded; this page is where models are found.
@@ -104,9 +105,9 @@ export function OpenModels() {
       ) : null}
       <form className="market-filters" onSubmit={e => { e.preventDefault(); change({ q: query }); }}>
         <input aria-label="Search open models" placeholder="Search, for example qwen, llama, gemma" value={query} onChange={e => setQuery(e.target.value)} />
-        <select aria-label="Sort" value={sort} onChange={e => { setSort(e.target.value); change({ s: e.target.value }); }}>{SORTS.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
-        <select aria-label="Publisher" value={publisher} onChange={e => { setPublisher(e.target.value); change({ p: e.target.value }); }}><option value="">All publishers</option>{PUBLISHERS.map(p => <option key={p} value={p}>{p}</option>)}</select>
-        <select aria-label="Size" value={range} onChange={e => setRange(e.target.value)}>{SIZES.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
+        <Select label="Sort" value={sort} onPick={s => { setSort(s); change({ s }); }} options={SORTS} />
+        <Select label="Publisher" value={publisher} onPick={p => { setPublisher(p); change({ p }); }} options={[['', 'All publishers'], ...PUBLISHERS.map(p => [p, p])]} />
+        <Select label="Size" value={range} onPick={setRange} options={SIZES} />
         <label className="check market-check"><input type="checkbox" aria-label="Fits this Mac" checked={fits} onChange={e => setFits(e.target.checked)} /> Fits this Mac</label>
         <button className="btn" type="submit"><Search size={14} /> Search</button>
       </form>

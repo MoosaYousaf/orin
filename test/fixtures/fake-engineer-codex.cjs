@@ -16,6 +16,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', as
     fs.writeFileSync(path.join(meet, name), '');
     for (let i = 0; i < 500 && fs.readdirSync(meet).length < 2; i++) await new Promise(r => setTimeout(r, 20));
     if (fs.readdirSync(meet).length < 2) return out({ method: 'turn/completed', params: { turn: { status: 'failed', error: { message: 'The other engineer never started.' } } } });
+    // The first engineer ends last, so the planner gets the results in the other order.
+    if (name === 'task-1') await new Promise(r => setTimeout(r, 1500));
     fs.writeFileSync(path.join(process.cwd(), `${name}.txt`), name);
     out({ method: 'item/completed', params: { item: { id: 'a1', type: 'agentMessage', text: 'Met the other engineer.' } } });
     return out({ method: 'turn/completed', params: { turn: { status: 'completed' } } });

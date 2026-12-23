@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 
 // Keyboard focus for the whole window: modals keep it inside, popups give it back, and arrow keys move in lists.
-const CONTROLS = 'a[href], button, input, select, textarea, iframe, summary, [tabindex]';
+const CONTROLS = 'a[href], button, input, textarea, iframe, summary, [tabindex]';
 export const focusable = root => [...root.querySelectorAll(CONTROLS)].filter(el =>
   !el.disabled && el.tabIndex >= 0 && !el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true }));
 
@@ -84,9 +84,9 @@ export function useModal(ref, close, { first, back } = {}) {
 }
 
 // Arrow keys, Home, and End move through the controls of a list. A text field in the list keeps Home, End, and its
-// own left and right arrows; a select keeps all its keys. Returns true when the key moved the focus.
+// own left and right arrows. Returns true when the key moved the focus.
 export function listKeys(e, root, { selector = 'button', grid = false } = {}) {
-  if (e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent?.isComposing || e.target.matches('select')) return false;
+  if (e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent?.isComposing) return false;
   const typing = e.target.matches('textarea, input:not([type="checkbox"])');
   const step = { ArrowDown: 1, ArrowUp: -1, ...(grid && !typing ? { ArrowRight: 1, ArrowLeft: -1 } : {}) }[e.key];
   const edge = !typing && { Home: 0, End: -1 }[e.key];
@@ -96,6 +96,14 @@ export function listKeys(e, root, { selector = 'button', grid = false } = {}) {
   const at = items.indexOf(document.activeElement);
   e.preventDefault();
   items.at(step ? (at < 0 ? (step > 0 ? 0 : -1) : (at + step) % items.length) : edge).focus();
+  return true;
+}
+
+// A typed letter moves to the next option that starts with it. Returns true when the key was a letter or a digit.
+export function typeKeys(e, root) {
+  if (e.altKey || e.metaKey || e.ctrlKey || e.key.length !== 1 || e.key === ' ') return false;
+  const items = focusable(root), at = items.indexOf(document.activeElement) + 1;
+  [...items.slice(at), ...items.slice(0, at)].find(el => el.textContent.trim().toLowerCase().startsWith(e.key.toLowerCase()))?.focus();
   return true;
 }
 

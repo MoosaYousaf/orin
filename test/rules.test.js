@@ -70,6 +70,20 @@ test('rules: Electron stays pinned to an exact 43.x version for macOS 12', () =>
   assert.match(JSON.parse(read('package.json')).devDependencies.electron, /^43\.\d+\.\d+$/);
 });
 
+// macOS draws these popups itself, and they ignore the theme. renderer/components/Select.jsx is the one select.
+const nativePopups = source => source.match(/<(select|datalist)\b|type=["'{]+(date|datetime-local|month|week|color)\b/g) || [];
+test('rules: the renderer opens no native popup; a choice uses the Select component', () => {
+  assert.equal(nativePopups('<select value={x}><input type="date" /><datalist id="y">').length, 3);
+  assert.deepEqual(nativePopups('<Select options={list} /><input type="time" />'), []);
+  assert.deepEqual(offenders(renderer, nativePopups), []);
+});
+
+// Electron puts a prefix on each error from main. errorText in renderer/store.js is the one place that removes it.
+const errorPrefix = source => source.match(/Error invoking remote method/g) || [];
+test('rules: the renderer cleans the text of an error only in errorText', () => {
+  assert.deepEqual(offenders(renderer, errorPrefix), ['renderer/store.js: Error invoking remote method']);
+});
+
 const focused = source => source.match(/\b(test|it|describe)\.only\s*\(|\bonly:\s*true/g) || [];
 test('rules: no test file hides the other tests', () => {
   assert.equal(focused("test" + ".only('x', () => {})").length, 1);

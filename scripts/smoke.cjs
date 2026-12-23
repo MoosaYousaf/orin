@@ -159,6 +159,8 @@ const click = async (win, selector) => { if (!await win.webContents.executeJavaS
 // The first element for the selector whose text includes `text`, as page script.
 const find = (selector, text) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e => e.textContent.includes(${JSON.stringify(text)}))`;
 const clickText = async (win, selector, text) => { if (!await win.webContents.executeJavaScript(`(() => { const el = ${find(selector, text)}; if (!el) return false; el.click(); return true; })()`)) throw new Error(`Missing ${text} in ${selector}`); };
+// Opens a Select (renderer/components/Select.jsx) and presses the option whose text includes `text`.
+const choose = async (win, selector, text) => { await click(win, selector); await clickText(win, '.option-pop:popover-open [role="option"]', text); };
 // A real mouse press (down, then up) at the middle of an element. el.click() skips :active, so it cannot catch
 // a layout that moves under the pointer during the press.
 async function press(win, selector, text) {
@@ -298,12 +300,12 @@ app.whenReady().then(async () => {
     await clickText(win, '.sidebar-foot .foot-btn', 'Model Library');
     // The Market opens on open models from Hugging Face: sort, publisher, size, and fit filters.
     await until(win, `document.querySelector('.market-tabs button.on')?.textContent === 'Open models' && document.querySelectorAll('.finder-name').length === 2 && document.querySelector('.finder-name').textContent === 'acme/tiny-GGUF'`, 'Market opens on open models, trending first');
-    const pick = (label, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="${label}"]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-    await pick('Sort', 'downloads');
+    const pick = (label, text) => choose(win, `.market-filters [data-picker="${label}"]`, text);
+    await pick('Sort', 'Most downloaded');
     await until(win, `document.querySelector('.finder-name')?.textContent === 'bigco/huge-GGUF'`, 'Most downloaded sorts the open models');
-    await pick('Size', '0-4');
+    await pick('Size', 'Up to 4B');
     await until(win, `document.querySelectorAll('.finder-name').length === 1 && document.querySelector('.finder-name').textContent === 'acme/tiny-GGUF' && document.querySelector('.finder-sub').textContent.includes('500M parameters')`, 'the size filter keeps the small model');
-    await pick('Size', '');
+    await pick('Size', 'Any size');
     await click(win, '.market-filters [aria-label="Fits this Mac"]');
     await until(win, `[...document.querySelectorAll('.finder-name')].every(n => n.textContent !== 'bigco/huge-GGUF') && document.querySelector('.market-count').textContent.includes('hidden')`, 'the fit filter hides the 400B model');
     await click(win, '.market-filters [aria-label="Fits this Mac"]');
@@ -311,10 +313,9 @@ app.whenReady().then(async () => {
     await clickText(win, '.market-tabs button', 'API models');
     await until(win, `document.querySelectorAll('.market-row').length === 2 && document.querySelector('.market-count')?.textContent.includes('2 models')`, 'Market lists both catalogs');
     await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Market button has no edge bar');
-    await click(win, '.market-filters [aria-label="Weights"]');
-    await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="Weights"]'); el.value = 'open'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await pick('Weights', 'Open weights');
     await until(win, `document.querySelectorAll('.market-row').length === 1 && document.querySelector('.market-row')?.textContent.includes('Open Test')`, 'Market filters open weights');
-    await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('.market-filters [aria-label="Weights"]'); el.value = 'all'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await pick('Weights', 'Open and closed');
     await until(win, `document.querySelectorAll('.market-row').length === 2`, 'Market restores both weight groups');
     await clickText(win, '.market-row .btn', 'Use in a new conversation');
     await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.includes('Opus')`, 'Market starts a conversation with the chosen model');
@@ -351,35 +352,35 @@ app.whenReady().then(async () => {
     if (!(await setComposer('A long prompt line\n'.repeat(8)) > oneRow + 60)) throw new Error('a long prompt does not grow the composer');
     if (await setComposer('') !== oneRow) throw new Error('the composer stays tall after it is cleared');
     // Ghost text: the first suggestion shows in the empty box, and Tab takes it.
-    const key = name => win.webContents.executeJavaScript(`document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(name)}, bubbles: true, cancelable: true }))`);
+    const composerKey = name => win.webContents.executeJavaScript(`document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(name)}, bubbles: true, cancelable: true }))`);
     await until(win, `document.querySelector('.composer textarea').placeholder === 'Show the migration steps' && !!document.querySelector('.ghost-key')`, 'the first suggestion shows as ghost text');
-    await key('Tab');
+    await composerKey('Tab');
     await until(win, `document.querySelector('.composer textarea').value === 'Show the migration steps' && !document.querySelector('.ghost-key')`, 'Tab takes the ghost text');
     // Inline completion: typed text that starts a suggestion shows the rest in gray, and → takes it.
     await setComposer('show the');
     await until(win, `document.querySelector('.ghost-rest')?.textContent === ' migration steps' && !document.querySelector('.composer-wrap > .suggestions')`, 'typing shows the rest of a matching suggestion');
     await shot(win, '1a-complete');
-    await key('ArrowRight');
+    await composerKey('ArrowRight');
     await until(win, `document.querySelector('.composer textarea').value === 'show the migration steps' && !document.querySelector('.ghost-rest')`, '→ takes the inline completion');
     await setComposer('');
     // The / menu lists Orin's commands; Enter on /model opens the model picker.
     await setComposer('/cl');
     await until(win, `document.querySelector('.cmd-menu .cmd-item.active .cmd-name')?.textContent === '/clear'`, 'the / menu filters the commands');
     await shot(win, '1b-slash');
-    await key('Escape');
+    await composerKey('Escape');
     await until(win, `!document.querySelector('.cmd-menu')`, 'Escape closes the / menu');
     await setComposer('/cle');
     if (await win.webContents.executeJavaScript(`!!document.querySelector('.cmd-menu')`)) throw new Error('a closed / menu opens again for the same word');
     await setComposer('');
     await setComposer('/mod');
-    await key('Enter');
+    await composerKey('Enter');
     await until(win, `!!document.querySelector('.picker-pop .pick-search') && document.querySelector('.composer textarea').value === ''`, '/model opens the model picker');
     await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
     // The @ menu searches the workspace files; Enter puts the path in the text.
     await setComposer('See @CHANGE');
     await until(win, `[...document.querySelectorAll('.cmd-menu .cmd-name')].some(n => n.textContent === 'CHANGELOG.md')`, 'the @ menu finds workspace files');
     await shot(win, '1c-mention');
-    await key('Enter');
+    await composerKey('Enter');
     await until(win, `document.querySelector('.composer textarea').value === 'See @CHANGELOG.md ' && !document.querySelector('.cmd-menu')`, 'a picked file goes into the text');
     await setComposer('');
     win.webContents.send('run-state', { threadId: 't1', running: true, startedAt: Date.now() - 65000 });
@@ -651,12 +652,9 @@ app.whenReady().then(async () => {
     await clickText(win, '.menu .menu-item', 'Workspaces and models');
     await until(win, `${skillRow}?.querySelector('.skill-settings')?.textContent.includes('All models, including future models')`, 'all models is available');
     await clickText(win, '.skills-panel .skill-settings label', 'All models, including future models');
-    await until(win, `!!${find('.skills-panel .skill-settings option', 'Codex · All models')}`, 'available connections load');
-    await win.webContents.executeJavaScript(`(() => {
-      const pick = document.querySelector('[aria-label="Add a model or connection"]');
-      pick.value = [...pick.options].find(o => o.textContent === 'Codex · All models').value;
-      pick.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await click(win, '.skills-panel [data-picker="Add a model or connection"]');
+    await until(win, `!!${find('.option-pop [role="option"]', 'Codex · All models')}`, 'available connections load');
+    await clickText(win, '.option-pop [role="option"]', 'Codex · All models');
     await clickText(win, '.skills-panel .skill-settings button', 'Save');
     await until(win, `${skillRow}?.textContent.includes('Selected models')`, 'the policy is saved');
     await until(win, `Promise.all(['claude-code','codex'].map(c => window.orin.invoke('commands:list','w1',c,'future').then(items => items.some(i => i.name === 'smoke-notes')))).then(([a,b]) => !a && b)`, 'composer respects model selection');
@@ -746,7 +744,7 @@ app.whenReady().then(async () => {
     await clickText(win, '.skills-nav button', 'Collections');
     await until(win, `!!${find('.variant-members li', 'code-review-portable')}`, 'portable version is linked as a variant');
     await clickText(win, '.variant-section button', 'Edit variants');
-    await until(win, `!!document.querySelector('.variant-section select')`, 'variant preference picker opens');
+    await until(win, `!!document.querySelector('.variant-section [data-picker="Preferred version"]')`, 'variant preference picker opens');
     await clickText(win, '.variant-section .collection-editor button', 'Cancel');
     await win.webContents.executeJavaScript(`Promise.all(['project-plan','code-review-portable'].map(name => window.orin.invoke('skills:remove', name)))`);
     await clickText(win, '.skills-nav button', 'My Skills');
@@ -755,19 +753,15 @@ app.whenReady().then(async () => {
     fs.mkdirSync(duplicate, { recursive: true });
     fs.writeFileSync(path.join(duplicate, 'SKILL.md'), '---\nname: code-review\ndescription: Repository review fixture.\n---\n');
     await clickText(win, '.skills-nav button', 'Diagnostics');
-    await until(win, `!!document.querySelector('[aria-label="Source for code-review"]')`, 'diagnostics finds same-name workspace skills');
-    await win.webContents.executeJavaScript(`(() => {
-      const select = document.querySelector('[aria-label="Source for code-review"]');
-      select.value = Array.from(select.options).find(option => option.value.startsWith('library:')).value;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    await until(win, `!!document.querySelector('[data-picker="Source for code-review"]')`, 'diagnostics finds same-name workspace skills');
+    await choose(win, '[data-picker="Source for code-review"]', 'Skills/library');
     await until(win, `document.querySelector('.diagnostic-collision')?.textContent.includes('Composer uses') &&
       document.querySelector('.diagnostic-collision')?.textContent.includes('Skills/library/code-review')`, 'source preference chooses the Orin copy');
     await until(win, `window.orin.invoke('commands:list', 'w1', 'codex', '').then(rows => rows.some(row => row.name === 'code-review' && row.source === 'Library'))`, 'composer uses the same source preference');
     await shot(win, '1f-skill-diagnostics');
     await clickText(win, '.diagnostic-collision button', 'Reset preference');
     await until(win, `document.querySelector('.diagnostic-collision')?.textContent.includes('.agents/skills/code-review') &&
-      !document.querySelector('.diagnostic-collision button')`, 'reset restores automatic priority');
+      !${find('.diagnostic-collision button', 'Reset preference')}`, 'reset restores automatic priority');
     fs.rmSync(duplicate, { recursive: true });
     await clickText(win, '.skills-nav button', 'My Skills');
     await until(win, `!!document.querySelector('.skills-panel [aria-label="Add skill"]')`, 'library opens after diagnostics');
@@ -875,10 +869,10 @@ app.whenReady().then(async () => {
     await click(win, '.topbar [title="Artifacts"]');
     await until(win, 'document.querySelector(".artifact-panel .prose")?.textContent === "First revision"', 'reopen last version');
     await clickText(win, '.artifact-panel button', 'Restore');
-    await until(win, `document.querySelector('.artifact-panel [aria-label="Artifact version"]')?.value === '3' && document.querySelector('.artifact-panel .prose')?.textContent === 'First revision'`, 'restore appends a third revision');
+    await until(win, `document.querySelector('.artifact-panel [data-picker="Artifact version"]')?.textContent.trim() === 'v3' && document.querySelector('.artifact-panel .prose')?.textContent === 'First revision'`, 'restore appends a third revision');
     await click(win, '[aria-label="Close artifacts"]');
     await clickText(win, '.inline-visual button', 'Promote to artifact');
-    await until(win, `document.querySelector('.artifact-panel .prose')?.textContent === 'Preview note' && document.querySelector('.artifact-panel [aria-label="Artifact version"]')?.value === '1'`, 'promote a visual');
+    await until(win, `document.querySelector('.artifact-panel .prose')?.textContent === 'Preview note' && document.querySelector('.artifact-panel [data-picker="Artifact version"]')?.textContent.trim() === 'v1'`, 'promote a visual');
     await click(win, '[aria-label="Close artifacts"]');
     // Named blocks become cards; unnamed blocks (Python, HTML, Mermaid here) stay open with their code bar.
     await until(win, `[...document.querySelectorAll('.file-card .file-name')].map(e => e.textContent).join() === 'report.md,totals.csv,totals.csv,KeyLevels.pine,Sessions.pine' && [...document.querySelectorAll('.code-block .code-lang')].map(e => e.textContent).join() === 'Python,HTML,Mermaid'`, 'existing replies get downloadable cards for named files, including two separate Pine scripts, and unnamed blocks stay open');
@@ -1134,7 +1128,7 @@ app.whenReady().then(async () => {
     await until(win, `getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)'`, 'light theme is white');
     await shot(win, '5-theme');
     await until(win, `[...document.querySelectorAll('.settings .shortcut-row')].map(r => r.textContent).join('|').match(/Show Orin from any app.*⌥ Space.*\\|Orin 0\\.\\d+\\.\\d+.*Check now/) !== null`, 'desktop settings show the shortcut and the version');
-    await until(win, `document.querySelector('.voice-language select')?.value === 'en' && !document.querySelector('.settings .hint.warn')`, 'voice settings show the language and a ready helper');
+    await until(win, `document.querySelector('.voice-language .select-btn')?.textContent.trim() === 'English' && !document.querySelector('.settings .hint.warn')`, 'voice settings show the language and a ready helper');
     const autoConnect = `[...document.querySelectorAll('.settings label.check')].find(l => l.textContent.includes('Connect automatically'))?.querySelector('input')`;
     await until(win, `${autoConnect}?.checked === true`, 'automatic connections are on at first');
     await win.webContents.executeJavaScript(`${autoConnect}.click()`);
@@ -1223,7 +1217,7 @@ app.whenReady().then(async () => {
     await until(win, `(() => { const r = document.querySelector('.picker-pop:popover-open')?.getBoundingClientRect(); return r && r.top >= 0 && r.bottom <= innerHeight; })()`, 'model picker fits above the pane');
     await click(win, '.pane .model-picker > button');
     await click(win, '.pane .crumb-ws');
-    await until(win, `!!document.querySelector('.pane-picker select')`, 'workspace routing menu');
+    await until(win, `!!document.querySelector('.pane-picker .select-btn')`, 'workspace routing menu');
     await click(win, '.pane .crumb-ws');
     await click(win, '.pane.active [aria-label="Pane layout"]');
     await until(win, `!!document.querySelector('.layout-grid [aria-label="1 left, 2 right"]')`, 'layout picker opens for main-left');
@@ -1311,8 +1305,10 @@ app.whenReady().then(async () => {
         while (Date.now() < end) { if (readTmux('#{window_panes}') === String(target)) return; await sleep(100); }
         throw new Error(`Timed out waiting for ${target} tmux panes (got ${readTmux('#{window_panes}')})`);
       };
+      await win.webContents.executeJavaScript(`document.activeElement.blur()`);
       await click(win, '[aria-label="Split right (⌘D)"]');
       await waitPanes(2);
+      await until(win, `document.activeElement?.matches('.xterm-helper-textarea')`, 'a split gives the focus back to the terminal');
       await click(win, '[aria-label="tmux layout"]');
       await until(win, `!!document.querySelector('.layout-grid [aria-label="1 left, 2 right"]')`, 'tmux layout picker opens');
       await click(win, '.layout-grid [aria-label="1 left, 2 right"]');
@@ -1364,7 +1360,10 @@ app.whenReady().then(async () => {
     openTarget = null;
     await until(win, `[...document.querySelectorAll('.inline-visual button')].some(button => button.textContent === 'Open artifact')`, 'imported visual retains promotion');
     await click(win, '.artifact-pill');
-    await until(win, `document.querySelector('.artifact-panel [aria-label="Artifact version"]')?.options.length === 3`, 'imported artifact retains restore');
+    await until(win, `!!document.querySelector('.artifact-panel [data-picker="Artifact version"]')`, 'imported artifact opens');
+    await click(win, '.artifact-panel [data-picker="Artifact version"]');
+    await until(win, `document.querySelectorAll('.artifact-panel [role="option"]').length === 3`, 'imported artifact retains restore');
+    await key(win, 'Escape');
     await click(win, '[aria-label="Close artifacts"]');
     const imported = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.title === 'Quarterly table' && t.replay)?.id)`);
     if (!imported) throw new Error('the imported conversation is not marked to replay its transcript');
@@ -1485,11 +1484,20 @@ app.whenReady().then(async () => {
     await clickText(win, '.settings-nav button', 'Agents');
     await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Agents' && [...document.querySelectorAll('.settings-body button')].some(b => b.textContent.includes('Add agent'))`, 'agent settings load');
     await clickText(win, '.settings-body button', 'Add agent');
-    const setAgentField = (selector, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); })()`);
+    const setAgentField = (selector, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await setAgentField('.agent-form input', 'Settings smoke');
-    await setAgentField('.agent-form select', compareIds.connectionId);
-    await until(win, `[...document.querySelectorAll('.agent-form select')][1]?.options.length > 1`, 'fake models load for the profile');
-    await win.webContents.executeJavaScript(`(() => { const el = document.querySelectorAll('.agent-form select')[1]; el.value = [...el.options].find(o => o.textContent.includes('fake-a')).value; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    // The keyboard: an arrow opens the list, a letter moves to an option, and Escape closes only the list.
+    const openList = `document.querySelector('.agent-form .option-pop:popover-open')`;
+    await win.webContents.executeJavaScript(`document.querySelector('.agent-form [data-picker="Workspace"]').focus()`);
+    await key(win, 'Down');
+    await until(win, `${openList}?.contains(document.activeElement) && document.activeElement.textContent === 'No workspace'`, 'an arrow key opens a select on its current option');
+    await until(win, `getComputedStyle(document.activeElement).outlineOffset === '-2px' && getComputedStyle(document.activeElement).outlineWidth === '2px'`, 'keyboard focus shows the shared ring');
+    await shot(win, '10b-select');
+    await key(win, 'Escape');
+    await until(win, `!${openList} && document.activeElement?.dataset.picker === 'Workspace' && !!document.querySelector('.settings .agent-form')`, 'Escape closes only the list and gives the focus back');
+    await choose(win, '.agent-form [data-picker="Connection"]', 'Fake API');
+    await until(win, `!!document.querySelector('.agent-form [data-picker="Model"]:not(:disabled)')`, 'fake models load for the profile');
+    await choose(win, '.agent-form [data-picker="Model"]', 'fake-a');
     await click(win, '.agent-form input[type="checkbox"]');
     await clickText(win, '.agent-form button', 'Save profile');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke' && a.active && a.model === 'fake-a'))`, 'profile created from Settings');
@@ -1503,7 +1511,7 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.agent-form') && document.querySelector('.settings-body .row strong')?.textContent === 'Settings smoke edited'`, 'edited profile appears');
     await click(win, '.settings-body [title="Edit agent"]');
     await until(win, `!!document.querySelector('.agent-form .primary:not(:disabled)')`, 'models loaded for model edit');
-    await win.webContents.executeJavaScript(`(() => { const el = document.querySelectorAll('.agent-form select')[1]; el.value = [...el.options].find(o => o.textContent.includes('fake-b')).value; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await choose(win, '.agent-form [data-picker="Model"]', 'fake-b');
     await clickText(win, '.agent-form button', 'Save profile');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && a.model === 'fake-b' && a.effort === ''))`, 'model edit clears effort');
     await until(win, `!document.querySelector('.agent-form')`, 'model edit closes');
@@ -1552,18 +1560,18 @@ app.whenReady().then(async () => {
       await openRoutines();
       await clickText(win, '.settings-body button', 'Add routine');
       await setAgentField('.routine-form input', 'Settings routine');
-      await setAgentField('.routine-form [aria-label="Agent"]', routineRun.agentId);
-      await until(win, `document.querySelector('.routine-form [aria-label="Workspace"]').value === 'w1'`, 'the routine takes the workspace of its agent');
+      await choose(win, '.routine-form [data-picker="Agent"]', 'Smoke agent');
+      await until(win, `document.querySelector('.routine-form [data-picker="Workspace"]').textContent.trim() === 'orin'`, 'the routine takes the workspace of its agent');
       await setAgentField('.routine-form [aria-label="Task"]', 'ASK-ME settings routine colour');
-      await setAgentField('.routine-form [aria-label="Schedule"]', 'interval');
-      await until(win, `!!document.querySelector('.routine-form [aria-label="Interval unit"]')`, 'the interval fields show');
-      await setAgentField('.routine-form [aria-label="Interval unit"]', '1');
+      await choose(win, '.routine-form [data-picker="Schedule"]', 'At an interval');
+      await until(win, `!!document.querySelector('.routine-form [data-picker="Interval unit"]')`, 'the interval fields show');
+      await choose(win, '.routine-form [data-picker="Interval unit"]', 'minutes');
       await shot(win, '8-routine-form');
       await clickText(win, '.routine-form button', 'Save routine');
       await until(win, `/15 minutes to 7 days/.test(document.querySelector('.routine-form [role="alert"]')?.textContent)`, 'a too short interval shows its error in the form');
-      await setAgentField('.routine-form [aria-label="Schedule"]', 'weekly');
-      await until(win, `!!document.querySelector('.routine-form [aria-label="Day"]')`, 'the weekly fields show');
-      await setAgentField('.routine-form [aria-label="Day"]', '3');
+      await choose(win, '.routine-form [data-picker="Schedule"]', 'Weekly');
+      await until(win, `!!document.querySelector('.routine-form [data-picker="Day"]')`, 'the weekly fields show');
+      await choose(win, '.routine-form [data-picker="Day"]', 'Wednesday');
       await clickText(win, '.routine-form button', 'Save routine');
       await until(win, `${savedRoutine}.then(r => r?.enabled && r.schedule.kind === 'weekly' && r.schedule.day === 3 && r.schedule.at === '09:00' && new Date(r.nextAt).getDay() === 3 && r.nextAt > Date.now())`, 'the routine is saved with its next time');
       await until(win, `!document.querySelector('.routine-form') && [...document.querySelectorAll('.routine-rows .row')].some(r => /Wednesday at 09:00.*Next: Wed/.test(r.textContent))`, 'the row shows the schedule and the next time');
@@ -1582,7 +1590,7 @@ app.whenReady().then(async () => {
       await until(win, `!document.querySelector('.settings') && document.querySelector('.thread')?.textContent.includes('settings routine colour')`, 'Open shows the conversation of the run');
       await openRoutines();
       await press('routine-rows', 'Settings routine', 'Edit routine');
-      await until(win, `document.querySelector('.routine-form [aria-label="Day"]')?.value === '3'`, 'the form loads the saved schedule');
+      await until(win, `document.querySelector('.routine-form [data-picker="Day"]')?.textContent.trim() === 'Wednesday'`, 'the form loads the saved schedule');
       await setAgentField('.routine-form input', 'Settings routine edited');
       await clickText(win, '.routine-form button', 'Save routine');
       await press('routine-rows', 'Settings routine edited', 'Turn off');

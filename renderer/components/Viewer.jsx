@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X, ChevronLeft, ChevronRight, Eye, Copy, Check, Download, ExternalLink, FolderOpen } from 'lucide-react';
-import { useStore, set, call, toast } from '../store.js';
+import { useStore, set, call, toast, errorText } from '../store.js';
 import { useModal } from '../focus.js';
 import { ThreadContext, fileIcon, formatSize, previewKind, SnippetPreview, KIND, ext } from './Files.jsx';
 import { attachmentSize } from './Attachments.jsx';
@@ -23,7 +23,7 @@ function ViewerBody({ viewer }) {
     let live = true;
     setView(null);
     if (file.data) setView({ kind: 'image', data: `data:${file.mediaType};base64,${file.data}` });
-    else call('files:view', threadId, file.path).then(v => { if (live) setView(v); }, error => { if (live) setView({ kind: 'error', message: String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }); });
+    else call('files:view', threadId, file.path).then(v => { if (live) setView(v); }, error => { if (live) setView({ kind: 'error', message: errorText(error) }); });
     return () => { live = false; };
   }, [threadId, file.path, file.data]);
   // Reads the store, so two quick key presses move two files.

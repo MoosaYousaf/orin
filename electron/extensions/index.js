@@ -12,6 +12,7 @@ function hostServices({ secrets, backgroundChecks, openExternal } = {}, signal) 
   return {
     secrets: Object.freeze({
       get: key => secrets?.get(own(key)) ?? null,
+      has: key => !!secrets?.has(own(key)),
       set: (key, value) => { if (!secrets) throw new Error('Secure storage is unavailable.'); secrets.set(own(key), value); }
     }),
     background: (job, options) => backgroundChecks?.add(() => { if (!signal.aborted) job(); }, options),

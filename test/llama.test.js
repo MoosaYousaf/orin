@@ -177,17 +177,6 @@ test('local models: a conversation on a downloaded model loads the engine, strea
   } finally { await engine.stop(); engine.close(); }
 });
 
-test('overseer: a local model needs a reply or a choice before it may be routed to', () => {
-  const overseer = require('../electron/overseer');
-  const { presets } = require('../electron/providers/catalog');
-  const connections = [{ id: 'orin-local', preset: 'orin-local', name: 'On this Mac', route: 'local', ready: true }];
-  const modelsOf = () => [{ id: 'acme__tiny/tiny-Q4_K_M.gguf', label: 'tiny' }];
-  assert.deepEqual(overseer.candidates({ connections, modelsOf, presets }), []);
-  const on = overseer.candidates({ connections, modelsOf, presets, prefs: { include: ['orin-local::acme__tiny/tiny-Q4_K_M.gguf'] } });
-  assert.deepEqual(on.map(c => [c.tier, c.price]), [['fast', 0]]);
-  assert.equal(overseer.candidates({ connections, modelsOf, presets, used: new Set(['orin-local']) }).length, 1);
-});
-
 test('engine: missing build tools give a Terminal command instead of an install that fails', () => {
   const library = new Library({ root: tmp('orin-lib-') });
   const status = which => { const e = new Engine({ dir: tmp('orin-engine-'), library, which }); try { return e.status().tools; } finally { e.close(); } };
