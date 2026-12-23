@@ -171,6 +171,16 @@ async function press(win, selector, text) {
   await sleep(150);
   win.webContents.sendInputEvent({ type: 'mouseUp', ...box, button: 'left', clickCount: 1 });
 }
+// The user's own mouse can cross the window during a test drag and pull the dragged item away. Its moves have no button
+// down, and a test drag holds the left one, so the page drops them until the release. Call it before each drag.
+const guardDrag = win => win.webContents.executeJavaScript(`(() => {
+  if (window.__dragGuard) return;
+  window.__dragGuard = true;
+  let down = false;
+  addEventListener('pointerdown', () => { down = true; }, true);
+  for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { down = false; }, true);
+  addEventListener('pointermove', e => { if (down && !(e.buttons & 1)) e.stopImmediatePropagation(); }, true);
+})()`);
 // A real key press. Enter needs its character event, as on a keyboard, to press a button.
 async function key(win, keyCode, modifiers = []) {
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
@@ -844,6 +854,7 @@ app.whenReady().then(async () => {
       const r = document.querySelector('.artifact-divider').getBoundingClientRect();
       return { x: Math.round(r.left + r.width / 2), y: 160 };
     })()`);
+    await guardDrag(win);
     win.webContents.sendInputEvent({ type: 'mouseDown', ...bar, button: 'left', clickCount: 1 });
     win.webContents.sendInputEvent({ type: 'mouseMove', x: bar.x + 40, y: bar.y, modifiers: ['leftButtonDown'] });
     win.webContents.sendInputEvent({ type: 'mouseUp', x: bar.x + 40, y: bar.y, button: 'left', clickCount: 1 });
@@ -1183,6 +1194,7 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelectorAll('.pane').length === 2 && !!document.querySelector('.pane-divider') && !!document.querySelector('.pane.active')`, 'split pane opens');
     const before = await win.webContents.executeJavaScript(`document.querySelector('.pane').getBoundingClientRect().width`);
     const dragHandle = async (axis, dx, dy) => {
+      await guardDrag(win);
       const { x, y, thickness } = await win.webContents.executeJavaScript(`(() => {
         const r = document.querySelector('.pane-divider[data-axis=${axis}]').getBoundingClientRect();
         return { x: Math.round(r.left + (r.width === 7 ? 3 : 120)), y: Math.round(r.top + (r.height === 7 ? 3 : 22)), thickness: Math.min(r.width, r.height) };
@@ -1265,8 +1277,11 @@ app.whenReady().then(async () => {
     // Drag with real mouse input, as a user does: a press, small moves, and a release. Mid-drag, a neighbour has slid aside.
     const centre = code => win.webContents.executeJavaScript(`(() => { const r = (${code}).getBoundingClientRect(); return { x: Math.round(r.left + Math.min(40, r.width / 2)), y: Math.round(r.top + r.height / 2) }; })()`);
     const mouseDrag = async (from, to, during) => {
+      await guardDrag(win);
       win.webContents.sendInputEvent({ type: 'mouseDown', x: from.x, y: from.y, button: 'left', clickCount: 1 });
       for (let i = 1; i <= 16; i++) { win.webContents.sendInputEvent({ type: 'mouseMove', x: from.x, y: Math.round(from.y + (to.y - from.y) * i / 16), modifiers: ['leftButtonDown'] }); await sleep(20); }
+      // A stray move, as from the user's mouse: the guard drops it, so the drop still lands at `to`.
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: from.x + 600, y: from.y });
       const seen = during ? await win.webContents.executeJavaScript(during) : true;
       win.webContents.sendInputEvent({ type: 'mouseUp', x: to.x, y: to.y, button: 'left', clickCount: 1 });
       await sleep(400);
