@@ -114,13 +114,19 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
     if (!wrap || !el) return;
     const fit = () => {
       root.style.setProperty('--composer-h', `${wrap.offsetHeight}px`);
-      root.style.setProperty('--scrollbar', `${el.offsetWidth - el.clientWidth}px`);
       if (pinned.current) el.scrollTop = el.scrollHeight;
     };
-    fit();
-    const observer = new ResizeObserver(fit);
+    let bar = null, frame = 0;
+    const fitBar = () => {
+      const width = el.offsetWidth - el.clientWidth;
+      if (width !== bar) root.style.setProperty('--scrollbar', `${bar = width}px`);
+    };
+    fit(); fitBar();
+    // The scroll bar width changes the width of the composer, which is observed too. So it waits for the next frame:
+    // a resize inside the callback is a "ResizeObserver loop" error.
+    const observer = new ResizeObserver(() => { fit(); cancelAnimationFrame(frame); frame = requestAnimationFrame(fitBar); });
     observer.observe(wrap); observer.observe(el);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [!!thread]);
   if (!thread) return <div className="thread-loading" />;
   const workspace = app.workspaces.find(w => w.id === thread.workspaceId) || { name: 'Workspace', path: '' };

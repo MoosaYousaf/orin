@@ -322,7 +322,7 @@ app.whenReady().then(async () => {
     // the menu that a step looks at.
     win.webContents.debugger.attach();
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
-    win.webContents.on('console-message', (_e, level, message) => { if (level >= 3) errors.push(message); });
+    win.webContents.on('console-message', (_e, level, message) => { if (level >= 3) errors.push(`${message} (after the step: ${step})`); });
     await until(win, `!!document.querySelector('.sidebar .ws-name')`, 'sidebar renders');
     ipcMain.handle = originalHandle;
     const missing = require('../test/fixtures/free-v0.9.0.json').channels.filter(name => !registered.has(name));
@@ -1371,6 +1371,16 @@ app.whenReady().then(async () => {
     await shot(win, '11-terminal');
     await clickText(win, '.thread-row', 'Quarterly table');
     await until(win, `!document.querySelector('.xterm') && !document.querySelector('.foot-btn.on') && document.querySelector('.crumb-title')?.textContent === 'Quarterly table'`, 'a conversation replaces the Terminal page');
+    // A Mac without a trackpad shows permanent scroll bars, and they take width. The composer leaves them free, without a resize loop.
+    // Only a pane under the composer's maximum width changes the composer's own width.
+    const wide = win.getSize();
+    win.setSize(900, 600);
+    for (const px of [30, 0]) {
+      const css = await win.webContents.insertCSS(`.thread .scroller { scrollbar-width: auto !important; scrollbar-color: auto !important; } .thread .scroller::-webkit-scrollbar { width: ${px}px !important; }`);
+      await until(win, `(() => { const el = document.querySelector('.thread .scroller'), bar = el.offsetWidth - el.clientWidth; return bar === ${2 * px} && getComputedStyle(document.querySelector('.thread > .composer-wrap')).right === bar + 'px'; })()`, `the composer leaves a scroll bar of ${px} px free`);
+      await win.webContents.removeInsertedCSS(css);
+    }
+    win.setSize(...wide);
     await click(win, '.top-actions [title="Focus mode (⇧⌘F)"]');
     await until(win, `(l => l.length > 0 && l.every(e => getComputedStyle(e, '::before').content === 'none'))([...document.querySelectorAll('.app.focus .msg.assistant > :is(.prose, .tool)')])`, 'focus mode shows no bullets');
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
@@ -1534,6 +1544,7 @@ app.whenReady().then(async () => {
     if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(pendingId)}, { 0: ['Red'] })`) !== false) throw new Error('a settled question accepted a second answer');
     if ((await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending')`)).length) throw new Error('an answered question is still pending');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(askId)})`);
+    await until(win, `!!document.querySelector('.thread') && !document.querySelector('.thread').textContent.includes('Which colour?')`, 'the deleted conversation leaves the page');
     // Manage a saved profile on the Agents page, then remove it before the routine exercise.
     const conversation = await win.webContents.executeJavaScript(`document.querySelector('.thread')?.textContent.slice(0, 200)`);
     await clickText(win, '.sidebar-foot .foot-btn', 'Agents');
