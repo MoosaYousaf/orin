@@ -1,5 +1,6 @@
 // Test runs of the real app stay out of the user's way: no window on the screen, no focus change, no Dock icon, and no
 // notification. The windows are transparent, not hidden, so Chromium still draws them and screenshots work.
+// They keep the size that the app asks for on any display, so a small CI screen gives the same layout.
 // Load it before electron/main.js, or with `electron -r ./scripts/quiet.cjs .`. ORIN_TEST_SHOW=1 shows the windows.
 const Module = require('node:module');
 const electron = require('electron');
@@ -23,7 +24,8 @@ if (process.env.ORIN_TEST_SHOW !== '1') {
   };
   const Quiet = new Proxy(BrowserWindow, {
     construct(Target, [options = {}]) {
-      const win = quiet(new Target({ ...options, show: false }));
+      const win = quiet(new Target({ ...options, show: false, enableLargerThanScreen: true }));
+      if (options.width && options.height) win.setSize(options.width, options.height); // creation cuts the size to the display
       if (options.show !== false) win.showInactive();
       return win;
     }
