@@ -8,8 +8,17 @@ export const STATES = { queued: 'Queued', starting: 'Starting', running: 'Runnin
 export const OPEN = ['queued', 'starting', 'running', 'waiting', 'paused'];
 
 
-function AgentForm({ initial, connections, presets, modes, workspaces, onCancel, onSave }) {
-  const [form, setForm] = useState(() => initial ? { ...initial } : { name: '', connectionId: '', model: null, mode: '', workspaceId: '', instructions: '', active: false });
+// Managers first, each followed by its reports: [agent, level]. A damaged chain still lists every agent once.
+function organization(agents) {
+  const rows = [], seen = new Set();
+  const add = (agent, level) => { if (seen.has(agent.id)) return; seen.add(agent.id); rows.push([agent, level]); agents.filter(a => a.managerId === agent.id).forEach(a => add(a, level + 1)); };
+  agents.filter(a => !agents.some(m => m.id === a.managerId)).forEach(a => add(a, 0));
+  agents.forEach(a => add(a, 0));
+  return rows;
+}
+
+function AgentForm({ initial, agents, connections, presets, modes, workspaces, onCancel, onSave }) {
+  const [form, setForm] = useState(() => initial ? { ...initial } : { name: '', connectionId: '', model: null, mode: '', workspaceId: '', managerId: '', instructions: '', active: false });
   const [modelState, setModelState] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -27,6 +36,12 @@ function AgentForm({ initial, connections, presets, modes, workspaces, onCancel,
   const field = key => e => set(key)(e.target.type === 'checkbox' ? e.target.checked : e.target.value);
   const modelResult = modelState?.id === connection?.id ? modelState : null;
   const models = modelResult?.list;
+  // Agents below this one cannot manage it.
+  const below = initial ? organization(agents.map(a => a.id === initial.id ? { ...a, managerId: null } : a)) : [];
+  const start = below.findIndex(([a]) => a.id === initial?.id);
+  const end = below.findIndex(([, level], i) => i > start && level === 0);
+  const own = new Set(start < 0 ? [] : below.slice(start, end < 0 ? undefined : end).map(([a]) => a.id));
+  const managers = agents.filter(a => !own.has(a.id));
   const validModel = !!models?.some(m => m.id === form.model);
   const validMode = choices.some(m => m.id === form.mode);
   const save = async () => {
@@ -35,7 +50,7 @@ function AgentForm({ initial, connections, presets, modes, workspaces, onCancel,
     setSaving(true);
     setError('');
     try {
-      await onSave(initial?.id, { name: form.name, connectionId: form.connectionId, model: form.model, mode: form.mode, workspaceId: form.workspaceId || null, instructions: form.instructions, active: form.active, ...(initial && (form.connectionId !== initial.connectionId || form.model !== initial.model) ? { effort: '' } : {}) });
+      await onSave(initial?.id, { name: form.name, connectionId: form.connectionId, model: form.model, mode: form.mode, workspaceId: form.workspaceId || null, managerId: form.managerId || null, instructions: form.instructions, active: form.active, ...(initial && (form.connectionId !== initial.connectionId || form.model !== initial.model) ? { effort: '' } : {}) });
     } catch (e) { setError(errorText(e)); } finally { savingRef.current = false; setSaving(false); }
   };
   return <div className="form agent-form">
@@ -54,6 +69,8 @@ function AgentForm({ initial, connections, presets, modes, workspaces, onCancel,
     <label className="field"><span>Access mode</span><Select label="Access mode" value={form.mode} placeholder="Choose access" onPick={set('mode')} options={choices.map(m => [m.id, m.label + (m.danger ? ' — full access' : '')])} /></label>
     {choices.find(m => m.id === form.mode) ? <p className={`hint ${choices.find(m => m.id === form.mode).danger ? 'warn' : ''}`}>{choices.find(m => m.id === form.mode).detail}</p> : null}
     <label className="field"><span>Workspace (optional)</span><Select label="Workspace" value={form.workspaceId || ''} onPick={set('workspaceId')} options={[['', 'No workspace'], ...workspaces.map(w => [w.id, w.name])]} /></label>
+    {managers.length ? <label className="field"><span>Reports to</span><Select label="Reports to" value={form.managerId || ''} onPick={set('managerId')} options={[['', 'No one'], ...managers.map(a => [a.id, a.name])]} /></label> : null}
+    {form.managerId ? <p className="hint">The manager can give this agent tasks when its own routine runs. The task uses the access mode of this agent.</p> : null}
     <label className="field"><span>Instructions</span><textarea rows={4} maxLength={20000} value={form.instructions} onChange={field('instructions')} /></label>
     <label className="check"><input type="checkbox" checked={form.active} onChange={field('active')} /> Active (scheduled routines may run)</label>
     {error && <p className="hint warn" role="alert">{error}</p>}
@@ -122,17 +139,18 @@ export function Agents() {
   const readOnly = state?.readOnly.includes('agents');
   return <>
     <h2>Agents</h2>
-    <p className="lede">Each profile lists its assigned routines. Activating a profile can start scheduled work. Each run uses your plan or API credit.</p>
+    <p className="lede">Each profile lists its assigned routines. A manager gives tasks to the active agents that report to it. Activating a profile can start scheduled work. Each run uses your plan or API credit.</p>
     {state?.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
     {readOnly && <p className="hint warn">Agent profiles are read only in this version of Orin.</p>}
     {error && <p className="hint warn" role="alert">{error}</p>}
-    {editing && <AgentForm key={editing.id || 'new'} initial={editing === 'new' ? null : editing} {...{ connections, presets, modes, workspaces }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'agents', id || null, input); setEditing(null); try { await refresh(); } catch (e) { setError(errorText(e)); } }} />}
-    <ul className="rows agent-rows">{state?.agents.map(agent => {
+    {editing && <AgentForm key={editing.id || 'new'} initial={editing === 'new' ? null : editing} {...{ agents: state.agents, connections, presets, modes, workspaces }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'agents', id || null, input); setEditing(null); try { await refresh(); } catch (e) { setError(errorText(e)); } }} />}
+    <ul className="rows agent-rows">{organization(state?.agents || []).map(([agent, level]) => {
       const connection = connections.find(c => c.id === agent.connectionId);
       const workspace = workspaces.find(w => w.id === agent.workspaceId);
       const available = connection?.ready && !connection.capped && catalog[agent.connectionId]?.some(m => m.id === agent.model);
       const locked = readOnly || busy || !!editing;
-      return <li className="row" key={agent.id}><div className="row-main"><strong>{agent.name}</strong><span>{connection?.name || 'Connection unavailable'} · {agent.model || 'Default model'}{agent.workspaceId ? ` · ${workspace?.name || 'Workspace unavailable'}` : agent.detachedWorkspace ? ' · Workspace removed' : ''}{!connection?.ready || connection?.capped ? ' · Connection unavailable' : ''}{catalog[agent.connectionId] && !catalog[agent.connectionId].some(m => m.id === agent.model) ? ' · Model unavailable' : ''}{agent.held ? ' · Held by plan limit' : ''}</span></div>
+      const manager = state.agents.find(a => a.id === agent.managerId);
+      return <li className="row" key={agent.id} style={level ? { marginInlineStart: Math.min(level, 4) * 24 } : undefined}><div className="row-main"><strong>{agent.name}</strong><span>{connection?.name || 'Connection unavailable'} · {agent.model || 'Default model'}{manager ? ` · Reports to ${manager.name}` : ''}{agent.workspaceId ? ` · ${workspace?.name || 'Workspace unavailable'}` : agent.detachedWorkspace ? ' · Workspace removed' : ''}{!connection?.ready || connection?.capped ? ' · Connection unavailable' : ''}{catalog[agent.connectionId] && !catalog[agent.connectionId].some(m => m.id === agent.model) ? ' · Model unavailable' : ''}{agent.held ? ' · Held by plan limit' : ''}</span></div>
         <span className={`status ${agent.active && !agent.held ? 'ok' : 'off'}`}><i />{agent.active ? 'Active' : 'Inactive'}</span>
         <button className="btn sm" disabled={locked || (!agent.active && !available)} onClick={() => action(async () => {
           if (!agent.active) {

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage, nativeTheme, clipboard, nativeImage, Notification, globalShortcut, screen, session, systemPreferences, protocol, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage, nativeTheme, clipboard, nativeImage, Notification, globalShortcut, screen, session, systemPreferences, protocol, powerMonitor, powerSaveBlocker } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { isUtf8 } = require('node:buffer');
@@ -84,6 +84,15 @@ function send(channel, value) {
   if (channel === 'run-state' && !value.running) { const cli = cliOf(store.data.threads.find(t => t.id === value.threadId)?.connectionId); if (cli) limits.get(cli, { force: true }); }
   // A finished turn can free the workspace a queued routine waits for.
   if ((channel === 'run-state' && !value.running) || (channel === 'tasks' && !value.tasks.length)) coordinator?.pump();
+  if (channel === 'automation-changed') keepAwake();
+}
+// With the user's setting on, the Mac does not go to sleep on its own while a routine can start or runs. The display still turns off.
+let awake = null;
+function keepAwake() {
+  const wanted = !!store.data.preferences.keepAwake && !!coordinator?.needsMac();
+  if (wanted === (awake !== null)) return;
+  if (wanted) awake = powerSaveBlocker.start('prevent-app-suspension');
+  else { powerSaveBlocker.stop(awake); awake = null; }
 }
 function accountCli(connectionId) {
   const { preset } = runner.resolve(connectionId);
@@ -189,7 +198,7 @@ function state() {
     presets: Object.fromEntries(Object.entries(presets).map(([id, p]) => [id, { name: p.name, kind: p.kind, route: p.route, needsKey: !!p.needsKey, baseURL: p.baseURL || '', efforts: p.efforts, keyUrl: p.keyUrl || '', note: p.note || '', customModels: !!p.customModels, asks: !!p.asks, ...(p.kind === 'cli' ? { models: p.models, cli: p.cli } : {}) }])),
     voice: { language: store.data.preferences.voice?.language || 'en', available: speech.available() },
     local: { engine: engine.status(), downloads: downloads.list(), models: library.list() },
-    desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, update, screenReader: app.accessibilitySupportEnabled },
+    desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, keepAwake: !!store.data.preferences.keepAwake, update, screenReader: app.accessibilitySupportEnabled },
     modes, mcpStatus: mcp.statuses(), running: Object.keys(runner.live()), background: runner.backgroundTasks(), warning: store.warning || secrets.warning || drafts.warning || prompts.warning, secretsAvailable: secrets.available()
   };
 }
@@ -549,12 +558,14 @@ const handlers = {
     const collection = automationKind(kind);
     const record = id ? automation.update(collection, String(id), input) : automation.create(collection, input);
     coordinator.tick();
+    keepAwake();
     return record;
   },
   'automation:remove': (kind, id) => {
     automation.remove(automationKind(kind), String(id));
     if (kind === 'routines') coordinator.forgetRoutine(String(id));
     coordinator.pump();
+    keepAwake();
   },
   'automation:export': () => automation.export(),
   'automation:import': data => automation.import(data),
@@ -657,6 +668,7 @@ const handlers = {
   'prefs:set': patch => {
     const allowed = ['theme', 'systemPrompt']; for (const k of allowed) if (k in patch) store.data.preferences[k] = String(patch[k]).slice(0, 20000);
     if ('suggestReplies' in patch) store.data.preferences.suggestReplies = !!patch.suggestReplies;
+    if ('keepAwake' in patch) { store.data.preferences.keepAwake = !!patch.keepAwake; keepAwake(); }
     if ('notify' in patch) store.data.preferences.notify = !!patch.notify;
     if ('autoConnect' in patch) { store.data.preferences.autoConnect = !!patch.autoConnect; if (patch.autoConnect) backgroundChecks.runAll(); }
     if ('overseer' in patch) {
@@ -1236,13 +1248,14 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:resize', (event, id, cols, rows) => { ownClient(event, id); return terminal.resize(id, cols, rows); });
   ipcMain.handle('terminal:close', (event, id) => { ownClient(event, id); return terminal.close(id); });
   nativeTheme.on('updated', () => {
-    if (terminal.ptys.size) terminal.borders(nativeTheme.shouldUseDarkColors).catch(() => {});
+    for (const session of new Set(terminal.sessions.values())) terminal.borders(nativeTheme.shouldUseDarkColors, session).catch(() => {});
   });
-  ipcMain.handle('terminal:equalize', event => { assertSender(event); return terminal.equalize(); });
-  ipcMain.handle('terminal:split', (event, direction) => { assertSender(event); return terminal.split(direction); });
-  ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id); });
-  ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });
-  ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(); });
+  const ownSession = event => terminal.session(clients.get(event.sender.id));
+  ipcMain.handle('terminal:equalize', event => { assertSender(event); return terminal.equalize(ownSession(event)); });
+  ipcMain.handle('terminal:split', (event, direction) => { assertSender(event); return terminal.split(direction, ownSession(event)); });
+  ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id, ownSession(event)); });
+  ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(ownSession(event)); });
+  ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(ownSession(event)); });
   extensions = startExtensions({ ipcMain, assertSender, changed: () => { changed(); send('automation-changed', {}); },
     host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url),
       activity: () => ({
@@ -1255,6 +1268,7 @@ app.whenReady().then(() => {
     } });
   // Scheduled routines start after the edition's limits are known.
   coordinator.start({ powerMonitor });
+  keepAwake();
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Orin', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { label: 'Import Conversation…', click: () => focused('import') }, { type: 'separator' }, { role: 'close' }] },

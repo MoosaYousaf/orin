@@ -3,7 +3,9 @@ const { isDeepStrictEqual } = require('node:util');
 const spend = require('../spend');
 const { planUse } = require('../overseer');
 const { Slots } = require('./queue');
-const { LIVE } = require('./executions');
+const { LIVE, TERMINAL } = require('./executions');
+const { LIMITS, reportsOf, brief, parse, results } = require('./team');
+const { textOf } = require('../providers/transcript');
 const { needsScheduler } = require('./schema');
 const { checkChains } = require('./store');
 
@@ -21,6 +23,8 @@ const { checkChains } = require('./store');
 // - Restart: work that was in progress is "interrupted" and never started again automatically, because an action
 //   outside Orin may already have happened. Queued work never started, so it still runs (a skipped schedule time
 //   older than the grace period is canceled instead).
+// - Teams (team.js): a manager's reply can assign tasks to its direct reports. Each task is an execution of the same
+//   routine, and the manager gets one more turn when all of them ended. Any canceled or interrupted part stops the team.
 
 const GRACE_MS = 10 * 60 * 1000;
 const TICK_MS = 60 * 1000;
@@ -82,6 +86,7 @@ class Coordinator {
   set(id, patch) {
     const record = this.log.update(id, patch);
     this.send('automation-changed', { executionId: id, state: record.state });
+    if (patch.state === 'canceled') this.stopTeam(record);
     return record;
   }
   owns(threadId) { return this.threads.has(threadId); }
@@ -117,6 +122,7 @@ class Coordinator {
     if (!this.recovery()) throw new Error('Routine recovery requires Orin Pro.');
     const source = this.log.get(id);
     if (!['failed', 'interrupted'].includes(source?.state) || !['retry', 'continue'].includes(mode)) throw new Error('Invalid recovery request.');
+    if (source.delegation) throw new Error('Another agent assigned this run. Run the routine again instead.');
     const routine = this.automation.get('routines', source.source.id);
     if (!routine || routine.held || !routine.workspaceId || routine.workspaceId !== source.workspaceId) throw new Error('Routine unavailable in the original workspace.');
     if (this.active(routine.id)) throw new Error('This routine already has an open run.');
@@ -229,6 +235,8 @@ class Coordinator {
       routine.workspaceId === execution.workspaceId && !!this.advancedSchedule();
     return true;
   }
+  // Whether the Mac has to stay awake: work is open, or a schedule can start work.
+  needsMac() { return this.log.list({ states: ['queued', ...LIVE] }).length > 0 || this.automation.list('routines').some(r => this.scheduled(r)); }
   start({ powerMonitor } = {}) {
     this.timer = setInterval(() => this.tick(), TICK_MS);
     this.timer.unref?.();
@@ -248,7 +256,7 @@ class Coordinator {
         this.again = false;
         for (const execution of this.log.list({ states: ['queued'] })) {
           if (this.closed) return;
-          await this.consider(execution).catch(error => { if (this.log.get(execution.id)?.state === 'queued') this.set(execution.id, { state: 'failed', reason: error.message }); });
+          await this.consider(execution).catch(error => { if (this.log.get(execution.id)?.state === 'queued') this.set(execution.id, { state: 'canceled', reason: error.message }); });
         }
       }
     })().finally(() => {
@@ -260,7 +268,7 @@ class Coordinator {
   }
   async consider(execution) {
     const routine = this.automation.get('routines', execution.source?.id);
-    const agent = routine && this.automation.get('agents', routine.agentId);
+    const agent = routine && this.automation.get('agents', execution.delegation?.agentId || routine.agentId);
     const scheduled = execution.trigger.kind === 'schedule';
     const unavailable = execution.trigger.recovery ? 'Recovery access or the original settings changed.' : 'The schedule has changed or is unavailable.';
     const reason = !routine ? 'The routine was removed.' : !agent ? 'The agent was removed.' : !routine.workspaceId ? 'The routine has no workspace.'
@@ -269,7 +277,7 @@ class Coordinator {
       : !this.allowed(execution, routine) ? unavailable : null;
     if (reason) { this.set(execution.id, { state: 'canceled', reason }); return; }
     const prior = execution.threadId && this.store.data.threads.find(t => t.id === execution.threadId);
-    if (execution.threadId && (prior?.workspaceId !== routine.workspaceId || prior?.automation?.executionId !== (execution.trigger.recovery?.owner || execution.id))) {
+    if (execution.threadId && (prior?.workspaceId !== routine.workspaceId || prior?.automation?.executionId !== (execution.delegation?.owner || execution.trigger.recovery?.owner || execution.id))) {
       this.set(execution.id, { state: 'canceled', reason: 'The original conversation is no longer available in this workspace. Review before starting a new run.' });
       return;
     }
@@ -304,25 +312,28 @@ class Coordinator {
   }
 
   async dispatch(execution, routine, agent) {
-    const id = execution.id;
+    const id = execution.id, { delegation } = execution;
     let threadId = null;
     try {
       // "starting" is saved before the conversation exists, so a crash here is found at the next launch.
       this.set(id, { state: 'starting', agentId: agent.id, agentName: agent.name, routineName: routine.name, mode: agent.mode, workspaceId: routine.workspaceId, connectionId: agent.connectionId, model: agent.model, attempts: execution.attempts + 1 });
       const resumed = !!execution.threadId;
       threadId = resumed ? execution.threadId
-        : this.store.addThread(routine.workspaceId, { title: routine.name.slice(0, 64), connectionId: agent.connectionId, model: '', effort: '', mode: agent.mode, automation: { routineId: routine.id, executionId: id } }).id;
+        : this.store.addThread(routine.workspaceId, { title: (delegation ? `${agent.name}: ${delegation.task}` : routine.name).slice(0, 64), connectionId: agent.connectionId, model: '', effort: '', mode: agent.mode, automation: { routineId: routine.id, executionId: id } }).id;
       this.threads.set(threadId, id);
       this.set(id, { threadId });
       this.runner.setThreadSettings(threadId, { connectionId: agent.connectionId, model: agent.model, effort: agent.effort, mode: agent.mode });
       const continuing = execution.trigger.recovery?.mode === 'continue' && !execution.attempts;
-      const text = continuing ? this.recovery() : resumed ? 'Continue the task. Earlier, Orin paused it for review.' : agent.instructions ? `${agent.instructions}\n\n${routine.prompt}` : routine.prompt;
+      const reporting = delegation?.reportOf && !execution.attempts;
+      const { team, left } = this.team(execution, agent.id);
+      const text = continuing ? this.recovery() : resumed && !reporting ? 'Continue the task. Earlier, Orin paused it for review.'
+        : [reporting ? this.results(delegation.reportOf) : agent.instructions, reporting ? '' : delegation?.task || routine.prompt, team.length ? brief(team, left) : ''].filter(Boolean).join('\n\n');
       this.set(id, { state: 'running' });
       this.runner.start(threadId, { text });
     } catch (error) {
       this.threads.delete(threadId);
       this.slots.release(id);
-      if (!this.closed) this.set(id, { state: 'failed', reason: error.message });
+      if (!this.closed) this.settled(this.set(id, { state: 'failed', reason: error.message }));
       this.pump();
       return;
     }
@@ -339,13 +350,85 @@ class Coordinator {
     if (canceled) this.set(id, { state: 'canceled', reason: 'Canceled.' });
     else if (pause) this.set(id, { state: 'paused', reason: pause });
     else if (!reply) this.set(id, { state: 'canceled', reason: 'The run stopped before a reply.' });
-    else if (reply.error) this.set(id, { state: 'failed', replyId: reply.id, reason: String(reply.error).slice(0, 500) });
+    else if (reply.error) this.settled(this.set(id, { state: 'failed', replyId: reply.id, reason: String(reply.error).slice(0, 500) }));
     else if (reply.stopped) this.set(id, { state: 'canceled', reason: 'The run was stopped.' });
     else {
-      this.set(id, { state: 'completed', replyId: reply.id, reason: '' });
-      this.onEvent(execution.workspaceId, { event: 'success', routineId: execution.source.id }, id);
+      let assigned = 0, problem = null;
+      try { assigned = this.assign(execution, reply); } catch (error) { problem = error.message; }
+      if (problem) {
+        const record = this.set(id, { state: 'failed', replyId: reply.id, reason: problem });
+        // Some tasks can exist when a record could not be written.
+        if (this.tasks(id).length) this.stopTeam(record); else this.settled(record);
+      } else {
+        const record = this.set(id, { state: 'completed', replyId: reply.id, reason: '' });
+        if (!assigned) this.settled(record);
+      }
     }
     this.pump();
+  }
+
+  // Teams. delegation = { root, parent, agentId, depth, task } for a task, and { root, parent, agentId, depth, owner,
+  // reportOf } for the turn in which a manager gets the results of execution reportOf. parent is the execution that
+  // assigned the work, owner is the execution that started the conversation.
+  tree(execution) {
+    const root = execution.delegation?.root || execution.id;
+    return this.log.list({ source: execution.source.id }).filter(e => e.id === root || e.delegation?.root === root);
+  }
+  tasks(id) { return this.log.list().filter(e => e.delegation?.parent === id && !e.delegation.reportOf); }
+  team(execution, agentId) {
+    const left = LIMITS.total - this.tree(execution).filter(e => e.delegation?.task).length;
+    const open = left > 0 && (execution.delegation?.depth || 0) < LIMITS.depth;
+    return { left, team: open ? reportsOf(this.automation.list('agents'), agentId) : [] };
+  }
+  // Creates the tasks of a manager's reply. Returns how many.
+  assign(execution, reply) {
+    const agentId = execution.delegation?.agentId || execution.agentId;
+    const { team, left } = this.team(execution, agentId);
+    if (!team.length) return 0;
+    const list = parse(textOf(reply.parts || []), team, left);
+    for (const [i, { agentId: to, task }] of list.entries()) {
+      const agent = team.find(a => a.id === to);
+      this.add(execution, `${execution.id}@task-${i}`, agent, { parent: execution.id, depth: (execution.delegation?.depth || 0) + 1, task });
+    }
+    return list.length;
+  }
+  add(from, key, agent, delegation, threadId = null) {
+    const { recovery, ...trigger } = from.trigger;
+    const { record, duplicate } = this.log.create({ key, source: from.source, workspaceId: from.workspaceId, connectionId: agent?.connectionId || null, model: agent?.model || '', trigger, threadId,
+      delegation: { root: from.delegation?.root || from.id, agentId: agent?.id || from.agentId, ...delegation } });
+    if (!duplicate) this.send('automation-changed', { executionId: record.id, state: record.state });
+  }
+  // The last execution of a task, after the turns with results from its own team, or null while work is open.
+  last(execution) {
+    const report = this.log.byKey(`${execution.id}@report`);
+    if (report) return this.last(report);
+    return TERMINAL.has(execution.state) && !(execution.state === 'completed' && this.tasks(execution.id).length) ? execution : null;
+  }
+  // An agent ended its part. Its manager gets a turn when the whole team ended; without a manager the routine is done.
+  settled(execution) {
+    if (execution.delegation?.parent) this.report(execution.delegation.parent);
+    else if (execution.state === 'completed') this.onEvent(execution.workspaceId, { event: 'success', routineId: execution.source.id }, execution.id);
+  }
+  report(id) {
+    const from = this.log.get(id), tasks = this.tasks(id);
+    if (from?.state !== 'completed' || !tasks.length || !tasks.every(t => ['completed', 'failed'].includes(this.last(t)?.state))) return;
+    const agentId = from.delegation?.agentId || from.agentId;
+    this.add(from, `${id}@report`, this.automation.get('agents', agentId) || { id: agentId }, { parent: from.delegation?.parent || null, depth: from.delegation?.depth || 0,
+      owner: from.delegation?.owner || from.trigger.recovery?.owner || from.id, reportOf: id }, from.threadId);
+  }
+  results(id) {
+    return results(this.tasks(id).map(task => {
+      const end = this.last(task) || task;
+      const message = this.store.data.threads.find(t => t.id === end.threadId)?.messages.find(m => m.id === end.replyId);
+      return { name: task.agentName || 'Agent', task: task.delegation.task, state: end.state, reason: end.reason, text: textOf(message?.parts || []) };
+    }));
+  }
+  stopTeam(execution) {
+    for (const { id } of this.tree(execution)) {
+      const state = this.log.get(id)?.state;
+      if (state === 'queued' || state === 'paused') this.set(id, { state: 'canceled', reason: 'The team was stopped.' });
+      else if (LIVE.has(state) && !this.canceling.has(id)) this.cancel(id);
+    }
   }
 
   // Runner asks for this when one of the coordinator's conversations opens an approval or a question.
@@ -410,9 +493,18 @@ class Coordinator {
     const interrupted = this.log.recover(`Orin stopped during this execution. ${REVIEW}`);
     for (const execution of this.log.list({ states: ['queued'] })) {
       const routine = this.automation.get('routines', execution.source?.id);
-      if (execution.trigger.kind === 'schedule' && !execution.trigger.event && routine?.missed !== 'once' && this.now() - execution.trigger.scheduledFor > GRACE_MS) {
+      if (!execution.delegation && execution.trigger.kind === 'schedule' && !execution.trigger.event && routine?.missed !== 'once' && this.now() - execution.trigger.scheduledFor > GRACE_MS) {
         try { this.log.update(execution.id, { state: 'canceled', reason: 'Orin was closed at the scheduled time.' }); } catch {}
       }
+    }
+    // A team with an interrupted part does not go on. A finished team whose manager has no turn yet gets it.
+    const all = this.log.list();
+    for (const root of new Set(all.map(e => e.delegation?.root).filter(Boolean))) {
+      const tree = all.filter(e => e.id === root || e.delegation?.root === root);
+      try {
+        if (tree.some(e => e.state === 'interrupted')) this.stopTeam(tree.find(e => e.delegation));
+        else for (const id of new Set(tree.map(e => e.delegation?.parent).filter(Boolean))) if (!this.log.byKey(`${id}@report`)) this.report(id);
+      } catch (error) { console.warn('A team could not be restored:', error.message); }
     }
     return interrupted;
   }

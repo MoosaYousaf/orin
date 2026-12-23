@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { writeJson } = require('../atomic');
 const { isDeepStrictEqual } = require('node:util');
 const { VERSION, KINDS, FORMAT, EXPORT_FORMAT, validate, needsScheduler } = require('./schema');
+const { checkManagers } = require('./team');
 
 // Agents, routines, and workflows in Application Support/Orin/Automation, one versioned file per collection, apart
 // from orin-data.json (no change to conversation storage). Rules:
@@ -128,6 +129,10 @@ class AutomationStore {
   check(kind, record, before = null) {
     if (record.workspaceId && !this.workspaceExists(record.workspaceId)) throw new Error('That workspace does not exist.');
     const agents = new Set(this.data.agents.map(a => a.id));
+    if (kind === 'agents' && record.managerId && record.managerId !== before?.managerId) {
+      if (!agents.has(record.managerId)) throw new Error('Choose an existing manager.');
+      checkManagers([...this.data.agents.filter(a => a.id !== record.id), record]);
+    }
     if (kind === 'routines' && !agents.has(record.agentId)) throw new Error('Choose an existing agent.');
     if (kind === 'routines') {
       if (needsScheduler(record.schedule) && (!isDeepStrictEqual(before?.schedule, record.schedule) ||
@@ -175,6 +180,7 @@ class AutomationStore {
     if (kind === 'agents' && (this.data.routines.some(r => r.agentId === id) || this.data.workflows.some(w => w.steps.some(s => s.agentId === id)))) {
       throw new Error('Routines or workflows use this agent. Change or remove them first.');
     }
+    if (kind === 'agents' && this.data.agents.some(a => a.managerId === id)) throw new Error('Other agents report to this agent. Change them first.');
     this.save(kind, this.data[kind].filter(r => r.id !== id));
     if (kind === 'agents') fs.rmSync(this.memoryFile(id), { force: true });
   }
@@ -210,9 +216,11 @@ class AutomationStore {
       return ids.get(old);
     };
     const place = id => (id && this.workspaceExists(id) ? id : null);
-    const agents = (data.agents || []).map(a => validate('agents', { ...a, id: fresh(a?.id), workspaceId: place(a?.workspaceId), detachedWorkspace: null, active: false, createdAt: at, updatedAt: at }));
+    const imported = (data.agents || []).map(a => validate('agents', { ...a, id: fresh(a?.id), workspaceId: place(a?.workspaceId), detachedWorkspace: null, active: false, createdAt: at, updatedAt: at }));
     const known = new Map(ids);
     const agent = old => (known.has(old) ? known.get(old) : (() => { throw new Error('An imported record names an agent that is not in the file.'); })());
+    const agents = imported.map(a => (a.managerId ? { ...a, managerId: agent(a.managerId) } : a));
+    checkManagers(agents);
     // Allocate all routine IDs before rewriting links, including forward references.
     const routineIds = new Map((data.routines || []).map(r => [r?.id, fresh(r?.id)]));
     const routines = (data.routines || []).map(r => {

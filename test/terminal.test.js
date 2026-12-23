@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Terminal, tmuxPath, SESSION, DEFAULT_BAR } = require('../electron/terminal');
+const { Terminal, tmuxPath, sessionName, SESSION, DEFAULT_BAR } = require('../electron/terminal');
 
 const tmux = tmuxPath();
 
@@ -154,4 +154,33 @@ maybe('terminal: theming skips windows linked to another session', async t => {
   run('link-window', '-s', 'orin:', '-t', 'other:4');
   await terminal.borders(true);
   assert.equal(run('show-options', '-wv', '-t', 'other:4', 'pane-border-style'), '');
+});
+
+test('terminal: each workspace folder has its own session name, also for folders with the same name', () => {
+  assert.equal(sessionName(null), SESSION);
+  assert.match(sessionName('/a/My App.v2'), /^orin-My-App-v2-[0-9a-f]{6}$/);
+  assert.notEqual(sessionName('/a/app'), sessionName('/b/app'));
+  assert.equal(sessionName('/a/app'), sessionName('/a/app'));
+  assert.match(sessionName('/a/\u65e5\u672c'), /^orin-[0-9a-f]{6}$/);
+});
+
+maybe('terminal: two workspaces open two sessions in their own folders, and a command reaches only its own', async t => {
+  const { terminal, run } = setup(t);
+  run('kill-server');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orin-ws-')));
+  t.after(() => { terminal.closeAll(); fs.rmSync(root, { recursive: true, force: true }); });
+  const folders = ['app', 'app-two'].map(name => { const dir = path.join(root, name); fs.mkdirSync(dir); return dir; });
+  const open = cwd => new Promise(resolve => { const id = terminal.open({ cwd, cols: 120, rows: 40 }, () => resolve(id)); });
+  const [one, two] = [await open(folders[0]), await open(folders[1])];
+  const at = (id, format) => run('display', '-p', '-t', `=${terminal.session(id)}:`, format);
+  assert.deepEqual([one, two].map(id => at(id, '#{session_path}')), folders);
+  await terminal.split('right', terminal.session(two));
+  assert.deepEqual([one, two].map(id => at(id, '#{window_panes}')), ['1', '2']);
+  const session = terminal.session(one);
+  terminal.close(one);
+  assert.throws(() => terminal.session(one), /Open the Terminal page first/);
+  const back = await open(folders[0]);
+  assert.equal(terminal.session(back), session, 'the workspace attaches to its session again');
+  // The session "orin" is not there. Its name also starts the other names, and they must not take its commands.
+  await assert.rejects(terminal.split('right'), /Open the Terminal page first/);
 });

@@ -128,6 +128,13 @@ const stopTmux = () => {
   if (tmux) try { require('node:child_process').execFileSync(tmux, ['-L', process.env.ORIN_TMUX_SOCKET, 'kill-server'], { stdio: 'ignore' }); } catch {}
   fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`, process.env.ORIN_TMUX_SOCKET), { force: true });
 };
+// A team needs more than one active agent, which the Free plan does not have. The team step lifts the limits.
+let manyAgents = false;
+const capabilities = require('../electron/capabilities.js'), realPolicy = capabilities.createPolicy;
+capabilities.createPolicy = (...args) => {
+  const policy = realPolicy(...args);
+  return { ...policy, snapshot: () => (manyAgents ? { ...policy.snapshot(), limits: { activeAgents: null, activeRoutines: null, savedWorkflows: null } } : policy.snapshot()) };
+};
 const { app, BrowserWindow, Menu, nativeTheme, dialog, systemPreferences, clipboard } = require('electron');
 // The smoke window often sits behind other windows. Chromium then throttles timers, animation frames, and resize
 // observers of the page, and steps that wait for a layout pass time out at random.
@@ -1201,7 +1208,7 @@ app.whenReady().then(async () => {
     await clickText(win, '.rewind-menu button', 'Rewind conversation');
     await until(win, `!document.querySelector('.msg') && document.querySelector('.composer textarea, textarea').value.includes('breaking change')`, 'rewind empties the thread and refills the composer');
     const codeThread = await win.webContents.executeJavaScript(`document.querySelector('.crumb-title')?.textContent`);
-    await clickText(win, '.view-switch button', 'Chat');
+    await click(win, '.view-switch [aria-label="Chat"]');
     await until(win, `[...document.querySelectorAll('.ws-name')].some(e => e.textContent === 'Chats') && document.querySelector('.new-chat').textContent.includes('New chat')`, 'chat view lists Chats');
     await clickText(win, '.side-action', 'New Project');
     await until(win, `!!document.querySelector('.dialog input')`, 'project name dialog opens');
@@ -1216,12 +1223,12 @@ app.whenReady().then(async () => {
     await sleep(600);
     const project = JSON.parse(fs.readFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), 'utf8')).workspaces.find(w => w.kind === 'project');
     if (!project || project.instructions !== 'Write for customers.' || !fs.readFileSync(path.join(project.path, 'CLAUDE.md'), 'utf8').includes('Write for customers.')) throw new Error('Project instructions were not saved: ' + JSON.stringify(project || saved.workspaces));
-    await clickText(win, '.view-switch button', 'Code');
+    await click(win, '.view-switch [aria-label="Code"]');
     await until(win, `[...document.querySelectorAll('.ws-name')].some(e => e.textContent === 'orin') && ![...document.querySelectorAll('.ws-name')].some(e => e.textContent === 'Chats')`, 'code view lists folders only');
     await until(win, `document.querySelector('.crumb-title')?.textContent === ${JSON.stringify(codeThread)}`, 'the Code tab opens its last conversation again');
-    await clickText(win, '.view-switch button', 'Chat');
+    await click(win, '.view-switch [aria-label="Chat"]');
     await until(win, `document.querySelector('.crumb-ws')?.textContent === 'Launch plan' && !document.querySelector('.home')`, 'the Chat tab opens its last conversation again');
-    await clickText(win, '.view-switch button', 'Code');
+    await click(win, '.view-switch [aria-label="Code"]');
     await until(win, `document.querySelector('.crumb-title')?.textContent === ${JSON.stringify(codeThread)}`, 'the Code tab opens its last conversation after a second switch');
     await clickText(win, '.thread-row', 'Parse the release notes');
     await until(win, `document.querySelectorAll('.pane').length === 1`, 'thread opens in one pane');
@@ -1344,14 +1351,17 @@ app.whenReady().then(async () => {
     // Terminal: the sidebar button opens tmux in xterm.js; pasted text reaches the shell and shows on screen.
     await clickText(win, '.sidebar-foot .foot-btn', 'Terminal');
     await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Terminal button has no edge bar');
-    await until(win, `document.querySelector('.foot-btn.on')?.textContent.includes('Terminal') && document.querySelector('.crumb-title')?.textContent === 'tmux' && /\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 30000);
-    { const tmuxBin = require('../electron/terminal').tmuxPath(); const style = execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'display', '-p', '-t', 'orin', '#{status-style}'], { encoding: 'utf8' }).trim();
+    await until(win, `document.querySelector('.foot-btn.on')?.textContent.includes('Terminal') && !!document.querySelector('[data-picker="Terminal workspace"]') && /\\[orin-/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 30000);
+    // The session of the selected workspace. A second workspace gets its own, and the first one keeps its screen.
+    const sessions = () => execFileSync(require('../electron/terminal').tmuxPath(), ['-L', process.env.ORIN_TMUX_SOCKET, 'list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' }).trim().split('\n');
+    const [session] = sessions();
+    { const tmuxBin = require('../electron/terminal').tmuxPath(); const style = execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'display', '-p', '-t', session, '#{status-style}'], { encoding: 'utf8' }).trim();
       if (style !== 'bg=default,fg=colour244') throw new Error(`the tmux status bar is not monochrome: ${style}`); }
     await win.webContents.executeJavaScript(`(() => { const data = new DataTransfer(); data.setData('text/plain', 'echo orin-smoke-input'); document.querySelector('.xterm-helper-textarea').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); })()`);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'typed text reaches tmux', 10000);
     {
       const tmuxBin = require('../electron/terminal').tmuxPath();
-      const readTmux = fmt => execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'display', '-p', '-t', 'orin:', fmt], { encoding: 'utf8' }).trim();
+      const readTmux = fmt => execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'display', '-p', '-t', `=${session}:`, fmt], { encoding: 'utf8' }).trim();
       const waitPanes = async target => {
         const end = Date.now() + 10000 * slow();
         while (Date.now() < end) { if (readTmux('#{window_panes}') === String(target)) return; await sleep(100); }
@@ -1365,10 +1375,24 @@ app.whenReady().then(async () => {
       await until(win, `!!document.querySelector('.layout-grid [aria-label="1 left, 2 right"]')`, 'tmux layout picker opens');
       await click(win, '.layout-grid [aria-label="1 left, 2 right"]');
       await waitPanes(3);
-      const mouse = execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'show', '-t', 'orin', '-v', 'mouse'], { encoding: 'utf8' }).trim();
+      const mouse = execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'show', '-t', session, '-v', 'mouse'], { encoding: 'utf8' }).trim();
       if (mouse !== 'on') throw new Error(`tmux mouse mode is not on: ${mouse}`);
     }
     await shot(win, '11-terminal');
+    {
+      const second = fs.mkdtempSync(path.join(app.getPath('userData'), 'second-'));
+      const pick = name => choose(win, '[data-picker="Terminal workspace"]', name);
+      const screen = `(document.querySelector('.xterm-rows')?.textContent || '')`;
+      openTarget = second;
+      const added = await win.webContents.executeJavaScript(`window.orin.invoke('workspace:choose')`);
+      openTarget = null;
+      await pick(added.name);
+      await until(win, `${screen}.includes('[orin-second') && !${screen}.includes('echo orin-smoke-input')`, 'another workspace opens its own terminal', 30000);
+      if (sessions().length !== 2) throw new Error('two workspaces do not have two tmux sessions: ' + sessions());
+      await pick('orin');
+      await until(win, `${screen}.includes('echo orin-smoke-input')`, 'the first workspace shows its terminal again', 30000);
+      await win.webContents.executeJavaScript(`window.orin.invoke('workspace:remove', ${JSON.stringify(added.id)})`);
+    }
     await clickText(win, '.thread-row', 'Quarterly table');
     await until(win, `!document.querySelector('.xterm') && !document.querySelector('.foot-btn.on') && document.querySelector('.crumb-title')?.textContent === 'Quarterly table'`, 'a conversation replaces the Terminal page');
     // A Mac without a trackpad shows permanent scroll bars, and they take width. The composer leaves them free, without a resize loop.
@@ -1386,7 +1410,7 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await until(win, `!document.querySelector('.app.focus') && !!document.querySelector('.top-actions [title="Terminal (tmux)"]')`, 'Escape leaves focus mode after bullet check');
     await click(win, '.top-actions [title="Terminal (tmux)"]');
-    await until(win, `/\\[orin\\]/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the header button opens the Terminal page and attaches again', 30000);
+    await until(win, `/\\[orin-/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the header button opens the Terminal page and attaches again', 30000);
     await until(win, `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo orin-smoke-input')`, 'the tmux session kept its screen');
     if (errors.length) throw new Error('Console errors:\n' + errors.join('\n'));
     // Workspace removal must wait for attachment cleanup before confirming success.
@@ -1477,7 +1501,10 @@ app.whenReady().then(async () => {
           res.end('data: [DONE]\n\n');
           return;
         }
-        const content = isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : answered ? `Answer recorded: ${answered.content}` : `Answer from ${request.model}`;
+        // TEAM-SMOKE: the chief gives its report one task, then ends when it has the result.
+        const asked = JSON.stringify(request.messages?.findLast(m => m.role === 'user')?.content || '');
+        const report = asked.includes('TEAM-SMOKE') && asked.includes('## Your team') && asked.match(/\(id: ([\w-]+)\)/)?.[1];
+        const content = report ? 'I assign the work.\n\n```orin-delegate\n' + JSON.stringify([{ agent: report, task: 'Check the build.' }]) + '\n```' : asked.includes('The agents finished.') ? 'The team is done.' : isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : answered ? `Answer recorded: ${answered.content}` : `Answer from ${request.model}`;
         res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] })}\n\n`);
         res.end('data: [DONE]\n\n');
       });
@@ -1547,7 +1574,7 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('.thread') && !document.querySelector('.thread').textContent.includes('Which colour?')`, 'the deleted conversation leaves the page');
     // Manage a saved profile on the Agents page, then remove it before the routine exercise.
     const conversation = await win.webContents.executeJavaScript(`document.querySelector('.thread')?.textContent.slice(0, 200)`);
-    await clickText(win, '.sidebar-foot .foot-btn', 'Agents');
+    await click(win, '.view-switch [aria-label="Agents"]');
     await until(win, `document.querySelector('.agents-body h2')?.textContent === 'Agents' && [...document.querySelectorAll('.agents-body button')].some(b => b.textContent.includes('Add agent'))`, 'the Agents page loads');
     await clickText(win, '.agents-body button', 'Add agent');
     const setAgentField = (selector, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -1588,10 +1615,10 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.dialog-title')?.textContent === 'Delete Settings smoke edited?'`, 'profile deletion asks for confirmation');
     await click(win, '.dialog .btn.danger');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.length === 0)`, 'profile deleted before routine smoke');
-    // The page covers the conversation. Its sidebar row is the current page, and the Chat or Code tab goes back.
-    await until(win, `document.querySelector('.sidebar-foot [aria-current="page"]')?.textContent.trim() === 'Agents' && !document.querySelector('.thread')`, 'the sidebar marks the Agents page');
+    // The page covers the conversation. Its button is the selected one, and Chat or Code goes back. The buttons show only icons.
+    await until(win, `[...document.querySelectorAll('.view-switch [aria-pressed="true"]')].map(b => b.title).join() === 'Agents' && document.querySelector('.view-switch').textContent === '' && !document.querySelector('.thread')`, 'the sidebar marks the Agents page');
     await shot(win, '10c-agents');
-    await click(win, '.view-switch [aria-pressed="true"]');
+    await click(win, '.view-switch [aria-label="Code"]');
     await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.slice(0, 200) === ${JSON.stringify(conversation)}`, 'the sidebar tab goes back to the conversation');
     process.stdout.write('Agents page smoke passed: create, edit, preserve and clear effort, deactivate, confirm delete.\n');
     // A routine runs through the same Runner in its own conversation (electron/automation). Its question waits in main
@@ -1604,7 +1631,7 @@ app.whenReady().then(async () => {
     })()`);
     const executionState = `window.orin.invoke('automation:state').then(s => s.executions.find(e => e.id === ${JSON.stringify(routineRun.executionId)}))`;
     await until(win, `${executionState}.then(e => e?.state === 'waiting')`, 'a routine question puts its execution in the waiting state', 10000);
-    await clickText(win, '.sidebar-foot .foot-btn', 'Agents');
+    await click(win, '.view-switch [aria-label="Agents"]');
     await until(win, `document.querySelector('.linked-routines')?.textContent.includes('Smoke routine') && document.querySelector('.linked-routines [role="status"]')?.textContent.includes('Waiting for you') && [...document.querySelectorAll('.linked-routines button')].some(b => b.textContent === 'Run now' && b.disabled)`, 'agent shows the waiting routine and blocks a duplicate run');
     const routineQuestion = await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending').then(list => list.find(d => d.executionId === ${JSON.stringify(routineRun.executionId)}))`);
     if (!routineQuestion?.expiresAt) throw new Error('the routine question has no execution id or expiry');
@@ -1623,7 +1650,7 @@ app.whenReady().then(async () => {
       const inRow = (list, name, label) => `[...([...document.querySelectorAll('.${list} .row')].find(r => r.querySelector('strong')?.textContent === '${name}')?.querySelectorAll('button') || [])].find(b => (b.title || b.textContent) === '${label}' && !b.disabled)`;
       const press = async (list, name, label) => { await until(win, `!!${inRow(list, name, label)}`, `${label} is ready for ${name}`); await win.webContents.executeJavaScript(`${inRow(list, name, label)}.click()`); };
       const runState = (state, label) => until(win, `[...document.querySelectorAll('.run-rows .row')].find(r => r.querySelector('strong').textContent === 'Settings routine')?.querySelector('.status').textContent === '${state}'`, label, 10000);
-      const openRoutines = async () => { await clickText(win, '.sidebar-foot .foot-btn', 'Agents'); await clickText(win, '.agents-page .segmented button', 'Routines'); await until(win, `document.querySelector('.agents-body h2')?.textContent === 'Routines' && !!document.querySelector('.routine-rows .row')`, 'the Routines page loads'); };
+      const openRoutines = async () => { await click(win, '.view-switch [aria-label="Agents"]'); await clickText(win, '.agents-page .segmented button', 'Routines'); await until(win, `document.querySelector('.agents-body h2')?.textContent === 'Routines' && !!document.querySelector('.routine-rows .row')`, 'the Routines page loads'); };
       await win.webContents.executeJavaScript(`window.orin.invoke('automation:save', 'routines', ${JSON.stringify(routineRun.routineId)}, { enabled: false })`);
       await openRoutines();
       await clickText(win, '.agents-body button', 'Add routine');
@@ -1668,7 +1695,7 @@ app.whenReady().then(async () => {
       await click(win, '.dialog .btn.danger');
       await until(win, `${savedRoutine}.then(r => !r)`, 'the routine is deleted');
       await until(win, `[...document.querySelectorAll('.run-rows strong')].some(e => e.textContent === 'Deleted routine')`, 'the run history stays');
-      await click(win, '.view-switch [aria-pressed="true"]');
+      await click(win, '.view-switch [aria-label="Code"]');
       await until(win, `!document.querySelector('.agents-page')`, 'the Agents page closes');
       await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(settingsRunThread)})`);
       process.stdout.write('Routines page smoke passed: create, validate, next time, pause, resume, cancel, open, edit, turn off, delete.\n');
@@ -1678,6 +1705,41 @@ app.whenReady().then(async () => {
       await window.orin.invoke('automation:remove', 'routines', ${JSON.stringify(routineRun.routineId)});
       await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(routineRun.agentId)});
     })()`);
+    // A team: the profile form sets the manager, the chief's run gives a task to its report, and the chief gets the result.
+    manyAgents = true;
+    try {
+      const team = await win.webContents.executeJavaScript(`(async () => {
+        const make = name => window.orin.invoke('automation:save', 'agents', null, { name, connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a', mode: 'ask', workspaceId: 'w1', active: true });
+        const chief = await make('Smoke chief'), engineer = await make('Smoke engineer');
+        const routine = await window.orin.invoke('automation:save', 'routines', null, { name: 'Smoke team', agentId: chief.id, workspaceId: 'w1', prompt: 'TEAM-SMOKE', schedule: { kind: 'manual' }, enabled: true });
+        return { chief: chief.id, engineer: engineer.id, routine: routine.id };
+      })()`);
+      const runs = `window.orin.invoke('automation:state').then(s => s.executions.filter(e => e.source.id === ${JSON.stringify(team.routine)}))`;
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await until(win, `!!document.querySelector('[aria-label="Edit Smoke engineer"]:not(:disabled)')`, 'the team profiles show');
+      await click(win, '[aria-label="Edit Smoke engineer"]');
+      await choose(win, '.agent-form [data-picker="Reports to"]', 'Smoke chief');
+      await until(win, `[...document.querySelectorAll('.agent-form button')].some(b => b.textContent === 'Save profile' && !b.disabled)`, 'the profile with a manager can be saved');
+      await shot(win, '10d-team-form');
+      await clickText(win, '.agent-form button', 'Save profile');
+      await until(win, `[...document.querySelectorAll('.agent-rows > .row')].some(r => r.textContent.includes('Reports to Smoke chief') && Number.parseFloat(getComputedStyle(r).marginInlineStart) > 0)`, 'the report shows below its manager');
+      await clickText(win, '.linked-routines button', 'Run now');
+      await until(win, `${runs}.then(list => list.length === 3 && list.every(e => e.state === 'completed'))`, 'the chief, its report, and the chief again complete', 20000);
+      await shot(win, '10e-team');
+      const saved = await win.webContents.executeJavaScript(`(async () => { const list = await ${runs}; return { ids: list.map(e => e.threadId), chief: JSON.stringify(await window.orin.invoke('thread', list[0].threadId)) }; })()`);
+      if (saved.ids[0] !== saved.ids[2] || saved.ids[0] === saved.ids[1] || !saved.chief.includes('Answer from fake-a') || !saved.chief.includes('The team is done.')) throw new Error('the chief did not get the result of its report');
+      await clickText(win, '.agents-page .segmented button', 'Routines');
+      await until(win, `[...document.querySelectorAll('.run-rows .row')].some(r => r.textContent.includes('Smoke chief checks the results'))`, 'the runs name the agents');
+      await shot(win, '10f-team-runs');
+      await click(win, '.view-switch [aria-label="Code"]');
+      await win.webContents.executeJavaScript(`(async () => {
+        for (const id of ${JSON.stringify([...new Set(saved.ids)])}) await window.orin.invoke('thread:delete', id);
+        await window.orin.invoke('automation:remove', 'routines', ${JSON.stringify(team.routine)});
+        await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(team.engineer)});
+        await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(team.chief)});
+      })()`);
+      process.stdout.write('Team smoke passed: manager in the form, task to the report, result back to the chief.\n');
+    } finally { manyAgents = false; }
     await keyboard(win);
     const copyId = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.compare?.with === ${JSON.stringify(compareIds.threadId)})?.id)`);
     if (!copyId) throw new Error('the comparison copy is not saved with its original');

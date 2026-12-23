@@ -5,9 +5,11 @@ import '@xterm/xterm/css/xterm.css';
 import { Columns2, PanelLeftOpen, RotateCcw, Rows2, X } from 'lucide-react';
 import { useStore, getState, setUi, call, guard, toast, askConfirm, errorText } from '../store.js';
 import { LayoutPicker } from './LayoutPicker.jsx';
+import { Select } from './Select.jsx';
 
 // The Terminal page: a tmux client that main runs in a pseudo terminal (electron/terminal.js). Leaving the page
-// detaches; the tmux session and its programs keep running, and the page attaches to them again.
+// detaches; the tmux session and its programs keep running, and the page attaches to them again. Each code workspace
+// has its own session, so the page follows the selected workspace.
 const darkScheme = window.matchMedia('(prefers-color-scheme: dark)');
 const SHELLS = new Set(['zsh', 'bash', 'fish', 'sh']);
 const theme = () => {
@@ -19,6 +21,8 @@ const theme = () => {
 
 export default function TerminalView() {
   const sidebar = useStore(s => s.ui.sidebar);
+  const workspaces = useStore(s => s.app.workspaces);
+  const workspaceId = useStore(s => s.ui.view === 'code' && s.app.workspaces.some(w => w.id === s.ui.workspaceId && w.kind === 'code') ? s.ui.workspaceId : null);
   const box = useRef(null);
   const termRef = useRef(null);
   const [error, setError] = useState('');
@@ -66,7 +70,7 @@ export default function TerminalView() {
   }, []);
 
   useEffect(() => {
-    setError(''); setEnded(false);
+    setError(''); setEnded(false); setChosen(null);
     const css = getComputedStyle(document.documentElement);
     const term = new Terminal({ fontFamily: css.getPropertyValue('--mono').trim(), fontSize: 13, lineHeight: 1.2, theme: theme(), cursorBlink: true, macOptionIsMeta: true, macOptionClickForcesSelection: true, scrollback: 5000, minimumContrastRatio: 4.5, screenReaderMode: !!getState().app.desktop?.screenReader });
     termRef.current = term;
@@ -80,9 +84,7 @@ export default function TerminalView() {
     const early = []; // output that arrives before the client id
     const show = m => { if (m.data) term.write(m.data); if ('exit' in m) setEnded(true); };
     const off = window.orin.on('terminal', m => { if (id === null) early.push(m); else if (m.id === id) show(m); });
-    // The workspace of the Code tab gives the folder of a new session; an existing session keeps its own.
-    const { view, workspaceId } = getState().ui;
-    call('terminal:open', { workspaceId: view === 'code' ? workspaceId : null, cols: term.cols, rows: term.rows }).then(client => {
+    call('terminal:open', { workspaceId, cols: term.cols, rows: term.rows }).then(client => {
       if (!live) { call('terminal:close', client).catch(() => {}); return; }
       id = client;
       early.filter(m => m.id === id).forEach(show);
@@ -103,12 +105,14 @@ export default function TerminalView() {
       if (id) call('terminal:close', id).catch(() => {});
       term.dispose();
     };
-  }, [attempt]);
+  }, [attempt, workspaceId]);
   return (
     <div className="thread">
       <header className="topbar drag">
         {!sidebar ? <button className="icon-btn no-drag" title="Show sidebar (⌘\)" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
-        <div className="crumbs no-drag"><span className="crumb-ws">Terminal</span><span className="crumb-sep">/</span><span className="crumb-title">tmux</span></div>
+        <div className="crumbs no-drag"><span className="crumb-ws">Terminal</span><span className="crumb-sep">/</span>{workspaceId
+          ? <Select label="Terminal workspace" value={workspaceId} onPick={id => setUi({ workspaceId: id })} options={workspaces.filter(w => w.kind === 'code').map(w => [w.id, w.name])} />
+          : <span className="crumb-title">Home</span>}</div>
         <div className="top-actions no-drag">
           <button className="icon-btn no-drag" aria-label="Split right (⌘D)" title="Split right (⌘D)" onClick={() => split('right')}><Columns2 size={15} /></button>
           <button className="icon-btn no-drag" aria-label="Split down (⇧⌘D)" title="Split down (⇧⌘D)" onClick={() => split('down')}><Rows2 size={15} /></button>

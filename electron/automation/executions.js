@@ -60,7 +60,7 @@ class ExecutionLog {
   write(record) { writeJson(this.file(record.id), record); }
 
   // Returns { record, duplicate }. A key that exists returns the earlier execution instead of a new one.
-  create({ key, source, workspaceId, connectionId = null, model = '', trigger, threadId = null }) {
+  create({ key, source, workspaceId, connectionId = null, model = '', trigger, threadId = null, delegation = null }) {
     if (typeof key !== 'string' || !key || key.length > 300) throw new Error('Invalid execution key.');
     const existing = this.keys.get(key);
     if (existing) return { record: this.get(existing), duplicate: true };
@@ -68,6 +68,8 @@ class ExecutionLog {
     const record = { format: FORMAT, version: VERSION, id: crypto.randomUUID(), key, source, workspaceId, connectionId, model, threadId,
       trigger: { kind: trigger?.kind === 'schedule' ? 'schedule' : 'manual', scheduledFor: Number.isSafeInteger(trigger?.scheduledFor) ? trigger.scheduledFor : null,
         ...(trigger?.recovery ? { recovery: copy(trigger.recovery) } : {}), ...(trigger?.advanced ? { advanced: true } : {}), ...(trigger?.event ? { event: copy(trigger.event) } : {}) },
+      // A task that a manager assigned, or the manager's turn with the results (coordinator.js).
+      ...(delegation ? { delegation: copy(delegation) } : {}),
       state: 'queued', reason: '', attempts: 0, decisions: [], createdAt: at, updatedAt: at, startedAt: null, endedAt: null };
     this.write(record);
     this.records.set(record.id, record);
@@ -122,7 +124,7 @@ class ExecutionLog {
     // manual jobs fills the history before the next interval.
     const latest = new Map();
     for (const record of this.records.values()) {
-      if (record.trigger.kind !== 'schedule') continue;
+      if (record.trigger.kind !== 'schedule' || record.delegation) continue;
       const source = record.source.id;
       if (!latest.has(source) || latest.get(source).trigger.scheduledFor <= record.trigger.scheduledFor) latest.set(source, record);
     }

@@ -65,6 +65,8 @@ const validators = {
       connectionId: id(raw.connectionId, 'connection'), model: text(raw.model, 200, 'model'), effort: text(raw.effort, 40, 'effort'),
       mode: MODES.includes(raw.mode) ? raw.mode : fail('Unknown access mode.'),
       instructions: text(raw.instructions, 20000, 'instructions'),
+      // The agent this one reports to (team.js).
+      ...(raw.managerId ? { managerId: id(raw.managerId, 'manager') } : {}),
       active: flag(raw.active), createdAt: time(raw.createdAt), updatedAt: time(raw.updatedAt), ...detached(raw)
     };
   },

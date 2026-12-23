@@ -310,3 +310,27 @@ test('success links reject cycles and missing or cross-workspace targets and sur
   store.detachWorkspace('ws1');
   for (const id of [first.id, second.id, third.id]) store.update('routines', id, { workspaceId: 'ws2', enabled: true });
 });
+
+test('agents report to one manager, without a loop, also after an import', () => {
+  const dir = temp(), store = new AutomationStore(dir, { limits: () => null });
+  const chief = store.create('agents', agentInput({ name: 'Chief' }));
+  const lead = store.create('agents', agentInput({ name: 'Lead', managerId: chief.id }));
+  const worker = store.create('agents', agentInput({ name: 'Worker', managerId: lead.id }));
+  assert.ok(!('managerId' in chief));
+  for (const id of [chief.id, lead.id, worker.id]) assert.throws(() => store.update('agents', chief.id, { managerId: id }), /itself/);
+  assert.throws(() => store.update('agents', worker.id, { managerId: 'missing' }), /existing manager/);
+  assert.throws(() => store.remove('agents', lead.id), /report to this agent/);
+  assert.equal(new AutomationStore(dir).get('agents', worker.id).managerId, lead.id);
+  const data = store.export();
+  data.agents.reverse();
+  const other = new AutomationStore(temp());
+  other.import(data);
+  const by = name => other.list('agents').find(a => a.name === name);
+  assert.equal(by('Worker').managerId, by('Lead').id);
+  assert.equal(by('Lead').managerId, by('Chief').id);
+  assert.notEqual(by('Chief').id, chief.id);
+  data.agents.find(a => a.name === 'Chief').managerId = worker.id;
+  assert.throws(() => other.import(data), /itself/);
+  assert.ok(!('managerId' in store.update('agents', lead.id, { managerId: null })));
+  store.remove('agents', worker.id);
+});

@@ -551,3 +551,157 @@ test('retry after interruption starts a new conversation and never silently fall
   assert.notEqual(runner.started[1].threadId, original.threadId);
   assert.equal(runner.started[1].text, original.text);
 });
+
+// A chief with one manager (Engineering) and one specialist (Legal). Engineering leads Builder.
+function company(options) {
+  const s = setup(options);
+  const chief = s.agent({ name: 'Chief', instructions: 'You run the company.' });
+  const engineering = s.agent({ name: 'Engineering', managerId: chief.id });
+  const legal = s.agent({ name: 'Legal', managerId: chief.id, instructions: 'You read contracts.' });
+  const builder = s.agent({ name: 'Builder', managerId: engineering.id });
+  const routine = s.routine(chief.id, { prompt: 'Ship the release.' });
+  const block = tasks => 'Plan.\n\n```orin-delegate\n' + JSON.stringify(tasks) + '\n```';
+  // Ends the only live run with this text and lets the next one start.
+  const reply = async text => {
+    const [threadId] = s.runner.runs.keys();
+    const message = { id: `r${s.runner.started.length}`, parts: [{ type: 'text', text }] };
+    s.store.data.threads.find(t => t.id === threadId).messages.push(message);
+    s.runner.end(threadId, message);
+    await flush(12);
+  };
+  const states = () => s.log.list().map(e => e.state);
+  return { ...s, chief, engineering, legal, builder, routine, block, reply, states };
+}
+
+test('teams: work goes down the hierarchy, the results come back up, and only then is the routine done', async () => {
+  const s = company();
+  const events = [];
+  s.coordinator.onEvent = (workspaceId, event) => events.push(event.event);
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  const [first] = s.runner.started;
+  assert.match(first.text, /You run the company\.[\s\S]*Ship the release\.[\s\S]*## Your team/);
+  assert.ok(first.text.includes(s.engineering.id) && first.text.includes(s.legal.id));
+  assert.ok(!first.text.includes(s.builder.id), 'a manager sees only its direct reports');
+
+  await s.reply(s.block([{ agent: s.engineering.id, task: 'Build it.' }, { agent: s.legal.id, task: 'Check the license.' }]));
+  assert.equal(s.runner.runs.size, 1, 'one task at a time in a workspace');
+  assert.match(s.runner.started[1].text, /Build it\.[\s\S]*## Your team/);
+  assert.throws(() => s.coordinator.runNow(s.routine.id), /already queued/);
+
+  await s.reply(s.block([{ agent: s.builder.id, task: 'Write the code.' }]));
+  assert.match(s.runner.started[2].text, /You read contracts\.\n\nCheck the license\.$/, 'an agent with no reports gets no team text');
+  await s.reply('The license is fine.');
+  assert.match(s.runner.started[3].text, /Write the code\.$/);
+  await s.reply('Code written.');
+  assert.equal(s.runner.started[4].threadId, s.runner.started[1].threadId, 'the manager continues in its own conversation');
+  assert.match(s.runner.started[4].text, /### Builder: completed[\s\S]*Code written\./);
+  await s.reply('Engineering is done.');
+  assert.equal(s.runner.started[5].threadId, first.threadId);
+  assert.match(s.runner.started[5].text, /### Engineering: completed[\s\S]*Engineering is done\.[\s\S]*### Legal: completed[\s\S]*The license is fine\./);
+  assert.deepEqual(events, [], 'the routine is not done while the chief checks');
+  await s.reply('Released.');
+  assert.deepEqual(events, ['success']);
+  assert.ok(s.states().every(state => state === 'completed'));
+  assert.equal(s.runner.started.length, 6);
+});
+
+test('teams: a failed task goes back to the manager; a canceled task stops the whole team', async () => {
+  const s = company();
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'Check.' }]));
+  s.runner.end(s.runner.started[1].threadId, { id: 'x', parts: [], error: 'No connection' });
+  await flush(12);
+  assert.match(s.runner.started[2].text, /### Legal: failed[\s\S]*No connection/);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'Again.' }, { agent: s.engineering.id, task: 'Build.' }]));
+  const live = s.log.list({ states: ['running'] })[0];
+  s.coordinator.cancel(live.id);
+  await flush(12);
+  assert.equal(s.runner.runs.size, 0);
+  assert.equal(s.runner.started.length, 4, 'nothing starts after the cancel');
+  assert.deepEqual(s.log.list({ states: ['queued', 'running', 'paused'] }), []);
+});
+
+test('teams: a block that Orin cannot use fails the run, and the limits hold', async () => {
+  const bad = [
+    s => 'Go.\n```orin-delegate\n[{"agent":',
+    s => s.block('nothing'), s => s.block([]),
+    s => s.block([{ agent: s.builder.id, task: 'Skip a level.' }]),
+    s => s.block([{ agent: s.legal.id, task: ' ' }]),
+    s => s.block(Array.from({ length: 6 }, () => ({ agent: s.legal.id, task: 'Too many.' }))),
+    s => s.block([{ agent: s.legal.id, task: 'One.' }]) + '\n' + s.block([{ agent: s.legal.id, task: 'Two.' }])
+  ];
+  for (const make of bad) {
+    const s = company();
+    s.coordinator.runNow(s.routine.id);
+    await flush(8);
+    await s.reply(make(s));
+    assert.deepEqual(s.states(), ['failed'], make(s));
+  }
+  const s = company();
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  for (let guard = 0; s.runner.runs.size && guard < 60; guard++) {
+    const text = s.runner.started.at(-1).text, most = Number(text.match(/at most (\d+) tasks/)?.[1] || 0);
+    await s.reply(most && text.includes(s.legal.id) ? s.block(Array.from({ length: most }, () => ({ agent: s.legal.id, task: 'More.' }))) : 'Done.');
+  }
+  assert.equal(s.log.list().filter(e => e.delegation?.task).length, 12, 'a chief that never stops reaches the total limit');
+  assert.ok(s.states().every(state => state === 'completed'));
+});
+
+test('teams: a restart stops a team with an interrupted part, and gives a finished team back to its manager', async () => {
+  const s = company();
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'One.' }, { agent: s.engineering.id, task: 'Two.' }]));
+  s.coordinator.close();
+  const again = setup({ dir: s.dir });
+  again.coordinator.recover();
+  assert.deepEqual(again.log.list().map(e => e.state), ['completed', 'interrupted', 'canceled']);
+
+  const t = company();
+  t.coordinator.runNow(t.routine.id);
+  await flush(8);
+  await t.reply(t.block([{ agent: t.legal.id, task: 'One.' }]));
+  t.coordinator.report = () => {}; // Orin stops between the result and the manager's turn.
+  await t.reply('Done.');
+  const next = setup({ dir: t.dir });
+  next.coordinator.recover();
+  assert.equal(next.log.list({ states: ['queued'] })[0]?.delegation.reportOf, t.log.list()[0].id);
+});
+
+test('teams: an inactive or held agent gets no work, so a plan with one active agent has no team', async () => {
+  let plan = null;
+  const s = company({ limits: () => plan });
+  plan = FREE;
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  assert.ok(!s.runner.started[0].text.includes('## Your team'));
+});
+
+test('coordinator: a run whose connection is gone ends with the reason and does not block the queue', async () => {
+  const s = setup();
+  const gone = s.routine(s.agent({ connectionId: 'gone' }).id), fine = s.routine(s.agent().id, { name: 'Fine' });
+  const a = s.coordinator.runNow(gone.id), b = s.coordinator.runNow(fine.id);
+  await flush(8);
+  assert.equal(s.log.get(a.id).state, 'canceled');
+  assert.match(s.log.get(a.id).reason, /Unknown connection/);
+  assert.equal(s.log.get(b.id).state, 'running');
+});
+
+test('coordinator: the Mac is needed only for open work or a schedule that can run', async () => {
+  const s = setup();
+  const a = s.agent(), r = s.routine(a.id);
+  assert.equal(s.coordinator.needsMac(), false, 'a manual routine');
+  s.coordinator.runNow(r.id);
+  await flush(8);
+  assert.equal(s.coordinator.needsMac(), true, 'open work');
+  s.runner.end(s.runner.started[0].threadId);
+  await flush(8);
+  assert.equal(s.coordinator.needsMac(), false);
+  s.automation.update('routines', r.id, { schedule: { kind: 'daily', at: '02:00' } });
+  assert.equal(s.coordinator.needsMac(), true, 'a schedule');
+  s.automation.update('agents', a.id, { active: false });
+  assert.equal(s.coordinator.needsMac(), false, 'its agent is off');
+});

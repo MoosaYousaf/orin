@@ -171,10 +171,10 @@ export function Routines() {
     {recent.length ? <>
       <h3>Recent runs</h3>
       <ul className="rows agent-rows run-rows">{recent.map(e => <li className="row" key={e.id}>
-        <div className="row-main"><strong>{state.routines.find(r => r.id === e.source.id)?.name || 'Deleted routine'}</strong><span>{when(e.startedAt || e.createdAt)} · {e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? summary({ ...e.trigger.event, kind: 'event' }) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand'}{e.reason ? ` · ${e.reason}` : e.state === 'queued' ? ' · Starts when its workspace and connection are free' : ''}</span></div>
+        <div className="row-main"><strong>{state.routines.find(r => r.id === e.source.id)?.name || 'Deleted routine'}</strong><span>{e.delegation ? `${e.agentName || state.agents.find(a => a.id === e.delegation.agentId)?.name || 'Agent'}${e.delegation.reportOf ? ' checks the results' : ''} · ` : ''}{when(e.startedAt || e.createdAt)} · {e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? summary({ ...e.trigger.event, kind: 'event' }) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand'}{e.reason ? ` · ${e.reason}` : e.state === 'queued' ? ' · Starts when its workspace and connection are free' : ''}</span></div>
         <span className={`status ${e.state === 'completed' ? 'ok' : 'off'}`}><i />{STATES[e.state]}</span>
         {e.threadId && threads.some(t => t.id === e.threadId) ? <button className="btn sm" onClick={() => openThread(e.threadId)}>Open</button> : null}
-        {state.workflowRecovery && ['failed', 'interrupted'].includes(e.state) &&
+        {state.workflowRecovery && !e.delegation && ['failed', 'interrupted'].includes(e.state) &&
           state.routines.some(r => r.id === e.source.id && r.workspaceId === e.workspaceId && !problem(r)) &&
           !newest.some(other => other.source.id === e.source.id && isOpen(other)) && <>
           {e.threadId && threads.some(t => t.id === e.threadId) && <button className="btn sm" disabled={locked} onClick={() => recover(e, 'continue')}>Continue</button>}

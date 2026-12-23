@@ -230,8 +230,9 @@ export function Sidebar() {
         <button className="icon-btn no-drag" title="Hide sidebar (⌘\)" onClick={() => setUi({ sidebar: false })}><PanelLeftClose size={16} /></button>
       </div>
       <div className="segmented view-switch" role="group" aria-label="View">
-        <button aria-pressed={view === 'chat'} className={view === 'chat' ? 'on' : ''} onClick={() => switchView('chat')}><MessageSquare size={14} /> Chat</button>
-        <button aria-pressed={view === 'code'} className={view === 'code' ? 'on' : ''} onClick={() => switchView('code')}><Code2 size={14} /> Code</button>
+        <button title="Chat" aria-label="Chat" aria-pressed={!agents && view === 'chat'} className={!agents && view === 'chat' ? 'on' : ''} onClick={() => switchView('chat')}><MessageSquare size={16} /></button>
+        <button title="Code" aria-label="Code" aria-pressed={!agents && view === 'code'} className={!agents && view === 'code' ? 'on' : ''} onClick={() => switchView('code')}><Code2 size={16} /></button>
+        <button title="Agents" aria-label="Agents" aria-pressed={!!agents} className={agents ? 'on' : ''} onClick={() => openAgents()}><Bot size={16} /></button>
       </div>
       {view === 'chat' ? <>
         <button className="new-chat" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>
@@ -257,7 +258,6 @@ export function Sidebar() {
       </Hold.Provider>
       <div className="sidebar-foot">
         {official && <Suspense fallback={null}><SidebarTool /></Suspense>}
-        <button className={`foot-btn ${agents ? 'on' : ''}`} aria-current={agents ? 'page' : undefined} onClick={() => openAgents()}><Bot size={15} /> Agents</button>
         <button className={`foot-btn ${skills ? 'on' : ''}`} aria-current={skills ? 'page' : undefined} onClick={() => openSkills()}><Sparkles size={15} /> Skills</button>
         <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><Boxes size={15} /> Model Library</button>
         <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>

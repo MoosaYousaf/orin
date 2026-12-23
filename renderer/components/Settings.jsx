@@ -313,6 +313,8 @@ function DesktopSection() {
       <h3>Desktop</h3>
       <label className="check"><input type="checkbox" checked={desk.notify} onChange={e => setPref({ notify: e.target.checked })} /> Notify me when a reply finishes or needs approval while Orin is in the background</label>
       <label className="check"><input type="checkbox" disabled={!desk.packaged} checked={desk.openAtLogin} onChange={e => setPref({ openAtLogin: e.target.checked })} /> Open Orin at login</label>
+      <label className="check"><input type="checkbox" checked={desk.keepAwake} onChange={e => setPref({ keepAwake: e.target.checked })} /> Keep this Mac awake while a routine is on or runs</label>
+      {desk.keepAwake ? <p className="hint">Keep the Mac connected to power and its lid open. A closed lid still puts it to sleep.</p> : null}
       {!desk.packaged ? <p className="hint">Open at login works in the installed app. Run <code>npm run install:mac</code> to install Orin in Applications.</p> : null}
       <div className="shortcut-row">
         <span>Show Orin from any app</span>
