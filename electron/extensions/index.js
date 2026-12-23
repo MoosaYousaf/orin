@@ -48,7 +48,11 @@ function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdit
     const { edition } = extension;
     if (!['community', 'official'].includes(edition)) throw new Error('Unknown build edition.');
     if (typeof extension.register !== 'function') throw new Error('Missing extension registration.');
-    const result = extension.register(Object.freeze({ ...entries.api, ...hostServices(host, controller.signal), invoke, changed, signal: controller.signal }));
+    function activity() {
+      if (controller.signal.aborted || !policy?.snapshot().capabilities.advancedOrchestration || !host?.activity) throw new Error('Agent activity unavailable.');
+      return host.activity();
+    }
+    const result = extension.register(Object.freeze({ ...entries.api, activity, ...hostServices(host, controller.signal), invoke, changed, signal: controller.signal }));
     if (result?.then) {
       Promise.resolve(result).catch(() => {});
       throw new Error('Extension registration must be synchronous.');

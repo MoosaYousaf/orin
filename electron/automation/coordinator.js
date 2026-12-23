@@ -308,7 +308,7 @@ class Coordinator {
     let threadId = null;
     try {
       // "starting" is saved before the conversation exists, so a crash here is found at the next launch.
-      this.set(id, { state: 'starting', workspaceId: routine.workspaceId, connectionId: agent.connectionId, model: agent.model, attempts: execution.attempts + 1 });
+      this.set(id, { state: 'starting', agentId: agent.id, agentName: agent.name, routineName: routine.name, mode: agent.mode, workspaceId: routine.workspaceId, connectionId: agent.connectionId, model: agent.model, attempts: execution.attempts + 1 });
       const resumed = !!execution.threadId;
       threadId = resumed ? execution.threadId
         : this.store.addThread(routine.workspaceId, { title: routine.name.slice(0, 64), connectionId: agent.connectionId, model: '', effort: '', mode: agent.mode, automation: { routineId: routine.id, executionId: id } }).id;
@@ -342,7 +342,7 @@ class Coordinator {
     else if (reply.error) this.set(id, { state: 'failed', replyId: reply.id, reason: String(reply.error).slice(0, 500) });
     else if (reply.stopped) this.set(id, { state: 'canceled', reason: 'The run was stopped.' });
     else {
-      this.set(id, { state: 'completed', reason: '' });
+      this.set(id, { state: 'completed', replyId: reply.id, reason: '' });
       this.onEvent(execution.workspaceId, { event: 'success', routineId: execution.source.id }, id);
     }
     this.pump();

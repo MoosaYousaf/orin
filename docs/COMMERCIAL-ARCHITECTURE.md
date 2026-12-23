@@ -21,6 +21,7 @@ The context supports these registrations during startup only.
 | `service(id, instance)` | Register a resource with synchronous `dispose()`. Returns the instance for use in closures. |
 | `resource(key, count)` | Bind one synchronous authoritative count to a limited resource. |
 | `action(id, requirement, handle)` | Register one operation as `extension:<id>`. Use a known capability, resource or explicit `free` requirement. |
+| `activity()` | Read current automation, planner runs, pending decision metadata and thread summaries in main with live advanced orchestration access. The reply lookup returns saved assistant parts only. Never return the raw snapshot to IPC. |
 | `settingsPage(id)` | Enable a matching, bundled Settings destination. |
 | `invoke(id, ...args)` | Dispatch an operation internally after setup using the same policy as IPC. |
 | `secrets.get(key)`, `secrets.set(key, value)` | Keep the module's own values encrypted through the Keychain. Main stores each one as `extension:<key>`; other saved keys are out of reach. |
@@ -48,6 +49,8 @@ The five Pro flags are `advancedScheduling`, `workflowRecovery`, `verificationPi
 Free has one slot each for `activeAgents`, `activeRoutines` and `savedWorkflows`. A null limit means uncapped local use. Each counted operation must add exactly one slot, commit the updated local count before resolving, and leave no partial write on failure. Multiple windows and internal callers share a per-resource queue. Recheck counts and access at the front of the queue. Use separate operations for deletion and edits that consume no new slot. Bulk or multi-resource transactions will require an explicit atomic implementation. Never enqueue another operation for the same resource from inside its own pending handler.
 
 ## Renderer
+
+An official build may replace `renderer/extensions/SidebarTool.jsx` with a bundled sidebar control. Its operations must check capabilities in main on every call.
 
 The staged renderer entry exports `pages`, an array of objects with `id`, a text `label` and a React function `Component`. Only IDs registered in main appear in Settings. The renderer prefixes IDs with `extension:` to avoid conflicts with built-in navigation. A missing or failed module leaves built-in Settings available. Renderer code never imports a path supplied by IPC.
 

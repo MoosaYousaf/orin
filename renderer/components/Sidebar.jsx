@@ -1,11 +1,12 @@
 import { saveAsSkill } from './SkillReview.jsx';
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, lazy, Suspense, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, Sparkles, Boxes, FileDown, FileText, BookPlus } from 'lucide-react';
 import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket, openSkills } from '../store.js';
 
+const SidebarTool = lazy(() => import('../extensions/SidebarTool.jsx').catch(() => ({ default: () => null })));
 const LIMIT = 8;
 const ago = at => {
   const minutes = Math.round((Date.now() - at) / 60000);
@@ -195,6 +196,7 @@ const inView = (workspace, view) => (view === 'chat') === (workspace.kind !== 'c
 
 export function Sidebar() {
   const update = useStore(s => s.app.desktop?.update);
+  const official = useStore(s => s.app.access?.edition === 'official');
   const liveWorkspaces = useStore(s => s.app.workspaces);
   const liveThreads = useStore(s => s.app.threads);
   const view = useStore(s => s.ui.view);
@@ -253,6 +255,7 @@ export function Sidebar() {
       </nav>
       </Hold.Provider>
       <div className="sidebar-foot">
+        {official && <Suspense fallback={null}><SidebarTool /></Suspense>}
         <button className={`foot-btn ${skills ? 'on' : ''}`} aria-current={skills ? 'page' : undefined} onClick={() => openSkills()}><Sparkles size={15} /> Skills</button>
         <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><Boxes size={15} /> Model Library</button>
         <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>

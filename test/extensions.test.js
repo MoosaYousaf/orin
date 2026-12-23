@@ -169,3 +169,19 @@ test('only the live official grant exposes a complete scheduler to main', () => 
   host.dispose();
   assert.equal(host.advancedSchedule(), null);
 });
+
+test('agent activity is limited to active official access even from a retained callback', () => {
+  let activity, reads = 0;
+  const grant = { plan: 'pro', status: 'active', validUntil: Date.now() + 60000 };
+  const host = startExtensions({
+    host: { activity() { return ++reads; } },
+    load: () => ({ edition: 'official', readGrant: () => grant, register(api) { activity = api.activity; } })
+  });
+  assert.equal(activity(), 1);
+  grant.validUntil = Date.now();
+  assert.throws(activity, /unavailable/);
+  grant.validUntil += 60000;
+  host.dispose();
+  assert.throws(activity, /unavailable/);
+  assert.equal(reads, 1);
+});

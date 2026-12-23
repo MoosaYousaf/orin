@@ -70,6 +70,7 @@ test('planner: a planner without file tools plans, dispatches an engineer in its
     // The engineer wrote only in its worktree; the user's checkout is unchanged until Apply.
     const engineer = store.thread(run.tasks[0].threadId);
     assert.equal(engineer.worktree, run.tasks[0].worktree);
+    assert.equal(run.tasks[0].replyId, engineer.messages.at(-1).id);
     assert.ok(!fs.existsSync(path.join(repo, 'engineer.txt')));
     await planner.apply(run.id);
     assert.match(fs.readFileSync(path.join(repo, 'engineer.txt'), 'utf8'), /done by the engineer in task-1/);

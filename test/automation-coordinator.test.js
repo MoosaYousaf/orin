@@ -136,6 +136,8 @@ test('coordinator: a scheduled time runs once; missed times follow the routine; 
   s.runner.end(thread.id);
   await flush();
   assert.equal(s.log.get(first.id).state, 'completed');
+  assert.equal(s.log.get(first.id).replyId, 'm');
+  assert.equal(s.log.get(first.id).agentId, nightly.agentId);
   assert.deepEqual(s.coordinator.tick(), [], 'a finished time does not run again');
 
   // The Mac slept through the next 02:00. skip: nothing runs late. once: the latest missed time runs once.

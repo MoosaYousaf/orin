@@ -435,6 +435,7 @@ class Planner {
       task.stat = (await worktree.diff(task.worktree, task.from, head)).stat;
     } catch (e) { error = [error, `Orin could not save the engineer's changes: ${e.message.split('\n')[0]}`].filter(Boolean).join(' '); }
     task.status = error ? 'failed' : reply?.stopped || !reply ? 'stopped' : 'done';
+    task.replyId = reply?.id || null;
     task.error = error;
     task.summary = reply ? textOf(reply.parts || []).slice(0, SUMMARY_MAX) : '';
     if (reply?.usage?.turn) task.tokens = reply.usage.turn;

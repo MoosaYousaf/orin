@@ -1230,7 +1230,15 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });
   ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(); });
   extensions = startExtensions({ ipcMain, assertSender, changed: () => { changed(); send('automation-changed', {}); },
-    host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url) } });
+    host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url),
+      activity: () => ({
+        automation: automationView(), runs: planner.list(), directory: automationDir,
+        pending: decisions.snapshot().map(({ threadId, questions, expiresAt }) => ({ threadId, question: !!questions, expiresAt })),
+        threads: new Map(store.data.threads.map(t => [t.id, { id: t.id, title: t.title, model: t.model,
+          workspaceId: t.workspaceId, mode: t.mode, running: runner.runs.has(t.id), updatedAt: t.updatedAt,
+          last: t.messages.at(-1)?.id, reply: id => t.messages.find(m => m.id === id && m.role === 'assistant')?.parts }]))
+      })
+    } });
   // Scheduled routines start after the edition's limits are known.
   coordinator.start({ powerMonitor });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
