@@ -556,3 +556,17 @@ test('store: reclaim only unused provisional panes at startup', t => {
   assert.ok(!store.data.threads.includes(empty));
   store.flush();
 });
+
+test('git: a routine can identify the exact commit without reading HEAD afterward', async t => {
+  const cwd = tmp('orin-commit-');
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const run = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  run('init', '-q');
+  run('config', 'user.name', 'Example');
+  run('config', 'user.email', 'test@example.org');
+  run('config', 'commit.gpgsign', 'false');
+  fs.writeFileSync(path.join(cwd, 'data.txt'), 'hello');
+  run('add', 'data.txt');
+  const out = await git.commit(cwd, 'first', { fullHash: true });
+  assert.ok(out.startsWith('[') && out.includes(' ' + run('rev-parse', 'HEAD') + ']'));
+});

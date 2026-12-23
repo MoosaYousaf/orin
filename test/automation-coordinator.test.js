@@ -43,13 +43,13 @@ class FakeRunner {
   }
 }
 
-function setup({ now = () => Date.now(), limits = () => null, reading = null, workspaces = ['ws1', 'ws2'], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-coordinator-')) } = {}) {
+function setup({ advancedSchedule, now = () => Date.now(), limits = () => null, reading = null, workspaces = ['ws1', 'ws2'], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-coordinator-')) } = {}) {
   let id = 0;
   const store = { data: { threads: [], workspaces: workspaces.map(w => ({ id: w })), spend: {} },
     addThread(workspaceId, settings) { const t = { id: `t${++id}`, workspaceId, messages: [], ...settings }; this.data.threads.unshift(t); return t; } };
   const decisions = new PendingDecisions({ now });
   const runner = new FakeRunner(store, decisions);
-  const automation = new AutomationStore(dir, { limits, workspaceExists: w => workspaces.includes(w), now });
+  const automation = new AutomationStore(dir, { advancedSchedule, limits, workspaceExists: w => workspaces.includes(w), now });
   const log = new ExecutionLog(path.join(dir, 'executions'), { now });
   const usage = { supports: cli => cli === 'claude' || cli === 'codex', get: async () => reading };
   const coordinator = new Coordinator({ automation, log, runner, store, limits: usage, decisions, now });
@@ -355,4 +355,197 @@ test('resuming a paused run never silently replays the task after conversation d
   await flush();
   assert.equal(s.runner.started.length, 1);
   assert.equal(s.log.get(e.id).state, 'canceled');
+});
+
+const custom = { kind: 'advanced', days: [1, 2], times: ['09:00', '16:00'] };
+const commit = { kind: 'event', event: 'commit' };
+
+test('advanced times use the live provider, existing grace period and durable dedupe keys', async () => {
+  let t = 1_000_000, due = t + MIN;
+  const provider = {
+    next(schedule, after) { assert.deepEqual(schedule, custom); assert.equal(after, t); return due; },
+    latest(schedule, now) { assert.deepEqual(schedule, custom); assert.equal(now, t); return due; }
+  };
+  const options = { now: () => t, advancedSchedule: () => provider };
+  const s = setup(options);
+  const r = s.routine(s.agent().id, { schedule: custom });
+  assert.equal(s.coordinator.nextRun(r), due);
+  assert.deepEqual(s.coordinator.tick(), [], 'a future result is ignored');
+  t = due;
+  assert.equal(s.coordinator.nextRun(r), null, 'next must be strictly later');
+  const [first] = s.coordinator.tick();
+  assert.equal(first.key, r.id + '@' + due);
+  await flush();
+  s.runner.end(s.runner.started[0].threadId);
+  await flush();
+  const again = setup({ ...options, dir: s.dir });
+  assert.deepEqual(again.coordinator.tick(), []);
+  due += MIN;
+  t = due + GRACE_MS + 1;
+  assert.deepEqual(again.coordinator.tick(), []);
+  again.automation.update('routines', r.id, { missed: 'once' });
+  assert.deepEqual(again.coordinator.tick(), [], 'an edit never backfills an old occurrence');
+  due = t + MIN;
+  t = due + GRACE_MS + 1;
+  assert.equal(again.coordinator.tick().length, 1);
+  provider.next = () => { throw Error('offline'); };
+  assert.equal(again.coordinator.nextRun(r), null);
+});
+
+test('access expiring during a budget check cancels scheduled work and leaves manual runs available', async () => {
+  let t = 1_000_000;
+  let scheduler = { latest: () => t, next: () => t + MIN };
+  const s = setup({ now: () => t, advancedSchedule: () => scheduler });
+  const r = s.routine(s.agent().id, { schedule: custom });
+  t += MIN;
+  const [run] = s.coordinator.tick();
+  scheduler = null;
+  await flush();
+  assert.equal(s.log.get(run.id).state, 'canceled');
+  assert.equal(s.runner.started.length, 0);
+  t += MIN;
+  assert.equal(s.coordinator.nextRun(r), null);
+  assert.deepEqual(s.coordinator.tick(), []);
+  s.coordinator.runNow(r.id);
+  await flush();
+  assert.equal(s.runner.started.length, 1);
+});
+
+test('local events use the provider, workspace and durable identity and only successful runs trigger followers', async () => {
+  const events = [];
+  const s = setup({ advancedSchedule: () => ({
+    matches(schedule, event) { events.push(event); return schedule.event === event.event && schedule.routineId === event.routineId; }
+  }) });
+  const a = s.agent();
+  const first = s.routine(a.id, { schedule: commit });
+  s.routine(a.id, { schedule: commit, workspaceId: 'ws2' });
+  const second = s.routine(a.id, { schedule: { kind: 'event', event: 'success', routineId: first.id } });
+  assert.equal(s.coordinator.nextRun(first), null);
+  assert.deepEqual(s.coordinator.tick(), []);
+  const [run] = s.coordinator.onEvent('ws1', { event: 'commit' }, 'sha1');
+  assert.equal(run.source.id, first.id);
+  await flush();
+  s.runner.end(s.runner.started[0].threadId, { error: 'failed' });
+  await flush();
+  assert.equal(s.log.list().length, 1);
+  assert.deepEqual(s.coordinator.onEvent('ws1', { event: 'commit' }, 'sha1'), []);
+  s.coordinator.onEvent('ws1', { event: 'commit' }, 'sha2');
+  await flush();
+  s.runner.end(s.runner.started[1].threadId);
+  await flush();
+  assert.equal(s.runner.started.length, 3);
+  const [follower] = s.log.list({ states: ['running'] });
+  assert.equal(follower.source.id, second.id);
+  assert.deepEqual(follower.trigger.event, { event: 'success', routineId: first.id });
+  assert.ok(events.some(e => e.event === 'success'));
+  assert.deepEqual(s.coordinator.onEvent('ws1', { event: 'pullRequest' }, 'pr1'), []);
+});
+
+test('event runs recheck access on resume and on restart, including changes to a basic schedule', async () => {
+  const provider = { matches: () => true };
+  for (const change of ['resume', 'restart', 'edit']) {
+    let current = provider;
+    const s = setup({ advancedSchedule: () => current, reading: { status: 'exhausted' } });
+    const r = s.routine(s.agent().id, { schedule: { kind: 'event', event: 'pullRequest' } });
+    if (change !== 'resume') s.runner.tasks.set(s.store.addThread('ws1', {}).id, {});
+    const [e] = s.coordinator.onEvent('ws1', { event: 'pullRequest' }, 'pr1');
+    await flush();
+    current = null;
+    if (change === 'edit') s.automation.update('routines', r.id, { schedule: { kind: 'manual' } });
+    const next = change === 'resume' ? s : setup({ dir: s.dir });
+    if (change === 'resume') {
+      s.setReading(null);
+      s.coordinator.resume(e.id);
+    } else {
+      next.coordinator.recover();
+      next.coordinator.tick();
+    }
+    await flush();
+    assert.equal(next.log.get(e.id).state, 'canceled');
+    assert.equal(next.runner.started.length, 0);
+  }
+});
+
+test('an orphan on disk cannot block edits or successful chains in unrelated routines', async () => {
+  const advancedSchedule = () => ({ matches: (schedule, event) => schedule.routineId === event.routineId });
+  const s = setup({ advancedSchedule });
+  const a = s.agent();
+  const first = s.routine(a.id);
+  const following = { kind: 'event', event: 'success', routineId: first.id };
+  const follower = s.routine(a.id, { schedule: following });
+  const orphan = s.routine(a.id, { schedule: following });
+  const file = path.join(s.dir, 'routines.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.items.find(r => r.id === orphan.id).schedule.routineId = 'gone';
+  fs.writeFileSync(file, JSON.stringify(data));
+  const next = setup({ dir: s.dir, advancedSchedule });
+  next.automation.update('routines', first.id, { name: 'Renamed' });
+  next.coordinator.runNow(first.id);
+  await flush();
+  next.runner.end(next.runner.started[0].threadId);
+  await flush();
+  assert.deepEqual(next.log.list({ states: ['running'] }).map(e => e.source.id), [follower.id]);
+});
+
+test('an edit to an advanced schedule cancels a stale queued time', async () => {
+  let t = 1_000_000;
+  const s = setup({ now: () => t, advancedSchedule: () => ({ latest: () => t }) });
+  const r = s.routine(s.agent().id, { schedule: custom });
+  t += MIN;
+  const [run] = s.coordinator.tick();
+  s.automation.update('routines', r.id, { schedule: { ...custom, days: [5] } });
+  await flush();
+  assert.equal(s.log.get(run.id).state, 'canceled');
+  assert.equal(s.runner.started.length, 0);
+});
+
+test('manual recovery keeps the failure, continues only the original conversation and checks access at dispatch', async () => {
+  const { coordinator, runner, routine, agent, store, log } = setup();
+  const r = routine(agent().id);
+  const first = coordinator.runNow(r.id);
+  await flush();
+  const thread = store.data.threads[0];
+  const error = { id: 'failed-reply', error: 'Offline' };
+  thread.messages.push({ role: 'user', id: 'request' }, error);
+  runner.end(thread.id, error);
+  await flush();
+  assert.throws(() => coordinator.recoverRun(first.id, 'continue'), /Pro/);
+  coordinator.recovery = () => 'Verify the previous work first.';
+  assert.throws(() => coordinator.recoverRun(first.id, 'unknown'), /recovery/);
+  const next = coordinator.recoverRun(first.id, 'continue');
+  assert.throws(() => coordinator.recoverRun(first.id, 'retry'), /already/);
+  await flush();
+  assert.equal(log.get(first.id).state, 'failed');
+  assert.equal(log.get(next.id).trigger.recovery.from, first.id);
+  assert.deepEqual(runner.started[1], { threadId: thread.id, text: coordinator.recovery() });
+  const failure = { id: 'second', error: 'Again' };
+  thread.messages.push(failure);
+  runner.end(thread.id, failure);
+  await flush();
+  thread.messages.push({ id: 'later' });
+  assert.throws(() => coordinator.recoverRun(next.id, 'continue'), /conversation/);
+  const retry = coordinator.recoverRun(next.id, 'retry');
+  coordinator.recovery = () => null;
+  await flush();
+  assert.equal(log.get(retry.id).state, 'canceled');
+  assert.equal(runner.started.length, 2);
+});
+
+test('retry after interruption starts a new conversation and never silently falls back from Continue', async () => {
+  const { coordinator, runner, routine, agent, store, log } = setup();
+  coordinator.recovery = () => 'Continue safely';
+  const run = coordinator.runNow(routine(agent().id).id);
+  await flush();
+  const original = runner.started[0];
+  runner.end(original.threadId, { error: 'failed' });
+  log.recover();
+  await flush();
+  assert.equal(log.get(run.id).state, 'interrupted');
+  store.data.threads.length = 0;
+  assert.throws(() => coordinator.recoverRun(run.id, 'continue'), /conversation/);
+  const retry = coordinator.recoverRun(run.id, 'retry');
+  await flush();
+  assert.equal(log.get(retry.id).state, 'running');
+  assert.notEqual(runner.started[1].threadId, original.threadId);
+  assert.equal(runner.started[1].text, original.text);
 });

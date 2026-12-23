@@ -2,7 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { writeJson } = require('../atomic');
-const { VERSION, KINDS, FORMAT, EXPORT_FORMAT, validate } = require('./schema');
+const { isDeepStrictEqual } = require('node:util');
+const { VERSION, KINDS, FORMAT, EXPORT_FORMAT, validate, needsScheduler } = require('./schema');
 
 // Agents, routines, and workflows in Application Support/Orin/Automation, one versioned file per collection, apart
 // from orin-data.json (no change to conversation storage). Rules:
@@ -22,11 +23,31 @@ const MEMORY_MAX = 100000;
 const copy = value => structuredClone(value);
 const oldestFirst = (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id);
 
+// Each routine has at most one predecessor. Walk each path once, without recursing on user data.
+function checkChains(routines, affected = routines) {
+  const byId = new Map(routines.map(r => [r.id, r]));
+  const checked = new Set();
+  for (let routine of affected) {
+    const path = new Set();
+    while (routine.schedule.event === 'success' && !checked.has(routine.id)) {
+      if (path.has(routine.id)) throw new Error('A routine cannot follow itself, even through another routine.');
+      path.add(routine.id);
+      const previous = byId.get(routine.schedule.routineId);
+      // Imported and detached routines can be assigned a workspace again, predecessor first.
+      if (!previous || (routine.workspaceId && routine.workspaceId !== previous.workspaceId)) {
+        throw new Error('Choose a previous routine in the same workspace.');
+      }
+      routine = previous;
+    }
+    for (const id of path) checked.add(id);
+  }
+}
+
 class AutomationStore {
   // limits(): the plan's limits ({ activeAgents, activeRoutines, savedWorkflows }, null = no limit), read at each
   // change. workspaceExists(id): whether the main store has the workspace.
-  constructor(dir, { limits = () => FREE, workspaceExists = () => true, now = Date.now } = {}) {
-    Object.assign(this, { dir, limits, workspaceExists, now });
+  constructor(dir, { limits = () => FREE, advancedSchedule = () => null, workspaceExists = () => true, now = Date.now } = {}) {
+    Object.assign(this, { dir, limits, advancedSchedule, workspaceExists, now });
     this.warnings = [];
     this.readOnly = new Set();
     this.data = {};
@@ -108,6 +129,18 @@ class AutomationStore {
     if (record.workspaceId && !this.workspaceExists(record.workspaceId)) throw new Error('That workspace does not exist.');
     const agents = new Set(this.data.agents.map(a => a.id));
     if (kind === 'routines' && !agents.has(record.agentId)) throw new Error('Choose an existing agent.');
+    if (kind === 'routines') {
+      if (needsScheduler(record.schedule) && (!isDeepStrictEqual(before?.schedule, record.schedule) ||
+          (record.enabled && !before?.enabled)) && !this.advancedSchedule()) {
+        throw new Error('Advanced scheduling requires Orin Pro.');
+      }
+      // An orphan in a hand-edited file must not block unrelated changes.
+      const affected = [record];
+      if (before && before.workspaceId !== record.workspaceId) {
+        affected.push(...this.data.routines.filter(r => r.schedule.routineId === record.id));
+      }
+      checkChains([...this.data.routines, record], affected);
+    }
     if (kind === 'workflows' && record.steps.some(s => !agents.has(s.agentId))) throw new Error('Every step needs an existing agent.');
     const { key, on, label } = LIMITS[kind];
     const limit = this.limits()?.[key];
@@ -136,6 +169,9 @@ class AutomationStore {
   }
   remove(kind, id) {
     if (!this.data[kind]?.some(r => r.id === id)) throw new Error('Not found.');
+    if (kind === 'routines' && this.data.routines.some(r => r.schedule.routineId === id)) {
+      throw new Error('Another routine follows this routine. Change its schedule first.');
+    }
     if (kind === 'agents' && (this.data.routines.some(r => r.agentId === id) || this.data.workflows.some(w => w.steps.some(s => s.agentId === id)))) {
       throw new Error('Routines or workflows use this agent. Change or remove them first.');
     }
@@ -177,7 +213,13 @@ class AutomationStore {
     const agents = (data.agents || []).map(a => validate('agents', { ...a, id: fresh(a?.id), workspaceId: place(a?.workspaceId), detachedWorkspace: null, active: false, createdAt: at, updatedAt: at }));
     const known = new Map(ids);
     const agent = old => (known.has(old) ? known.get(old) : (() => { throw new Error('An imported record names an agent that is not in the file.'); })());
-    const routines = (data.routines || []).map(r => validate('routines', { ...r, id: fresh(r?.id), agentId: agent(r?.agentId), workspaceId: place(r?.workspaceId), detachedWorkspace: null, enabled: false, createdAt: at, updatedAt: at }));
+    // Allocate all routine IDs before rewriting links, including forward references.
+    const routineIds = new Map((data.routines || []).map(r => [r?.id, fresh(r?.id)]));
+    const routines = (data.routines || []).map(r => {
+      const schedule = r.schedule?.event === 'success' ? { ...r.schedule, routineId: routineIds.get(r.schedule.routineId) } : r.schedule;
+      return validate('routines', { ...r, schedule, id: routineIds.get(r.id), agentId: agent(r.agentId), workspaceId: place(r.workspaceId), detachedWorkspace: null, enabled: false, createdAt: at, updatedAt: at });
+    });
+    checkChains(routines);
     const workflows = (data.workflows || []).map(w => validate('workflows', { ...w, id: fresh(w?.id), workspaceId: place(w?.workspaceId), detachedWorkspace: null, steps: (w?.steps || []).map(s => ({ ...s, agentId: agent(s?.agentId) })), createdAt: at, updatedAt: at }));
     const limit = this.limits()?.savedWorkflows;
     if (limit != null && this.data.workflows.length + workflows.length > limit) throw new Error(`Your plan allows ${LIMITS.workflows.label(limit)}. Nothing was imported.`);
@@ -212,4 +254,4 @@ class AutomationStore {
   }
 }
 
-module.exports = { AutomationStore, FREE };
+module.exports = { AutomationStore, FREE, checkChains };

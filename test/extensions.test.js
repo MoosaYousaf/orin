@@ -152,3 +152,20 @@ test('an official module gets only its own secrets, gated background work, and h
   jobs[0][0]();
   assert.equal(ran, 1);
 });
+
+test('only the live official grant exposes a complete scheduler to main', () => {
+  const scheduler = { next() {}, latest() {}, matches() {} };
+  const grant = { plan: 'pro', status: 'trial', validUntil: Date.now() + 60000 };
+  const load = () => ({ edition: 'official', advancedSchedule: scheduler, readGrant: () => grant, register() {} });
+  assert.equal(setup(() => ({ ...load(), edition: 'community' })).host.advancedSchedule(), null);
+  assert.equal(setup(() => ({ ...load(), advancedSchedule: {} })).host.advancedSchedule(), null);
+  const { host } = setup(load);
+  assert.equal(host.advancedSchedule(), scheduler);
+  assert.equal(host.snapshot().advancedSchedule, undefined);
+  grant.validUntil = Date.now();
+  assert.equal(host.advancedSchedule(), null);
+  grant.validUntil += 60000;
+  assert.equal(host.advancedSchedule(), scheduler);
+  host.dispose();
+  assert.equal(host.advancedSchedule(), null);
+});

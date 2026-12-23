@@ -165,13 +165,16 @@ async function stage(cwd, file, unstage) {
   return git(top, hasHead ? ['restore', '--staged', '--', file] : ['rm', '--cached', '--', file], off);
 }
 
-async function commit(cwd, message) {
+async function commit(cwd, message, { fullHash = false } = {}) {
   message = String(message || '').trim();
   if (!message) throw new Error('Enter a commit message.');
   const top = await root(cwd);
   const { filters, signing } = await localPrograms(top);
   if (signing.length) refuse('commit', signing[0]);
-  return (await git(top, ['commit', '-m', message], { env: configEnv([...filtersOff(filters), ...await submodulesOff(top)]) })).trim();
+  const config = [...filtersOff(filters), ...await submodulesOff(top)];
+  // Use the ID printed by this commit, even if a concurrent checkout moves HEAD.
+  if (fullHash) config.push(['core.abbrev', 'no']);
+  return (await git(top, ['commit', '-m', message], { env: configEnv(config) })).trim();
 }
 
 async function branches(cwd) {

@@ -66,7 +66,8 @@ class ExecutionLog {
     if (existing) return { record: this.get(existing), duplicate: true };
     const at = this.now();
     const record = { format: FORMAT, version: VERSION, id: crypto.randomUUID(), key, source, workspaceId, connectionId, model, threadId,
-      trigger: { kind: trigger?.kind === 'schedule' ? 'schedule' : 'manual', scheduledFor: Number.isSafeInteger(trigger?.scheduledFor) ? trigger.scheduledFor : null },
+      trigger: { kind: trigger?.kind === 'schedule' ? 'schedule' : 'manual', scheduledFor: Number.isSafeInteger(trigger?.scheduledFor) ? trigger.scheduledFor : null,
+        ...(trigger?.recovery ? { recovery: copy(trigger.recovery) } : {}), ...(trigger?.advanced ? { advanced: true } : {}), ...(trigger?.event ? { event: copy(trigger.event) } : {}) },
       state: 'queued', reason: '', attempts: 0, decisions: [], createdAt: at, updatedAt: at, startedAt: null, endedAt: null };
     this.write(record);
     this.records.set(record.id, record);

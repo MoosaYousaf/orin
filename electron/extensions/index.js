@@ -63,12 +63,22 @@ function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdit
       });
       installed.push(name);
     }
-    return { invoke, dispose, snapshot: () => ({ ...policy.snapshot(), settingsPages: [...entries.pages] }) };
+    // Only main can ask the bundled scheduler for occurrences. Never cache access across a grant change.
+    const scheduler = edition === 'official' && extension.advancedSchedule;
+    function advancedSchedule() {
+      if (controller.signal.aborted || !scheduler || !policy.snapshot().capabilities.advancedScheduling) return null;
+      return ['next', 'latest', 'matches'].every(key => typeof scheduler[key] === 'function') ? scheduler : null;
+    }
+    function recovery() {
+      if (controller.signal.aborted || edition !== 'official' || !policy.snapshot().capabilities.workflowRecovery) return null;
+      return typeof extension.continuePrompt === 'string' ? extension.continuePrompt : null;
+    }
+    return { invoke, dispose, advancedSchedule, recovery, snapshot: () => ({ ...policy.snapshot(), settingsPages: [...entries.pages] }) };
   } catch {
     dispose();
     console.warn('Orin extensions unavailable. Starting with Free features.');
     const fallback = createPolicy('community');
-    return { invoke, dispose, snapshot: () => ({ ...fallback.snapshot(), settingsPages: [] }) };
+    return { invoke, dispose, advancedSchedule: () => null, recovery: () => null, snapshot: () => ({ ...fallback.snapshot(), settingsPages: [] }) };
   }
 }
 module.exports = { startExtensions };

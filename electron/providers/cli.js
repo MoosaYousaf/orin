@@ -274,7 +274,7 @@ function childEnv() {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ELECTRON_|ORIN_)/.test(key))), PATH: searchPath().join(path.delimiter), NO_COLOR: '1' };
 }
 
-function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mcpServers, addDirs, pluginDir, disabledSkills, draft, signal, onSession, approve, question, background: hooks }) {
+function runTurn({ preset, thread, history, prompt, images = [], imageFallback, replayLimit, system, cwd, mcpServers, addDirs, pluginDir, disabledSkills, draft, signal, onSession, approve, question, background: hooks }) {
   const executable = cliPath(preset.cli);
   if (!executable) throw new Error(`${preset.name} is not installed or not on PATH.`);
   let resume = thread.replay ? null : thread.sessionId;
@@ -285,12 +285,18 @@ function runTurn({ preset, thread, history, prompt, replayLimit, system, cwd, mc
   if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
   // A planner's dispatch and wait calls take up to 4 minutes (planner.js WAIT_MS); this limit must stay above that.
   if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
-  if (preset.cli === 'claude') return claudeTurn({ preset, thread, input, resume, system, cwd, env, executable, mcpServers, addDirs, pluginDir, disabledSkills, draft, signal, onSession, approve, question, background: hooks });
-  if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, resume, thread, draft, signal, onSession, approve, mcpServers, addDirs });
+  if (preset.cli === 'claude') {
+    const content = images.length ? [
+      ...images.map(({ mediaType, data }) => ({ type: 'image', source: { type: 'base64', media_type: mediaType, data } })),
+      ...(input ? [{ type: 'text', text: input }] : [])
+    ] : input;
+    return claudeTurn({ preset, thread, input: content, resume, system, cwd, env, executable, mcpServers, addDirs, pluginDir, disabledSkills, draft, signal, onSession, approve, question, background: hooks });
+  }
+  if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, images, imageFallback, resume, thread, draft, signal, onSession, approve, mcpServers, addDirs });
   const codexConfig = preset.cli === 'codex' ? codexMcp(mcpServers, thread.mode) : { args: [], env: {} };
   Object.assign(env, codexConfig.env);
-  if (preset.cli === 'codex') return codexServer.run({ mode: thread.mode || 'auto', addDirs, disabledSkills, executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve, question, config: codexConfig.args });
-  if (preset.cli === 'copilot' && thread.mode === 'ask') return copilotAcp.run({ executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve });
+  if (preset.cli === 'codex') return codexServer.run({ images, mode: thread.mode || 'auto', addDirs, disabledSkills, executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve, question, config: codexConfig.args });
+  if (preset.cli === 'copilot' && thread.mode === 'ask') return copilotAcp.run({ images, imageFallback, executable, env, cwd, input, resume, model: thread.model, effort: thread.effort, draft, signal, onSession, approve });
   if (preset.cli === 'copilot' && !resume) { resume = crypto.randomUUID(); onSession(resume); }
   const child = track(spawn(executable, command(preset.cli, { ...thread, sessionId: resume, system, mcpArgs: codexConfig.args }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
   child.stdin.on('error', () => {});

@@ -17,7 +17,7 @@ const commands = require('./commands');
 const projects = require('./projects');
 const openai = require('./providers/openai');
 const { contextWindow } = require('./providers/usage');
-const { attachmentBlock, mediaType } = require('./files');
+const { attachmentBlock, mediaType, IMAGE } = require('./files');
 const overseer = require('./overseer');
 const { PendingDecisions } = require('./pending-decisions');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
@@ -375,7 +375,18 @@ class Runner {
         const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, compact: compact != null });
         const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};
         if (isolatedId) common.thread = { ...thread, id: isolatedId, ephemeral: true, sessionId: null, catchUp: null, replay: history.length > 0 };
-        result = await cli.run({ ...common, preset, history, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(attached, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? instructions : '', cwd: workspace.path,
+        const native = claude || preset.cli === 'codex' || preset.cli === 'agy' || (preset.cli === 'copilot' && thread.mode === 'ask');
+        const parts = messages.find(m => m.id === userId)?.parts || [];
+        const images = native ? parts.filter(p => p.type === 'image' && IMAGE.test(p.mediaType)).map(({ mediaType, data }) => ({ mediaType, data })) : [];
+        const pictures = native ? attached.filter(p => IMAGE.test(p.mediaType) && !p.mention) : [];
+        for (const picture of pictures) {
+          const file = await this.files.resolve(threadId, workspace.path, picture.path);
+          const data = await fs.promises.readFile(file, 'base64');
+          images.push({ mediaType: picture.mediaType, data });
+        }
+        const documents = attached.filter(p => !pictures.includes(p));
+        const imageFallback = attachmentBlock(pictures, attachments, { paths: true });
+        result = await cli.run({ ...common, preset, history, images, imageFallback, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(documents, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? instructions : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (!isolatedId && id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),

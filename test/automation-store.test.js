@@ -262,3 +262,51 @@ test('failed import rolls back earlier collections and rejects repeated IDs', ()
   assert.deepEqual(target.list('agents'), []);
   assert.deepEqual(new AutomationStore(dir).list('agents'), []);
 });
+
+test('advanced schedules are canonical, validated and preserved without granting write access', () => {
+  const dir = temp();
+  let access = {};
+  const store = new AutomationStore(dir, { advancedSchedule: () => access });
+  const a = store.create('agents', agentInput());
+  const schedule = { kind: 'advanced', days: [3, 0, 3], times: ['23:59', '00:00', '00:00'], token: 'secret' };
+  for (const bad of [{ days: [] }, { days: [7] }, { days: ['0'] }, { times: ['24:00'] }, { times: ['8:00'] }, { times: [] }, { times: Array(25).fill('00:00') }]) {
+    assert.throws(() => store.create('routines', routineInput(a.id, { schedule: { ...schedule, ...bad } })), /days|times/);
+  }
+  const r = store.create('routines', routineInput(a.id, { schedule }));
+  assert.deepEqual(r.schedule, { kind: 'advanced', days: [0, 3], times: ['00:00', '23:59'] });
+  access = null;
+  assert.deepEqual(new AutomationStore(dir).get('routines', r.id), r);
+  assert.throws(() => store.create('routines', routineInput(a.id, { schedule, enabled: false, advancedScheduling: true })), /Pro/);
+  assert.throws(() => store.update('routines', r.id, { schedule: { ...schedule, days: [1] } }), /Pro/);
+  store.update('routines', r.id, { name: 'Renamed', schedule, enabled: false });
+  assert.throws(() => store.update('routines', r.id, { enabled: true }), /Pro/);
+  store.update('routines', r.id, { schedule: { kind: 'manual' }, enabled: true });
+});
+
+test('success links reject cycles and missing or cross-workspace targets and survive disabled imports', () => {
+  const store = new AutomationStore(temp(), { limits: () => null, advancedSchedule: () => ({}) });
+  const a = store.create('agents', agentInput());
+  const follow = routineId => ({ kind: 'event', event: 'success', routineId });
+  const first = store.create('routines', routineInput(a.id, { schedule: { kind: 'event', event: 'commit' } }));
+  const second = store.create('routines', routineInput(a.id, { schedule: follow(first.id) }));
+  const third = store.create('routines', routineInput(a.id, { schedule: follow(second.id) }));
+  for (const id of [first.id, third.id]) assert.throws(() => store.update('routines', first.id, { schedule: follow(id) }), /itself/);
+  assert.throws(() => store.update('routines', first.id, { workspaceId: 'ws2' }), /same workspace/);
+  assert.throws(() => store.update('routines', third.id, { schedule: follow('missing') }), /previous routine/);
+  assert.throws(() => store.remove('routines', first.id), /follows/);
+  const data = store.export();
+  data.routines.reverse();
+  const free = new AutomationStore(temp());
+  free.import(data);
+  const [c, b, predecessor] = free.list('routines');
+  assert.equal(c.schedule.routineId, b.id);
+  assert.equal(b.schedule.routineId, predecessor.id);
+  assert.notEqual(predecessor.id, first.id);
+  assert.ok(free.list('routines').every(r => !r.enabled));
+  assert.throws(() => free.update('routines', predecessor.id, { enabled: true }), /Pro/);
+  data.routines[2].schedule = follow(third.id);
+  assert.throws(() => free.import(data), /itself/);
+  assert.equal(free.list('routines').length, 3);
+  store.detachWorkspace('ws1');
+  for (const id of [first.id, second.id, third.id]) store.update('routines', id, { workspaceId: 'ws2', enabled: true });
+});

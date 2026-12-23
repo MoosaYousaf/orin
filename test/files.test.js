@@ -218,3 +218,51 @@ test('files: tile thumbnails are cached per file version, failures are not retri
     assert.equal(fs.existsSync(path.join(root, 't1', 'thumbs')), false, 'thumbnails go with the conversation');
   } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(src, { recursive: true, force: true }); }
 });
+
+test('Ask first delivers the attached PNG directly through each vision CLI', async t => {
+  const cli = require('../electron/providers/cli');
+  const home = tmp('orin-vision-'), bin = path.join(home, '.local/bin'), old = process.env.HOME;
+  const routes = { 'claude-code': 'claude', codex: 'codex', copilot: 'copilot', antigravity: 'agy' };
+  fs.mkdirSync(bin, { recursive: true });
+  process.env.HOME = home;
+  t.after(() => {
+    cli.closeAll();
+    process.env.HOME = old;
+    delete process.env.FAKE_TEXT_ONLY;
+    for (const name of Object.values(routes)) cli.cliPath(name, true);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  for (const name of Object.values(routes)) {
+    const file = path.join(bin, name);
+    fs.copyFileSync(path.join(__dirname, 'fixtures/fake-vision.cjs'), file);
+    fs.chmodSync(file, 0o755);
+    assert.equal(cli.cliPath(name, true), file);
+  }
+  const store = new Store(path.join(home, 'data.json')), files = new Files(path.join(home, 'Files'));
+  const runner = new Runner({ store, files, secrets: { has: () => false }, mcp: { cliConfigs: async () => [], enabledConfigs: () => [] }, send() {} });
+  const workspace = store.addWorkspace(home);
+  const data = PNG.toString('base64');
+  for (const connectionId of [...Object.keys(routes), 'copilot']) {
+    const thread = store.addThread(workspace.id, { connectionId, model: '', mode: 'ask' });
+    const image = await files.attachData(thread.id, { name: 'shot.png', data });
+    const capture = path.join(home, 'input.json');
+    fs.rmSync(capture, { force: true });
+    runner.start(thread.id, { text: 'Describe this', files: [image] });
+    const reply = await runner.done(thread.id);
+    assert.ifError(reply.error);
+    const blocks = JSON.parse(fs.readFileSync(capture));
+    if (process.env.FAKE_TEXT_ONLY) {
+      assert.ok(blocks[0].text.includes(image.path));
+      continue;
+    }
+    assert.ok(Array.isArray(blocks), connectionId);
+    const block = blocks.find(b => b.type === 'image');
+    assert.ok(block, connectionId);
+    if (connectionId === 'codex') assert.equal(block.url, 'data:image/png;base64,' + data);
+    else if (connectionId === 'claude-code') assert.deepEqual(block.source, { type: 'base64', media_type: 'image/png', data });
+    else assert.deepEqual(block, { type: 'image', mimeType: 'image/png', data });
+    assert.ok(blocks.some(b => b.text?.includes('Describe this')));
+    assert.ok(!JSON.stringify(blocks).includes(image.path));
+    if (connectionId === 'antigravity') process.env.FAKE_TEXT_ONLY = '1';
+  }
+});

@@ -129,6 +129,8 @@ function automationView() {
   return {
     ...Object.fromEntries(AUTOMATION_KINDS.map(kind => [kind, automation.list(kind)])),
     routines: automation.list('routines').map(r => ({ ...r, nextAt: coordinator.nextRun(r) })),
+    advancedScheduling: !!extensions?.advancedSchedule(),
+    workflowRecovery: !!extensions?.recovery(),
     // Open work always shows, also when it is older than the latest 100.
     executions: all.filter((e, i) => i >= all.length - 100 || OPEN_EXECUTIONS.includes(e.state)),
     limits: extensions?.snapshot().limits || FREE_LIMITS,
@@ -553,6 +555,7 @@ const handlers = {
   'automation:import': data => automation.import(data),
   'automation:run': routineId => coordinator.runNow(String(routineId)),
   'automation:cancel': executionId => coordinator.cancel(String(executionId)),
+  'automation:recover': (id, mode) => coordinator.recoverRun(String(id), mode),
   'automation:resume': executionId => coordinator.resume(String(executionId)),
   'models:list': id => runner.models(id),
   'market:list': force => market.list(!!force),
@@ -888,7 +891,14 @@ const handlers = {
   'git:status': id => git.status(store.workspace(id).path),
   'git:diff': (id, file, options) => git.diff(store.workspace(id).path, file, options || {}),
   'git:stage': async (id, file, unstage) => { await git.stage(store.workspace(id).path, file, unstage); send('git-changed', id); },
-  'git:commit': async (id, message) => { const out = await git.commit(store.workspace(id).path, message); send('git-changed', id); return out; },
+  'git:commit': async (id, message) => {
+    const fullHash = !!extensions?.advancedSchedule();
+    const out = await git.commit(store.workspace(id).path, message, { fullHash });
+    send('git-changed', id);
+    const sha = fullHash && /^\[[^\n]*? ([a-f0-9]{40}|[a-f0-9]{64})\]/.exec(out)?.[1];
+    if (sha) coordinator.onEvent(id, { event: 'commit' }, sha);
+    return out;
+  },
   'git:branches': id => git.branches(store.workspace(id).path),
   'git:checkout': async (id, branch, create) => { await git.checkout(store.workspace(id).path, branch, !!create); send('git-changed', id); },
   'git:push': async id => { await git.push(store.workspace(id).path); send('git-changed', id); },
@@ -896,7 +906,12 @@ const handlers = {
   'github:current': id => github.current(store.workspace(id).path),
   'github:list': id => github.list(store.workspace(id).path),
   'github:default-branch': id => github.defaultBranch(store.workspace(id).path),
-  'github:create': async (id, options) => { const url = await github.create(store.workspace(id).path, options || {}); send('git-changed', id); return url; },
+  'github:create': async (id, options) => {
+    const url = await github.create(store.workspace(id).path, options || {});
+    send('git-changed', id);
+    if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/i.test(url)) coordinator.onEvent(id, { event: 'pullRequest' }, url.toLowerCase());
+    return url;
+  },
   'github:checkout': async (id, number) => { await github.checkout(store.workspace(id).path, number); send('git-changed', id); },
   'github:open': url => { if (!/^https:\/\/github\.com\//.test(url)) throw new Error('Not a GitHub link.'); return shell.openExternal(url); },
   'git:remote': async id => { const { remote } = await git.status(store.workspace(id).path); if (!remote) throw new Error('No GitHub origin remote found.'); return shell.openExternal(remote); },
@@ -1099,9 +1114,13 @@ app.whenReady().then(() => {
   // Automation keeps its own files in Automation/, apart from orin-data.json. A file that cannot be read never stops
   // the launch (see electron/automation/store.js).
   const automationDir = path.join(app.getPath('userData'), 'Automation');
-  automation = new AutomationStore(automationDir, { limits: () => extensions?.snapshot().limits || FREE_LIMITS, workspaceExists: id => store.data.workspaces.some(w => w.id === id) });
+  automation = new AutomationStore(automationDir, {
+    limits: () => extensions?.snapshot().limits || FREE_LIMITS,
+    advancedSchedule: () => extensions?.advancedSchedule(),
+    workspaceExists: id => store.data.workspaces.some(w => w.id === id)
+  });
   executions = new ExecutionLog(path.join(automationDir, 'executions'));
-  coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send });
+  coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send, recovery: () => extensions?.recovery() });
   runner.automation = coordinator;
   coordinator.recover();
   market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id), fixture: devEnv('ORIN_MARKET_FIXTURE') });
@@ -1210,7 +1229,8 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id); });
   ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(); });
   ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(); });
-  extensions = startExtensions({ ipcMain, assertSender, changed, host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url) } });
+  extensions = startExtensions({ ipcMain, assertSender, changed: () => { changed(); send('automation-changed', {}); },
+    host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url) } });
   // Scheduled routines start after the edition's limits are known.
   coordinator.start({ powerMonitor });
   Menu.setApplicationMenu(Menu.buildFromTemplate([

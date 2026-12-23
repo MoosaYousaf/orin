@@ -4,6 +4,8 @@ const spend = require('../spend');
 const { planUse } = require('../overseer');
 const { Slots } = require('./queue');
 const { LIVE } = require('./executions');
+const { needsScheduler } = require('./schema');
+const { checkChains } = require('./store');
 
 // Runs routines through the normal Runner, one conversation per execution, so a routine reply looks and behaves like
 // any other reply. The coordinator adds what a person at the keyboard otherwise does:
@@ -64,8 +66,8 @@ function nextOccurrence(schedule, anchor, now) {
 class Coordinator {
   // automation: AutomationStore. log: ExecutionLog. store: the main store (threads, workspaces, spend). limits: plan usage
   // (electron/limits.js), optional. decisions: PendingDecisions, so the coordinator sees approvals of its runs.
-  constructor({ automation, log, runner, store, limits = null, decisions = null, send = () => {}, now = Date.now, perProvider = 1 }) {
-    Object.assign(this, { automation, log, runner, store, limits, decisions, send, now });
+  constructor({ automation, log, runner, store, limits = null, decisions = null, send = () => {}, now = Date.now, perProvider = 1, recovery = () => null, advancedSchedule = automation.advancedSchedule }) {
+    Object.assign(this, { automation, log, runner, store, limits, decisions, send, now, recovery, advancedSchedule });
     this.slots = new Slots({ perProvider });
     this.threads = new Map(); // live thread id -> execution id
     this.pausing = new Map(); // execution id -> reason; the run stops, then the execution pauses
@@ -110,6 +112,38 @@ class Coordinator {
     return record;
   }
 
+  // Each explicit recovery has its own record. The original failure and scheduled key stay intact.
+  recoverRun(id, mode) {
+    if (!this.recovery()) throw new Error('Routine recovery requires Orin Pro.');
+    const source = this.log.get(id);
+    if (!['failed', 'interrupted'].includes(source?.state) || !['retry', 'continue'].includes(mode)) throw new Error('Invalid recovery request.');
+    const routine = this.automation.get('routines', source.source.id);
+    if (!routine || routine.held || !routine.workspaceId || routine.workspaceId !== source.workspaceId) throw new Error('Routine unavailable in the original workspace.');
+    if (this.active(routine.id)) throw new Error('This routine already has an open run.');
+    const agent = this.automation.get('agents', routine.agentId);
+    if (!agent?.active || agent.held) throw new Error('The agent is unavailable.');
+    const recovery = { mode, from: id, routineAt: routine.updatedAt, agentAt: agent.updatedAt };
+    let threadId = null;
+    if (mode === 'continue') {
+      const thread = this.store.data.threads.find(t => t.id === source.threadId);
+      const owner = source.trigger.recovery?.owner || source.id;
+      if (!thread?.messages.at(-1)?.id || thread.workspaceId !== source.workspaceId || thread.automation?.executionId !== owner ||
+          thread.automation.routineId !== routine.id || thread.updatedAt > source.endedAt ||
+          (source.replyId && thread.messages.at(-1).id !== source.replyId) ||
+          routine.updatedAt > source.startedAt || agent.updatedAt > source.startedAt ||
+          agent.connectionId !== source.connectionId || agent.model !== source.model) {
+        throw new Error('The original conversation or its settings changed or are unavailable. Review the run before retrying.');
+      }
+      threadId = thread.id;
+      Object.assign(recovery, { owner, messageId: thread.messages.at(-1).id });
+    }
+    const { record } = this.log.create({ key: routine.id + '@manual-' + crypto.randomUUID(), source: source.source,
+      workspaceId: routine.workspaceId, connectionId: agent.connectionId, model: agent.model, threadId, trigger: { kind: 'manual', recovery } });
+    this.send('automation-changed', { executionId: record.id, state: record.state });
+    this.pump();
+    return record;
+  }
+
   // Scheduled times that are due now. A time at or before the routine's last change never runs, so a new or edited
   // routine does not start for a time that already passed. missed 'skip' runs a time only within the grace period;
   // 'once' runs the latest missed time once. A routine that still has open work skips the new time.
@@ -130,16 +164,70 @@ class Coordinator {
     const agent = this.automation.get('agents', routine.agentId);
     return !!agent?.active && !agent.held;
   }
-  // The routine's next scheduled time, or null when its schedule does not run.
-  nextRun(routine, now = this.now()) { return this.scheduled(routine) ? nextOccurrence(routine.schedule, routine.createdAt, now) : null; }
+  occurrence(routine, now, direction) {
+    const { schedule, createdAt } = routine;
+    if (!this.scheduled(routine) || schedule.kind === 'event') return null;
+    if (schedule.kind !== 'advanced') return (direction === 'next' ? nextOccurrence : latestOccurrence)(schedule, createdAt, now);
+    try {
+      const at = this.advancedSchedule()?.[direction](schedule, now);
+      return Number.isSafeInteger(at) && (direction === 'next' ? at > now : at <= now) ? at : null;
+    } catch { return null; }
+  }
+  nextRun(routine, now = this.now()) { return this.occurrence(routine, now, 'next'); }
   // The new execution for the routine's latest due time, or null.
   due(routine, now) {
-    if (!this.scheduled(routine)) return null;
-    const at = latestOccurrence(routine.schedule, routine.createdAt, now);
+    const at = this.occurrence(routine, now, 'latest');
     if (at == null || at <= routine.updatedAt || (routine.missed === 'skip' && now - at > GRACE_MS)) return null;
     if (this.log.byKey(`${routine.id}@${at}`) || this.active(routine.id)) return null;
-    const { record, duplicate } = this.submit(routine, { kind: 'schedule', scheduledFor: at });
+    const { record, duplicate } = this.submit(routine, { kind: 'schedule', scheduledFor: at, advanced: routine.schedule.kind === 'advanced' });
     return duplicate ? null : record;
+  }
+  matches(schedule, event) {
+    try { return this.advancedSchedule()?.matches(schedule, event) === true; }
+    catch { return false; }
+  }
+  // Only successful local actions call this. A scheduler fault must never fail the originating action.
+  onEvent(workspaceId, event, identity) {
+    const queued = [];
+    try {
+      if (this.closed || !workspaceId || !identity || !this.advancedSchedule()) return queued;
+      const routines = this.automation.list('routines');
+      if (event.event === 'success') {
+        const previous = routines.find(r => r.id === event.routineId && r.workspaceId === workspaceId);
+        if (!previous) return queued;
+        checkChains(routines, [previous]);
+      }
+      const key = crypto.createHash('sha256').update(identity).digest('hex');
+      for (const routine of routines) {
+        if (routine.workspaceId !== workspaceId || routine.schedule.kind !== 'event' || !this.scheduled(routine) ||
+            !this.matches(routine.schedule, event) || this.active(routine.id)) continue;
+        const result = this.submit(routine, { kind: 'schedule', scheduledFor: this.now(), event }, `${routine.id}@${event.event}-${key}`);
+        if (!result.duplicate) queued.push(result.record);
+      }
+      if (queued.length) this.pump();
+    } catch (error) { console.warn('A routine event could not be scheduled:', error.message); }
+    return queued;
+  }
+  // Recheck after restarts, schedule edits, pauses and asynchronous budget reads.
+  allowed(execution, routine) {
+    const { trigger } = execution;
+    if (trigger.recovery) {
+      const r = trigger.recovery;
+      const agent = this.automation.get('agents', routine.agentId);
+      if (!this.recovery() || routine.workspaceId !== execution.workspaceId || routine.updatedAt !== r.routineAt || agent?.updatedAt !== r.agentAt) return false;
+      if (r.mode === 'continue' && !execution.attempts) {
+        const thread = this.store.data.threads.find(t => t.id === execution.threadId);
+        return !!thread && thread.messages.at(-1)?.id === r.messageId && thread.automation?.executionId === r.owner;
+      }
+    }
+    if (trigger.kind !== 'schedule') return true;
+    if (!routine.enabled) return false;
+    if (trigger.event) return routine.workspaceId === execution.workspaceId && routine.schedule.kind === 'event' &&
+      this.matches(routine.schedule, trigger.event);
+    if (trigger.advanced || needsScheduler(routine.schedule)) return routine.schedule.kind === 'advanced' &&
+      trigger.advanced === true && trigger.scheduledFor > routine.updatedAt &&
+      routine.workspaceId === execution.workspaceId && !!this.advancedSchedule();
+    return true;
   }
   start({ powerMonitor } = {}) {
     this.timer = setInterval(() => this.tick(), TICK_MS);
@@ -174,12 +262,14 @@ class Coordinator {
     const routine = this.automation.get('routines', execution.source?.id);
     const agent = routine && this.automation.get('agents', routine.agentId);
     const scheduled = execution.trigger.kind === 'schedule';
+    const unavailable = execution.trigger.recovery ? 'Recovery access or the original settings changed.' : 'The schedule has changed or is unavailable.';
     const reason = !routine ? 'The routine was removed.' : !agent ? 'The agent was removed.' : !routine.workspaceId ? 'The routine has no workspace.'
       : routine.held || agent.held ? 'This routine or its agent is past your plan limit.' : !agent.active ? 'The agent is turned off.'
-      : scheduled && !routine.enabled ? 'The routine was turned off.' : null;
+      : scheduled && !routine.enabled ? 'The routine was turned off.'
+      : !this.allowed(execution, routine) ? unavailable : null;
     if (reason) { this.set(execution.id, { state: 'canceled', reason }); return; }
     const prior = execution.threadId && this.store.data.threads.find(t => t.id === execution.threadId);
-    if (execution.threadId && (prior?.workspaceId !== routine.workspaceId || prior?.automation?.executionId !== execution.id)) {
+    if (execution.threadId && (prior?.workspaceId !== routine.workspaceId || prior?.automation?.executionId !== (execution.trigger.recovery?.owner || execution.id))) {
       this.set(execution.id, { state: 'canceled', reason: 'The original conversation is no longer available in this workspace. Review before starting a new run.' });
       return;
     }
@@ -188,6 +278,10 @@ class Coordinator {
     const blocked = await this.budget(agent);
     if (this.closed || this.log.get(execution.id)?.state !== 'queued') return;
     // The user can edit or disable the routine, remove its workspace or start work while the CLI responds.
+    if (!this.allowed(execution, routine)) {
+      this.set(execution.id, { state: 'canceled', reason: unavailable });
+      return;
+    }
     if (!isDeepStrictEqual(this.automation.get('routines', routine.id), routine) ||
         !isDeepStrictEqual(this.automation.get('agents', agent.id), agent)) {
       this.again = true;
@@ -221,7 +315,8 @@ class Coordinator {
       this.threads.set(threadId, id);
       this.set(id, { threadId });
       this.runner.setThreadSettings(threadId, { connectionId: agent.connectionId, model: agent.model, effort: agent.effort, mode: agent.mode });
-      const text = resumed ? 'Continue the task. Earlier, Orin paused it for review.' : agent.instructions ? `${agent.instructions}\n\n${routine.prompt}` : routine.prompt;
+      const continuing = execution.trigger.recovery?.mode === 'continue' && !execution.attempts;
+      const text = continuing ? this.recovery() : resumed ? 'Continue the task. Earlier, Orin paused it for review.' : agent.instructions ? `${agent.instructions}\n\n${routine.prompt}` : routine.prompt;
       this.set(id, { state: 'running' });
       this.runner.start(threadId, { text });
     } catch (error) {
@@ -244,9 +339,12 @@ class Coordinator {
     if (canceled) this.set(id, { state: 'canceled', reason: 'Canceled.' });
     else if (pause) this.set(id, { state: 'paused', reason: pause });
     else if (!reply) this.set(id, { state: 'canceled', reason: 'The run stopped before a reply.' });
-    else if (reply.error) this.set(id, { state: 'failed', reason: String(reply.error).slice(0, 500) });
+    else if (reply.error) this.set(id, { state: 'failed', replyId: reply.id, reason: String(reply.error).slice(0, 500) });
     else if (reply.stopped) this.set(id, { state: 'canceled', reason: 'The run was stopped.' });
-    else this.set(id, { state: 'completed', reason: '' });
+    else {
+      this.set(id, { state: 'completed', reason: '' });
+      this.onEvent(execution.workspaceId, { event: 'success', routineId: execution.source.id }, id);
+    }
     this.pump();
   }
 
@@ -312,7 +410,7 @@ class Coordinator {
     const interrupted = this.log.recover(`Orin stopped during this execution. ${REVIEW}`);
     for (const execution of this.log.list({ states: ['queued'] })) {
       const routine = this.automation.get('routines', execution.source?.id);
-      if (execution.trigger.kind === 'schedule' && routine?.missed !== 'once' && this.now() - execution.trigger.scheduledFor > GRACE_MS) {
+      if (execution.trigger.kind === 'schedule' && !execution.trigger.event && routine?.missed !== 'once' && this.now() - execution.trigger.scheduledFor > GRACE_MS) {
         try { this.log.update(execution.id, { state: 'canceled', reason: 'Orin was closed at the scheduled time.' }); } catch {}
       }
     }

@@ -54,7 +54,7 @@ function acpMcp(servers = [], capabilities = {}) {
     : !s.oauth && capabilities.mcpCapabilities?.http ? [{ type: 'http', name: s.name, url: s.url, headers: pairs(s.headers) }] : []));
 }
 
-function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup, mcp = () => [], trusted = () => false }) {
+function run({ executable, env, cwd, input, images = [], imageFallback, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup, mcp = () => [], trusted = () => false }) {
   args ||= ['--acp', '--disable-client-telemetry', ...(model ? ['--model', model] : []), ...effortArgs(model, effort)];
   const child = spawn(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
@@ -137,7 +137,10 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
     }
     onSession(sessionId);
     await setup(request, session, sessionId);
-    return request('session/prompt', { sessionId, prompt: [{ type: 'text', text: input }] });
+    const vision = init?.agentCapabilities?.promptCapabilities?.image === true;
+    const prompt = vision ? images.map(({ mediaType, data }) => ({ type: 'image', mimeType: mediaType, data })) : [];
+    prompt.push({ type: 'text', text: !vision && imageFallback ? imageFallback + '\n\n' + input : input });
+    return request('session/prompt', { sessionId, prompt });
   })();
 
   return turn.then(() => null, error => error).then(async error => {

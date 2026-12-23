@@ -26,6 +26,20 @@ const flag = value => value === true;
 function schedule(value) {
   const kind = value?.kind;
   if (kind === 'manual') return { kind };
+  if (kind === 'advanced') {
+    const { days, times } = value;
+    if (!Array.isArray(days) || !days.length || days.length > 7 ||
+        [...days].some(day => !Number.isInteger(day) || day < 0 || day > 6)) fail('Choose days from Sunday to Saturday.');
+    if (!Array.isArray(times) || !times.length || times.length > 24 ||
+        [...times].some(at => typeof at !== 'string' || !TIME.test(at))) fail('Give 1 to 24 times as HH:MM.');
+    return { kind, days: [...new Set(days)].sort(), times: [...new Set(times)].sort() };
+  }
+  if (kind === 'event') {
+    const { event } = value;
+    if (event === 'success') return { kind, event, routineId: id(value.routineId, 'previous routine') };
+    if (event === 'commit' || event === 'pullRequest') return { kind, event };
+    fail('Unknown routine event.');
+  }
   if (kind === 'interval') {
     if (!Number.isSafeInteger(value.minutes) || value.minutes < MIN_INTERVAL || value.minutes > MAX_INTERVAL) fail(`An interval is ${MIN_INTERVAL} minutes to 7 days.`);
     return { kind, minutes: value.minutes };
@@ -89,4 +103,6 @@ function validate(kind, raw) {
 const FORMAT = kind => `orin-automation-${kind}`;
 const EXPORT_FORMAT = 'orin-automation-export';
 
-module.exports = { VERSION, KINDS, MODES, FORMAT, EXPORT_FORMAT, validate, schedule };
+const needsScheduler = schedule => schedule.kind === 'advanced' || schedule.kind === 'event';
+
+module.exports = { VERSION, KINDS, MODES, FORMAT, EXPORT_FORMAT, validate, schedule, needsScheduler };

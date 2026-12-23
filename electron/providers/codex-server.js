@@ -43,7 +43,7 @@ function apply(method, params, draft) {
   else if (method === 'turn/completed' && params.turn?.status === 'failed') throw new Error(params.turn.error?.message || 'Codex turn failed.');
 }
 
-function run({ executable, env, cwd, input, resume, model, effort, draft, signal, onSession, approve, question, config = [], mode = 'ask', addDirs = [], disabledSkills = [] }) {
+function run({ executable, env, cwd, input, images = [], resume, model, effort, draft, signal, onSession, approve, question, config = [], mode = 'ask', addDirs = [], disabledSkills = [] }) {
   const child = spawn(executable, args(mode, config), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
   const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + '\n'); };
@@ -143,7 +143,10 @@ function run({ executable, env, cwd, input, resume, model, effort, draft, signal
     }
     const started = resume ? await request('thread/resume', { threadId: resume, ...settings, excludeTurns: true }) : await request('thread/start', settings);
     onSession(started.thread.id);
-    await request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: input, text_elements: [] }], ...(effort ? { effort } : {}) });
+    await request('turn/start', { threadId: started.thread.id, input: [
+      { type: 'text', text: input, text_elements: [] },
+      ...images.map(({ mediaType, data }) => ({ type: 'image', url: `data:${mediaType};base64,${data}` }))
+    ], ...(effort ? { effort } : {}) });
   })().catch(fail);
 
   return Promise.all([turn, done]).then(() => {
