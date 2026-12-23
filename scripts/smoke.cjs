@@ -6,6 +6,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 process.env.ORIN_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-smoke-'));
+// An empty home folder with two stub CLIs, so the run is the same on each Mac and never reaches the user's accounts,
+// sign-ins, or Keychain. A stub only answers its version.
+process.env.HOME = path.join(process.env.ORIN_USER_DATA, 'home');
+const stubBin = path.join(process.env.HOME, '.local/bin');
+fs.mkdirSync(stubBin, { recursive: true });
+for (const [name, version] of [['claude', '2.1.314 (Claude Code)'], ['codex', 'codex-cli 0.150.0']]) {
+  fs.writeFileSync(path.join(stubBin, name), `#!/bin/sh\n[ "$1" = --version ] && echo '${version}' && exit 0\necho 'The smoke test has no ${name}.' >&2\nexit 1\n`, { mode: 0o755 });
+}
+require('electron').app.commandLine.appendSwitch('use-mock-keychain');
 // A removed library skill is deleted, not moved to the user's Trash.
 process.env.ORIN_SKILLS_NO_TRASH = '1';
 // Seed one conversation so message rendering is exercised.

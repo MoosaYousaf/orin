@@ -27,8 +27,7 @@ jobs:
       - run: brew install tmux
         timeout-minutes: 3
       - run: npm run build
-      # The mock Keychain: a password dialog on the runner would stop the run.
-      - run: node_modules/.bin/electron --use-mock-keychain scripts/smoke.cjs
+      - run: node_modules/.bin/electron scripts/smoke.cjs
         timeout-minutes: 10
         env:
           SMOKE_SHOTS: ${{ runner.temp }}/shots
