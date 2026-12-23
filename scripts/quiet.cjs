@@ -3,6 +3,8 @@
 // Load it before electron/main.js, or with `electron -r ./scripts/quiet.cjs .`. ORIN_TEST_SHOW=1 shows the windows.
 const Module = require('node:module');
 const electron = require('electron');
+// Electron answers an uncaught error with a dialog that waits for a person. A test run ends instead.
+process.on('uncaughtException', error => { process.stderr.write(`${error.stack || error}\n`); electron.app.exit(1); });
 if (process.env.ORIN_TEST_SHOW !== '1') {
   const { app, BrowserWindow, Notification } = electron;
   const accessory = () => { app.setActivationPolicy?.('accessory'); app.dock?.hide(); };

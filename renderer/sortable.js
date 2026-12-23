@@ -43,6 +43,8 @@ export function makeSortable(container, o) {
   function start() {
     const list = o.items(press.el), index = list.indexOf(press.el), ax = axisOf();
     if (index < 0 || list.length < 2) return false;
+    // The pressed look scales the item (:active). Measure it at its layout size, or the first and last slots are out of reach.
+    Object.assign(press.el.style, { transition: 'none', transform: 'none' });
     const rects = list.map((item) => item.getBoundingClientRect());
     const lo = (r) => (ax === 'x' ? r.left : r.top), hi = (r) => (ax === 'x' ? r.right : r.bottom);
     const s0 = scrollPos(ax);

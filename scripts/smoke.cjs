@@ -39,7 +39,7 @@ const longText = Array.from({ length: 120 }, (_, i) => `Line ${i + 1}: totals by
 fs.writeFileSync(path.join(seedDir, 'letter.html'), `<h1>Quarter report</h1>${longText.split('\n').map(l => `<p>${l}</p>`).join('')}`);
 fs.writeFileSync(path.join(seedDir, 'guide.txt'), longText);
 const tileSeeds = [
-  binarySeed('Screen Shot.png', target => run('sips', ['-s', 'format', 'png', '--resampleHeightWidth', '900', '1600', '/System/Library/Desktop Pictures/Chroma Blue.heic', '--out', target], { stdio: 'ignore' })),
+  binarySeed('Screen Shot.png', target => run('sips', ['-s', 'format', 'png', '--resampleHeightWidth', '900', '1600', path.join(__dirname, '../build/icon.png'), '--out', target], { stdio: 'ignore' })),
   binarySeed('report.docx', target => run('textutil', ['-convert', 'docx', path.join(seedDir, 'letter.html'), '-output', target])),
   binarySeed('guide.pdf', target => fs.writeFileSync(target, run('cupsfilter', ['-i', 'text/plain', path.join(seedDir, 'guide.txt')], { stdio: ['ignore', 'pipe', 'ignore'] })))
 ].map(part => ({ ...part, mediaType: { png: 'image/png', pdf: 'application/pdf' }[part.name.split('.').pop()] || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
@@ -150,7 +150,11 @@ require('../electron/main.js');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Waits grow with the load on the Mac (1x to 4x), so a busy machine does not fail steps at random.
 const slow = () => Math.min(4, Math.max(1, require('node:os').loadavg()[0] / require('node:os').cpus().length));
+// A run that stops moving ends with the name of its last step, not with a silent wait.
+let step = 'start';
+setTimeout(() => { process.stderr.write(`The smoke test did not end within 9 minutes. Last step: ${step}\n`); app.exit(1); }, 9 * 60 * 1000).unref();
 async function until(win, script, label, timeout = 5000) {
+  step = label;
   const end = Date.now() + timeout * slow();
   while (Date.now() < end) { if (await win.webContents.executeJavaScript(script)) return; await sleep(100); }
   const detail = await win.webContents.executeJavaScript(`JSON.stringify(window.__pick || null)`).catch(() => null);
@@ -1290,6 +1294,8 @@ app.whenReady().then(async () => {
     const mouseDrag = async (from, to, during) => {
       await guardDrag(win);
       win.webContents.sendInputEvent({ type: 'mouseDown', x: from.x, y: from.y, button: 'left', clickCount: 1 });
+      // A person holds the item a moment first. By then its pressed look has made it smaller, and the drag must not measure that.
+      await sleep(200);
       for (let i = 1; i <= 16; i++) { win.webContents.sendInputEvent({ type: 'mouseMove', x: from.x, y: Math.round(from.y + (to.y - from.y) * i / 16), modifiers: ['leftButtonDown'] }); await sleep(20); }
       // A stray move, as from the user's mouse: the guard drops it, so the drop still lands at `to`.
       win.webContents.sendInputEvent({ type: 'mouseMove', x: from.x + 600, y: from.y });
