@@ -17,13 +17,17 @@ function tierOf(model, route) {
   return 'mid';
 }
 
-// Highest use of the plan windows that apply to a model. Claude also has weekly windows per model family.
+// The windows that count for a model. Claude also has weekly windows per model family: a window of one model family counts only for that family.
+function windowsFor(reading, model = '') {
+  const family = /opus/.test(model) ? 'opus' : /sonnet/.test(model) ? 'sonnet' : '';
+  return (reading?.windows || []).filter(w => !/_(opus|sonnet)$/.test(w.id) || w.id.endsWith(`_${family}`));
+}
+// Highest use of the plan windows that apply to a model.
 function planUse(reading, model = '') {
   if (reading?.status === 'exhausted') return 100;
   if (!reading?.windows?.length || reading.error || reading.expiresAt <= Date.now() ||
       (reading.status && reading.status !== 'available')) return null;
-  const family = /opus/.test(model) ? 'opus' : /sonnet/.test(model) ? 'sonnet' : '';
-  const windows = reading.windows.filter(w => !/_(opus|sonnet)$/.test(w.id) || w.id.endsWith(`_${family}`));
+  const windows = windowsFor(reading, model);
   if (!windows.length || windows.some(w => !Number.isFinite(w.used) || w.used < 0 || w.used > 100 ||
       (w.resetsAt != null && w.resetsAt <= Date.now()))) return null;
   return Math.max(...windows.map(w => w.used));
@@ -52,4 +56,4 @@ function candidates({ connections, modelsOf, presets, prefs = {}, used = new Set
 }
 
 
-module.exports = { candidates, tierOf, planUse, TIERS };
+module.exports = { candidates, tierOf, planUse, windowsFor, TIERS };

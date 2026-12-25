@@ -20,7 +20,7 @@ function scheduleText(s, routines, advancedSchedule) {
   return s.kind === 'daily' ? `Daily at ${s.at}` : s.kind === 'weekly' ? `${DAYS[s.day]} at ${s.at}` : 'Only by hand';
 }
 
-const NEW = { name: '', agentId: '', workspaceId: '', prompt: '', enabled: true, missed: 'skip', approvals: 'pause', approvalMinutes: 1440 };
+const NEW = { name: '', agentId: '', workspaceId: '', prompt: '', enabled: true, missed: 'skip', approvals: 'pause', approvalMinutes: 1440, resume: 'review' };
 function toForm(routine) {
   const s = routine?.schedule || { kind: 'daily' };
   const [, size] = s.kind === 'interval' ? unitOf(s.minutes) : [null, 60];
@@ -29,10 +29,10 @@ function toForm(routine) {
 function toRecord(f, advanced) {
   const schedule = extended(f.kind) ? advanced : f.kind === 'interval' ? { kind: f.kind, minutes: Math.round(Number(f.every) * f.size) } : f.kind === 'daily' ? { kind: f.kind, at: f.at } : f.kind === 'weekly' ? { kind: f.kind, day: Number(f.day), at: f.at } : { kind: 'manual' };
   // A routine without a schedule has nothing to turn on, so it does not use the plan's active routine.
-  return { name: f.name, agentId: f.agentId, workspaceId: f.workspaceId || null, prompt: f.prompt, schedule, enabled: f.kind !== 'manual' && f.enabled, missed: f.missed, approvals: f.approvals, approvalMinutes: Number(f.approvalMinutes) };
+  return { name: f.name, agentId: f.agentId, workspaceId: f.workspaceId || null, prompt: f.prompt, schedule, enabled: f.kind !== 'manual' && f.enabled, missed: f.missed, approvals: f.approvals, approvalMinutes: Number(f.approvalMinutes), resume: f.resume };
 }
 
-function RoutineForm({ initial, advancedSchedule, canSchedule, routines, agents, workspaces, modes, connections, onCancel, onSave }) {
+function RoutineForm({ initial, canContinue, advancedSchedule, canSchedule, routines, agents, workspaces, modes, connections, onCancel, onSave }) {
   const [form, setForm] = useState(() => toForm(initial));
   const saved = extended(initial?.schedule.kind) ? initial.schedule : null;
   const [drafts, setDrafts] = useState(() => saved ? { [saved.kind]: saved } : {});
@@ -89,6 +89,8 @@ function RoutineForm({ initial, advancedSchedule, canSchedule, routines, agents,
       <label className="field"><span>If a scheduled run needs your approval or answer</span><Select label="Approvals" value={form.approvals} onPick={set('approvals')} options={[['pause', 'Wait for me'], ['stop', 'Deny it and pause the run']]} /></label>
     </>}
     {(manual || form.approvals === 'pause') && <label className="field"><span>Wait for an answer for at most</span><Select label="Longest wait" value={Number(form.approvalMinutes)} onPick={set('approvalMinutes')} options={WAITS.some(([m]) => m === Number(form.approvalMinutes)) ? WAITS : [[Number(form.approvalMinutes), count(form.approvalMinutes, 'minute')], ...WAITS]} /></label>}
+    {(canContinue || form.resume === 'continue') && <label className="field"><span>If a plan limit or a restart stops a run</span><Select label="Unfinished run" value={form.resume} onPick={set('resume')} options={[['review', 'Wait for me'], { id: 'continue', label: 'Continue by itself', detail: 'After the limit resets or Orin opens again. The agent first checks what it already did.' }]} /></label>}
+    {!canContinue && form.resume === 'continue' && <p className="hint warn">Continuing by itself needs Orin Pro. Until then, the run waits for you.</p>}
     {!manual && <label className="check"><input type="checkbox" disabled={locked && !initial?.enabled && !form.enabled} checked={form.enabled} onChange={field('enabled')} /> {locked ? 'On when advanced scheduling is available' : 'On (runs on its schedule)'}</label>}
     {error && <p className="hint warn" role="alert">{error}</p>}
     <div className="form-actions"><button className="btn" disabled={saving} onClick={onCancel}>Cancel</button><button className="btn primary" disabled={saving || !!invalid || !form.name.trim() || !form.prompt.trim() || !agent || !workspace} onClick={save}>Save routine</button></div>
@@ -150,7 +152,7 @@ export function Routines() {
     {state.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
     {readOnly && <p className="hint warn">Routines are read only in this version of Orin.</p>}
     {error && <p className="hint warn" role="alert">{error}</p>}
-    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agents={state.agents} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); await refresh().catch(e => setError(errorText(e))); }} />}
+    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agents={state.agents} canContinue={state.workflowRecovery} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); await refresh().catch(e => setError(errorText(e))); }} />}
     <ul className="rows agent-rows routine-rows">{state.routines.map(routine => {
       const why = problem(routine), manual = routine.schedule.kind === 'manual';
       const paused = extended(routine.schedule.kind) && !canSchedule;
@@ -171,7 +173,7 @@ export function Routines() {
     {recent.length ? <>
       <h3>Recent runs</h3>
       <ul className="rows agent-rows run-rows">{recent.map(e => <li className="row" key={e.id}>
-        <div className="row-main"><strong>{state.routines.find(r => r.id === e.source.id)?.name || 'Deleted routine'}</strong><span>{e.delegation ? `${e.agentName || state.agents.find(a => a.id === e.delegation.agentId)?.name || 'Agent'}${e.delegation.reportOf ? ' checks the results' : ''} · ` : ''}{when(e.startedAt || e.createdAt)} · {e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? summary({ ...e.trigger.event, kind: 'event' }) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand'}{e.reason ? ` · ${e.reason}` : e.state === 'queued' ? ' · Starts when its workspace and connection are free' : ''}</span></div>
+        <div className="row-main"><strong>{state.routines.find(r => r.id === e.source.id)?.name || 'Deleted routine'}</strong><span>{e.delegation ? `${e.agentName || state.agents.find(a => a.id === e.delegation.agentId)?.name || 'Agent'}${e.delegation.reportOf ? ' checks the results' : ''} · ` : ''}{when(e.startedAt || e.createdAt)} · {e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? summary({ ...e.trigger.event, kind: 'event' }) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand'}{e.reason ? ` · ${e.reason}` : ''}{e.state === 'paused' && e.resumeAt ? ` · Goes on: ${when(e.resumeAt)}` : ''}{e.reason ? '' : e.state === 'queued' ? ' · Starts when its workspace and connection are free' : ''}</span></div>
         <span className={`status ${e.state === 'completed' ? 'ok' : 'off'}`}><i />{STATES[e.state]}</span>
         {e.threadId && threads.some(t => t.id === e.threadId) ? <button className="btn sm" onClick={() => openThread(e.threadId)}>Open</button> : null}
         {state.workflowRecovery && !e.delegation && ['failed', 'interrupted'].includes(e.state) &&
@@ -180,7 +182,7 @@ export function Routines() {
           {e.threadId && threads.some(t => t.id === e.threadId) && <button className="btn sm" disabled={locked} onClick={() => recover(e, 'continue')}>Continue</button>}
           <button className="btn sm" disabled={locked} onClick={() => recover(e, 'retry')}>Retry</button>
         </>}
-        {e.state === 'paused' ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:resume', e.id))}>Resume</button> : null}
+        {e.state === 'paused' ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:resume', e.id))}>{e.resumeAt ? 'Resume now' : 'Resume'}</button> : null}
         {isOpen(e) ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:cancel', e.id))}>Cancel</button> : null}
       </li>)}</ul>
     </> : null}

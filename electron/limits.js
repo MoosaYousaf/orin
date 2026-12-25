@@ -23,7 +23,7 @@ function claude(info, previous, now) {
   const plan = 'Claude Code';
   if (!info) return { plan, ...unavailable('unknown', 'Plan usage shows after a Claude Code reply in Orin.') };
   const expiry = resetsAt => Math.min(now + EVENT_MS, resetsAt ?? Infinity);
-  if (info.status === 'rejected') return { plan, ...unavailable('exhausted', 'Claude Code reported a usage limit.'), expiresAt: expiry(seconds(info.resetsAt)) };
+  if (info.status === 'rejected') return { plan, ...unavailable('exhausted', 'Claude Code reported a usage limit.'), resetsAt: seconds(info.resetsAt), expiresAt: expiry(seconds(info.resetsAt)) };
   const reported = [];
   if (ALLOWED.includes(info.status) && CLAUDE_WINDOWS.has(info.rateLimitType) && fraction(info.utilization)) {
     reported.push({ id: info.rateLimitType, utilization: info.utilization, resetsAt: info.resetsAt });
@@ -142,6 +142,9 @@ class Limits {
     const previous = this.cache.get(cli);
     if (!reading.windows.length && (previous?.blocked || previous?.status === 'exhausted' || previous?.windows.some(w => w.used >= 90))) {
       reading.blocked = true;
+      // When the block can end. The numbers expire sooner than the plan window.
+      const full = previous.windows.filter(w => w.used >= 90);
+      reading.resetsAt ??= previous.resetsAt ?? (full.length && full.every(w => w.resetsAt) ? Math.max(...full.map(w => w.resetsAt)) : null);
     }
     // `windows` stays empty for a reading without current numbers, so the Overseer never counts `last` as plan room.
     if (reading.windows.length) this.keep(cli, { plan: reading.plan, windows: reading.windows, at: reading.at });

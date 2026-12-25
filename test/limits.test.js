@@ -60,7 +60,7 @@ test('limits: Claude usage comes from rate_limit_event messages of the running C
   assert.equal((await limits.get('claude')).status, 'exhausted');
   now += 61000;
   reading = await limits.get('claude');
-  assert.deepEqual([reading.status, reading.blocked], ['stale', true]);
+  assert.deepEqual([reading.status, reading.blocked, reading.resetsAt], ['stale', true, now - 1000], 'the block keeps the time when it ends');
   assert.ok(changes.length >= 6 && changes.every(([cli]) => cli === 'claude'));
 });
 

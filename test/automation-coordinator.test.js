@@ -705,3 +705,118 @@ test('coordinator: the Mac is needed only for open work or a schedule that can r
   s.automation.update('agents', a.id, { active: false });
   assert.equal(s.coordinator.needsMac(), false, 'its agent is off');
 });
+
+// A routine that goes on by itself (resume: 'continue') needs the recovery access.
+const HOUR = 60 * MIN;
+const alone = options => { const s = setup(options); s.coordinator.recovery = () => 'Check what already happened, then go on.'; return s; };
+
+test('unattended: a full plan waits for its reset, then the run starts by itself; without the setting it waits for the user', async () => {
+  let t = Date.now();
+  const s = alone({ now: () => t });
+  const a = s.agent();
+  const r = s.routine(a.id, { resume: 'continue' });
+  const reset = t + 2 * HOUR;
+  s.setReading({ status: 'available', windows: [{ id: 'five_hour', used: 95, resetsAt: reset }, { id: 'seven_day', used: 20, resetsAt: t + 90 * HOUR }] });
+  const run = s.coordinator.runNow(r.id);
+  await flush();
+  assert.deepEqual([s.log.get(run.id).state, s.log.get(run.id).resumeAt], ['paused', reset + MIN], 'only the full window counts');
+  assert.match(s.log.get(run.id).reason, /by itself/);
+  assert.equal(s.coordinator.needsMac(), true);
+  t = reset; s.coordinator.tick(); await flush();
+  assert.equal(s.log.get(run.id).state, 'paused', 'not before the margin');
+  t = reset + MIN; s.setReading({ status: 'stale', windows: [], blocked: true, resetsAt: reset });
+  s.coordinator.tick(); await flush();
+  assert.equal(s.log.get(run.id).state, 'running', 'a block without current numbers ends with its window');
+  assert.match(s.runner.started[0].text, /Run the tests/);
+  s.runner.end(s.log.get(run.id).threadId); await flush();
+
+  const waits = s.routine(a.id, { name: 'Waits' });
+  s.setReading({ status: 'available', windows: [{ id: 'five_hour', used: 95, resetsAt: t + HOUR }] });
+  const other = s.coordinator.runNow(waits.id);
+  await flush();
+  assert.deepEqual([s.log.get(other.id).state, s.log.get(other.id).resumeAt], ['paused', null]);
+  assert.equal(s.coordinator.needsMac(), false);
+});
+
+test('unattended: a run that hits its plan limit goes on in its conversation; another error still fails', async () => {
+  let t = Date.now();
+  const s = alone({ now: () => t });
+  const r = s.routine(s.agent().id, { resume: 'continue', approvals: 'stop', missed: 'once', schedule: { kind: 'daily', at: '02:00' } });
+  t += 48 * HOUR;
+  const [run] = s.coordinator.tick();
+  await flush();
+  const { threadId } = s.log.get(run.id);
+  s.setReading({ status: 'exhausted', windows: [], resetsAt: t + HOUR });
+  s.runner.end(threadId, { id: 'm1', parts: [], error: 'Usage limit reached' });
+  await flush(8);
+  assert.deepEqual([s.log.get(run.id).state, s.log.get(run.id).resumeAt], ['paused', t + HOUR + MIN]);
+  t += HOUR + MIN; s.setReading(null);
+  s.coordinator.tick(); await flush();
+  assert.deepEqual(s.runner.started.at(-1), { threadId, text: 'Check what already happened, then go on.' });
+  assert.equal(s.coordinator.decisionContext(threadId).unattended.policy, 'stop', 'nobody is there to answer');
+  s.runner.end(threadId, { id: 'm2', parts: [], error: 'Offline' });
+  await flush(8);
+  assert.equal(s.log.get(run.id).state, 'failed');
+  assert.equal(s.coordinator.active(r.id), false);
+});
+
+test('unattended: a cancel during the plan check wins', async () => {
+  const s = alone();
+  const run = s.coordinator.runNow(s.routine(s.agent().id, { resume: 'continue' }).id);
+  await flush();
+  let answer;
+  s.coordinator.limits.get = () => new Promise(resolve => { answer = resolve; });
+  s.runner.end(s.log.get(run.id).threadId, { id: 'm', parts: [], error: 'Usage limit reached' });
+  await flush();
+  s.coordinator.cancel(run.id);
+  answer({ status: 'exhausted', windows: [], resetsAt: Date.now() + HOUR });
+  await flush();
+  assert.equal(s.log.get(run.id).state, 'canceled');
+});
+
+test('unattended: work goes on after a restart, at most three times, and only with access', async () => {
+  let s = alone();
+  const r = s.routine(s.agent().id, { resume: 'continue' });
+  const run = s.coordinator.runNow(r.id);
+  await flush();
+  const thread = s.store.data.threads[0];
+  const again = () => { s.coordinator.close(); s = alone({ dir: s.dir }); s.store.data.threads.push(thread); s.coordinator.recover(); };
+  for (let i = 1; i <= 3; i++) {
+    again();
+    assert.equal(s.log.get(run.id).state, 'paused');
+    s.coordinator.tick(); await flush();
+    assert.deepEqual([s.log.get(run.id).state, s.log.get(run.id).restarts], ['running', i]);
+    assert.deepEqual(s.runner.started, [{ threadId: thread.id, text: 'Check what already happened, then go on.' }]);
+  }
+  again();
+  assert.equal(s.log.get(run.id).state, 'interrupted', 'a crash loop ends');
+
+  const free = alone();
+  const held = free.coordinator.runNow(free.routine(free.agent().id, { resume: 'continue' }).id);
+  await flush();
+  free.coordinator.close();
+  const next = setup({ dir: free.dir });
+  next.coordinator.recover(); next.coordinator.tick(); await flush();
+  assert.deepEqual([next.log.get(held.id).state, next.log.get(held.id).resumeAt, next.runner.started.length], ['paused', null, 0]);
+});
+
+test('unattended: a crash before the run began starts it from the top; a team keeps its other work', async () => {
+  const s = alone();
+  const lead = s.agent({ name: 'Lead' });
+  const r = s.routine(lead.id, { resume: 'continue' });
+  const { record } = s.coordinator.submit(r, { kind: 'manual' }, 'crash');
+  s.coordinator.add(record, 'crash@task-0', lead, { parent: record.id, depth: 1, task: 'Other work' });
+  s.log.update(record.id, { state: 'starting', attempts: 1 });
+  const next = alone({ dir: s.dir });
+  next.coordinator.recover();
+  assert.equal(next.log.byKey('crash@task-0').state, 'queued', 'the team was not stopped');
+  next.coordinator.cancel(next.log.byKey('crash@task-0').id);
+  assert.equal(next.log.get(record.id).state, 'canceled', 'a cancel still stops the whole team');
+
+  const one = alone();
+  const only = one.coordinator.submit(one.routine(one.agent().id, { resume: 'continue' }), { kind: 'manual' }, 'one').record;
+  one.log.update(only.id, { state: 'starting', attempts: 1 });
+  const back = alone({ dir: one.dir });
+  back.coordinator.recover(); back.coordinator.tick(); await flush();
+  assert.match(back.runner.started[0].text, /Run the tests/);
+});
