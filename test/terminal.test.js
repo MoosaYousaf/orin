@@ -14,6 +14,14 @@ function setup(t) {
   const prev = process.env.ORIN_TMUX_SOCKET;
   process.env.ORIN_TMUX_SOCKET = socket;
   const run = (...args) => execFileSync(tmux, ['-L', socket, ...args], { encoding: 'utf8' }).trim();
+  // kill-server returns before the server ends, and a client that starts in between attaches to the closing server.
+  const stop = () => {
+    run('kill-server');
+    for (let i = 0; i < 500; i++) {
+      try { execFileSync(tmux, ['-L', socket, 'list-sessions'], { stdio: 'ignore' }); } catch { return; }
+    }
+    throw new Error('The tmux server did not stop.');
+  };
   const cleanup = () => {
     try { execFileSync(tmux, ['-L', socket, 'kill-server'], { stdio: 'ignore' }); } catch {}
     fs.rmSync(path.join(process.env.TMUX_TMPDIR || os.tmpdir(), `tmux-${process.getuid()}`, socket), { force: true });
@@ -29,7 +37,7 @@ function setup(t) {
       const [left, top, width, height] = line.split(' ').map(Number);
       return { left, top, width, height };
     });
-  return { terminal: new Terminal(), run, panes, socket };
+  return { terminal: new Terminal(), run, stop, panes, socket };
 }
 
 const maybe = tmux ? test : test.skip;
@@ -165,8 +173,8 @@ test('terminal: each workspace folder has its own session name, also for folders
 });
 
 maybe('terminal: two workspaces open two sessions in their own folders, and a command reaches only its own', async t => {
-  const { terminal, run } = setup(t);
-  run('kill-server');
+  const { terminal, run, stop } = setup(t);
+  stop();
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orin-ws-')));
   t.after(() => { terminal.closeAll(); fs.rmSync(root, { recursive: true, force: true }); });
   const folders = ['app', 'app-two'].map(name => { const dir = path.join(root, name); fs.mkdirSync(dir); return dir; });

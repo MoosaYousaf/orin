@@ -197,7 +197,7 @@ The sidebar search filters all conversations (Chat and Code): titles match in th
 
 ## Model menus
 
-Each connection is a model family in the picker; a family closes and opens (saved in `localStorage`). Every ready family reloads: Claude Code from the models.dev catalog (`claudeModels`), Codex from `codex app-server`, Antigravity from the model option of an empty `agy acp` session (closed and deleted after), API connections from their `/models` endpoint. A family can be removed from the menu (`preferences.hiddenFamilies`, `models:hide-family`) and brought back with "Show N removed families". The connection stays: Settings lists it, and conversations that use it keep it; the conversation's own family always shows in its menu.
+Each connection is a model family in the picker. The rail on the left has one logo per connection, in the order subscription, API key, local. The list shows one family, and a search shows the matches of every family. `ProviderLogo.jsx` maps a preset to its logo in `provider-logos.mjs`; a preset without a logo shows its first letter. The panel uses the `--glass-*` tokens. Every ready family reloads: Claude Code from the models.dev catalog (`claudeModels`), Codex from `codex app-server`, Antigravity from the model option of an empty `agy acp` session (closed and deleted after), API connections from their `/models` endpoint. A family can be removed from the menu (`preferences.hiddenFamilies`, `models:hide-family`) and brought back with "Show N removed families". The connection stays: Settings lists it, and conversations that use it keep it; the conversation's own family always shows in its menu.
 
 ## Voice input
 

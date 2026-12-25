@@ -1,7 +1,8 @@
 /* Orin design tokens.
    Monochrome: true black and white carry everything. The "accent" is the strongest contrast of the theme (white on
    black, black on white). It is reserved for the primary action, the live state, selection, and the mark.
-   Color appears only for meaning: danger, success, warning, and code.
+   Color appears only for meaning: danger, success, warning, code, and the logo of a model provider.
+   The glass tokens are the soft frosted panel of the model picker. test/styles.test.js checks its text too.
    Text colors keep 4.5:1 on every surface they are used on, and field borders keep 3:1 (WCAG 2.2 AA); test/styles.test.js
    computes both.
    Dark is the default. Settings → General can choose Dark, Light, or System through nativeTheme. */
@@ -32,6 +33,13 @@
   --warning: #8a5600;
   --shadow: 0 1px 2px rgba(15, 20, 25, .05), 0 8px 28px rgba(15, 20, 25, .08);
   --pop-shadow: 0 2px 6px rgba(15, 20, 25, .06), 0 18px 50px rgba(15, 20, 25, .16);
+  --glass-top: rgba(246, 240, 248, .93);
+  --glass-bottom: rgba(229, 238, 245, .95);
+  --glass-tint: rgba(243, 196, 217, .55);
+  --glass-line: rgba(40, 44, 70, .13);
+  --glass-hover: rgba(255, 255, 255, .62);
+  --glass-text: #1d1f2b;
+  --glass-text-2: #474c5c;
   --radius: 12px;
   --ease: cubic-bezier(.2, 0, 0, 1);
   --spring: cubic-bezier(.34, 1.4, .64, 1);
@@ -69,6 +77,13 @@
     --warning: #ffad1f;
     --shadow: 0 0 0 1px rgba(255, 255, 255, .02), 0 8px 28px rgba(0, 0, 0, .6);
     --pop-shadow: 0 0 0 1px rgba(255, 255, 255, .04), 0 20px 60px rgba(0, 0, 0, .8);
+    --glass-top: rgba(50, 47, 67, .95);
+    --glass-bottom: rgba(42, 53, 63, .96);
+    --glass-tint: rgba(112, 60, 88, .5);
+    --glass-line: rgba(255, 255, 255, .15);
+    --glass-hover: rgba(255, 255, 255, .11);
+    --glass-text: #ffffff;
+    --glass-text-2: #d5d7e0;
   }
 }
 /* Scroll bars: a thin thumb with no track. macOS keeps them as overlays (no gutter), so hovering no longer shows a grey band. */
@@ -439,16 +454,59 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .pick-search { display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 42px; border-bottom: 1px solid var(--border); color: var(--text-3); }
 .pick-search input { flex: 1; border: 0; background: transparent; color: var(--text); }
 .pick-scroll { overflow-y: auto; padding: 6px; }
-.pick-route + .pick-route { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
-.pick-route-label { font-size: 10.5px; font-weight: 650; color: var(--text-3); text-transform: uppercase; letter-spacing: .07em; padding: 6px 8px 2px; }
 .pick-group-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 3px; font-size: 12px; font-weight: 600; color: var(--text-2); }
 .pick-item { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px 4px 16px; border-radius: 7px; text-align: left; }
 .pick-item:hover:not(:disabled) { background: var(--hover); }
 .pick-item.selected { color: var(--accent); }
 .pick-item.muted { color: var(--text-3); }
 .pick-label { font-weight: 500; }
-.pick-id { font-family: var(--mono); font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-check { margin-left: auto; flex: none; }
+/* The model picker: a frosted panel with a rail of provider logos and the models of one provider. */
+.model-pop { --text: var(--glass-text); --text-2: var(--glass-text-2); --text-3: var(--glass-text-2); --border: var(--glass-line); --hover: var(--glass-hover); --accent: var(--glass-text);
+  width: min(432px, calc(100vw - 16px)); height: 500px; display: grid; grid-template-columns: 60px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); border-color: var(--glass-line); border-radius: 20px;
+  background: radial-gradient(110% 60% at 78% 0%, var(--glass-tint), transparent 72%), linear-gradient(172deg, var(--glass-top), var(--glass-bottom) 78%); backdrop-filter: blur(28px) saturate(1.5); }
+.pick-rail { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-right: 1px solid var(--border); overflow-y: auto; scrollbar-width: none; }
+.pick-route { display: grid; gap: 4px; }
+.pick-route + .pick-route { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 8px; }
+.pick-family { position: relative; flex: none; width: 43px; height: 43px; display: grid; place-items: center; border-radius: 13px; color: var(--text); transition: background var(--fast); }
+.pick-family:hover, .pick-family[aria-pressed="true"] { background: var(--hover); }
+.pick-family.off .logo { opacity: .4; }
+.pick-family-key { position: absolute; right: 5px; bottom: 5px; color: var(--text); }
+.pick-connect { margin-top: auto; color: var(--text-2); }
+.pick-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.model-pop .pick-search { flex: none; height: 56px; gap: 12px; padding: 0 20px; color: var(--text); }
+.model-pop .pick-search input { font-size: 15px; font-weight: 500; }
+.model-pop .pick-search input::placeholder { color: var(--text-2); }
+.model-pop .pick-scroll { flex: 1; min-height: 0; padding: 8px; }
+.model-pop .pick-group + .pick-group { margin-top: 10px; }
+.model-pop .pick-group-head { justify-content: flex-start; gap: 10px; height: 40px; padding: 0 4px 0 12px; font-size: 15px; font-weight: 400; color: var(--text-2); }
+.pick-group-name { flex: none; font-weight: 650; color: var(--text); }
+.pick-group-by { min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-pop .pick-group-actions { margin-left: auto; }
+.model-pop .pick-item { min-height: 40px; padding: 4px 12px 4px 42px; border-radius: 12px; font-size: 15px; }
+.model-pop .pick-item .pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-pop .pick-item.selected .pick-label { font-weight: 650; }
+.model-pop .pick-item:is(.older, .pick-more) { color: var(--text-2); }
+.pick-end { flex: none; display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+.pick-tag { font-size: 12px; font-weight: 550; color: var(--text-2); }
+.pick-add { opacity: 0; }
+.pick-item:is(:hover, :focus-visible):not(:disabled) .pick-add { opacity: 1; }
+.model-pop .pick-note { padding: 4px 14px 8px 42px; font-size: 13px; line-height: 1.45; }
+.pick-group ~ .pick-none { display: none; }
+.model-pop .pick-foot { flex: none; padding: 0 20px; border-radius: 0; }
+@media (prefers-reduced-transparency: reduce) { .model-pop { background: var(--raised); backdrop-filter: none; } }
+
+/* Provider logos: the color identifies the provider. Each one keeps 3:1 on the panel in both themes. */
+.logo { flex: none; }
+.logo-letter { display: grid; place-items: center; font-size: 13px; font-weight: 700; border-radius: 6px; border: 1.5px solid currentColor; }
+.logo-claude { color: light-dark(#c2572f, #ff9d75); }
+.logo-openai { color: light-dark(#0b8062, #6fe0a8); }
+.logo-gemini, .logo-antigravity { color: light-dark(#1f6fd6, #7fdcff); }
+.logo-deepseek { color: light-dark(#3d5af0, #9dbdff); }
+.logo-mistral { color: light-dark(#c74a06, #ffa564); }
+.logo-groq { color: light-dark(#cf3a1c, #ffa08a); }
+.logo-lmstudio { color: light-dark(#5b48d9, #c0b5ff); }
+
 .option-pop { width: auto; min-width: max(180px, var(--anchor, 0px)); max-width: min(420px, calc(100vw - 16px)); max-height: none; }
 .option-pop.wide { width: 300px; }
 .composer-row .option-pop.start { left: 0; right: auto; }
@@ -661,6 +719,7 @@ body:is(.resizing,.resizing-rows) iframe { pointer-events: none; }
 .popover[popover] { position: fixed; inset: auto; color: inherit; margin: 0; max-width: calc(100vw - 16px); overflow: auto; }
 .picker-pop[popover] { padding: 0; }
 .composer-row .picker-pop[popover] { right: auto; }
+.model-pop.picker-pop[popover] { color: var(--text); overflow: hidden; }
 
 .pane-divider { -webkit-app-region: no-drag; touch-action: none; min-height: 0; padding: 0; border: none; position: absolute; z-index: 3; }
 .pane-divider[data-axis=col] { cursor: col-resize; background: linear-gradient(var(--border), var(--border)) center / 1px 100% no-repeat; }
@@ -797,15 +856,13 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 @media (prefers-reduced-motion: reduce) { .btn, .icon-btn, .send, .thread-row { transform: none !important; } }
 
 /* Overseer */
-.overseer-item { align-items: flex-start; border-bottom: 1px solid var(--border); border-radius: 0; margin-bottom: 4px; padding-bottom: 9px; }
-.overseer-item .pick-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; }
+.model-pop .overseer-item { flex: none; gap: 10px; min-height: 56px; padding: 8px 20px; border-top: 1px solid var(--border); border-radius: 0; }
+.overseer-item .mark { flex: none; }
+.overseer-item .option-detail { white-space: normal; }
 .msg-route { color: var(--text-3); }
 .overseer-models { display: grid; gap: 2px; margin-top: 6px; }
 
-.pick-more { color: var(--text-2); }
 .pick-more-count { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
-.pick-older .pick-item { padding-left: 26px; }
-.pick-new { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 1px 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); }
 
 /* Local models */
 .bar { height: 4px; border-radius: 999px; background: var(--border-strong); overflow: hidden; margin-top: 5px; }
@@ -886,8 +943,6 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 ::highlight(orin-sidebar-search) { background: var(--accent-soft); color: var(--text); text-decoration: underline; }
 
 /* Model families open and close, and a family can be removed from the menu. */
-.pick-group-toggle { display: inline-flex; align-items: center; gap: 4px; color: inherit; font: inherit; padding: 0; }
-.pick-group-toggle:disabled { opacity: 1; cursor: default; }
 .pick-group-actions { display: inline-flex; align-items: center; gap: 2px; }
 .pick-remove { opacity: 0; }
 .pick-group:hover .pick-remove, .pick-remove:focus-visible { opacity: 1; }

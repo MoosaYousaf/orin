@@ -82,3 +82,22 @@ for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme}
   for (const name of ['field', 'accent']) check(name, rgba(t[name]), plain.filter(([where]) => ['bg', 'surface', 'raised'].includes(where)), 3);
   assert.deepEqual(low, []);
 });
+
+// The model picker is translucent, so its text and logos must also be readable over pure black and pure white content.
+const LOGO = /^\.logo-[\w, .-]+$/;
+for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme} text and provider logos have enough contrast on the glass panel`, () => {
+  const surfaces = [];
+  for (const behind of ['#000000', '#ffffff']) for (const end of ['glass-top', 'glass-bottom']) for (const tint of end === 'glass-top' ? [false, true] : [false]) {
+    const base = over(t[end], rgba(behind)), panel = tint ? over(t['glass-tint'], base) : base;
+    const where = `${end}${tint ? ' with tint' : ''} over ${behind}`;
+    surfaces.push([where, panel], [`hover on ${where}`, over(t['glass-hover'], panel)]);
+  }
+  const low = [];
+  const check = (name, color, least) => { for (const [where, surface] of surfaces) { const ratio = contrast(rgba(color), surface); if (ratio < least) low.push(`${name} on ${where}: ${ratio.toFixed(2)}`); } };
+  check('glass-text', t['glass-text'], 4.5);
+  check('glass-text-2', t['glass-text-2'], 4.5);
+  const logos = rules.filter(r => LOGO.test(r.selector) && r.body.includes('light-dark('));
+  assert.ok(logos.length >= 5);
+  for (const r of logos) check(r.selector, r.body.match(/light-dark\((#\w{6}), (#\w{6})\)/)[theme === 'light' ? 1 : 2], 3);
+  assert.deepEqual(low, []);
+});

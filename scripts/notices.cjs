@@ -9,6 +9,7 @@ for (const file of ['LICENSE', 'LICENSES.chromium.html']) {
   fs.copyFileSync('node_modules/electron/dist/' + file, path.join(dest, 'Electron-' + file));
 }
 fs.copyFileSync('dist/renderer/renderer-licenses.md', path.join(dest, 'Renderer.md'));
+fs.copyFileSync('build/lobehub-icons-LICENSE.txt', path.join(dest, 'Provider-logos.txt'));
 const entries = [];
 for (const [dir, pkg] of Object.entries(require('../package-lock.json').packages)) {
   if (!dir || pkg.dev || !fs.existsSync(dir)) continue;

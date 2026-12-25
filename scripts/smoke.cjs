@@ -1072,27 +1072,46 @@ app.whenReady().then(async () => {
     await click(win, '.new-chat');
     await until(win, `!!document.querySelector('.composer textarea')`, 'composer renders');
     await click(win, '.chip[title="Choose a model"]');
-    await until(win, `!!document.querySelector('.picker-pop .pick-route-label')`, 'model picker opens');
+    await until(win, `document.querySelectorAll('.picker-pop .pick-family .logo').length > 1 && document.querySelectorAll('.picker-pop .pick-group').length === 1 && document.querySelector('.picker-pop .pick-family[aria-pressed="true"]').getAttribute('aria-label') === document.querySelector('.picker-pop .pick-group-name').textContent`, 'model picker opens on the provider of the conversation');
     await shot(win, '2-picker');
-    // A model family closes and opens; a family can be removed from the menu and brought back.
-    await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-group-toggle').click()`);
-    await until(win, `document.querySelector('.picker-pop .pick-group-toggle').getAttribute('aria-expanded') === 'false' && !document.querySelector('.picker-pop .pick-group').querySelector('.pick-item')`, 'a model family closes');
-    await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-group-toggle').click()`);
-    await until(win, `document.querySelector('.picker-pop .pick-group-toggle').getAttribute('aria-expanded') === 'true'`, 'a model family opens again');
-    const removed = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.picker-pop .pick-remove'); const name = b.closest('.pick-group').querySelector('.pick-group-toggle span').textContent; b.click(); return name; })()`);
-    await until(win, `document.querySelector('.picker-pop .pick-restore')?.textContent === 'Show 1 removed family' && ![...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'a model family is removed from the menu');
+    // A logo shows its models, a search looks in all providers, and the arrow keys move between the rail and the list.
+    const inPicker = code => win.webContents.executeJavaScript(`(() => { const pop = document.querySelector('.picker-pop'); ${code} })()`);
+    const other = () => inPicker(`const b = pop.querySelector('.pick-family[aria-pressed="false"]'); b.click(); return b.getAttribute('aria-label');`);
+    const shownFamily = name => `document.querySelector('.picker-pop .pick-group-name')?.textContent === ${JSON.stringify(name)}`;
+    const second = await other();
+    await until(win, `${shownFamily(second)} && document.querySelector('.picker-pop .pick-family[aria-pressed="true"]').getAttribute('aria-label') === ${JSON.stringify(second)}`, 'a provider logo shows the models of that provider');
+    await shot(win, '2-picker-provider');
+    await inPicker(`const input = pop.querySelector('.pick-search input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'o'); input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();`);
+    await until(win, `document.querySelectorAll('.picker-pop .pick-group').length > 1 && !document.querySelector('.picker-pop .pick-family[aria-pressed="true"]')`, 'a model search looks in every provider');
+    await shot(win, '2-picker-search');
+    await inPicker(`pop.querySelector('.pick-family').click(); pop.querySelector('.pick-family').focus();`);
+    await until(win, `document.querySelector('.picker-pop .pick-search input').value === '' && document.querySelectorAll('.picker-pop .pick-group').length === 1`, 'a provider logo clears the search');
+    for (const [keyCode, target] of [['Right', '.pick-item'], ['Left', '.pick-family[aria-pressed="true"]']]) {
+      for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode });
+      await until(win, `!!document.activeElement?.matches(${JSON.stringify(target)})`, `${keyCode} moves between the providers and the models`);
+    }
+    // A model family can be removed from the menu and brought back.
+    const removeFamily = async () => {
+      const name = await inPicker(`const b = pop.querySelectorAll('.pick-family')[1]; b.click(); return b.getAttribute('aria-label');`);
+      await until(win, `${shownFamily(name)} && !!document.querySelector('.picker-pop .pick-remove')`, 'a family that is not in use can be removed');
+      await inPicker(`pop.querySelector('.pick-remove').click();`);
+      return name;
+    };
+    const inRail = name => `!!document.querySelector('.picker-pop .pick-family[aria-label=${JSON.stringify(name)}]')`;
+    const removed = await removeFamily();
+    await until(win, `document.querySelector('.picker-pop .pick-restore')?.textContent === 'Show 1 removed family' && !${inRail(removed)}`, 'a model family is removed from the menu');
     await win.webContents.executeJavaScript(`document.querySelector('.picker-pop .pick-restore').click()`);
-    await until(win, `!document.querySelector('.picker-pop .pick-restore') && [...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removed)})`, 'removed families come back');
-    const removedAgain = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.picker-pop .pick-remove'); const name = b.closest('.pick-group').querySelector('.pick-group-toggle span').textContent; b.click(); return name; })()`);
+    await until(win, `!document.querySelector('.picker-pop .pick-restore') && ${inRail(removed)}`, 'removed families come back');
+    const removedAgain = await removeFamily();
     await until(win, `!!document.querySelector('.picker-pop .pick-restore')`, 'a family is removed for Settings');
-    await clickText(win, '.picker-pop .pick-foot', 'Add API keys or local models');
+    await click(win, '.picker-pop .pick-connect');
     await until(win, `document.querySelector('.settings .removed-families .row')?.textContent.includes(${JSON.stringify(removedAgain)})`, 'Settings lists the removed model family');
     await click(win, '.settings .removed-families .row .btn');
     await until(win, `!document.querySelector('.settings .removed-families .row')`, 'Settings restores one model family');
     await click(win, '.settings-close');
     await until(win, `!document.querySelector('.settings')`, 'Settings closes after restoring a family');
     await click(win, '.chip[title="Choose a model"]');
-    await until(win, `[...document.querySelectorAll('.picker-pop .pick-group-toggle span')].some(e => e.textContent === ${JSON.stringify(removedAgain)})`, 'restored family returns to the model menu');
+    await until(win, inRail(removedAgain), 'restored family returns to the model menu');
     // Overseer: one item at the top of the model menu in a code conversation. It turns on the planner run on the chosen
     // model: the chip and the placeholder name it, the header gets the run panel, and a model that can plan keeps it on.
     await click(win, '.picker-pop .overseer-item');
