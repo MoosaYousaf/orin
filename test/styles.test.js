@@ -31,7 +31,7 @@ test('styles: a focus ring never changes the shape of the element it marks', () 
 
 // One ring for the whole app, for keyboard use. Chromium matches :focus-visible on a text field also after a mouse
 // click, so a text field shows its caret and no ring. A component adds no focus border, ring, or glow of its own.
-const FOCUS = [':focus-visible, .thread-row:has(> .thread-title:focus-visible)', ':is(.btn.primary, .send, a):focus-visible', ':is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, [tabindex="-1"], .thread-title):focus-visible'];
+const FOCUS = [':focus-visible, .thread-row:has(> .thread-title:focus-visible)', ':is(.btn.primary, .send, a):focus-visible', ':is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, dialog, [tabindex="-1"], .thread-title):focus-visible'];
 const focusLooks = list => list.filter(r => /:focus(-visible|-within)?\b/.test(r.selector) && !/::?(before|after)/.test(r.selector)
   && /(^|;)\s*(outline|border|box-shadow)[\w-]*\s*:/.test(r.body) || /(^|;)\s*outline\s*:\s*(0|none)\b/.test(r.body)).map(r => r.selector);
 test('styles: one focus ring for the whole app, and none on a text field', () => {
@@ -76,6 +76,9 @@ for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme}
   const low = [];
   const check = (name, color, surfaces, least) => { for (const [where, surface] of surfaces) { const ratio = contrast(color, surface); if (ratio < least) low.push(`${name} on ${where}: ${ratio.toFixed(2)}`); } };
   for (const name of ['text', 'text-2', 'text-3', 'danger', 'success', 'warning']) check(name, rgba(t[name]), [...plain, ...layered], 4.5);
+  // The wash lies under the text of the sidebar and the conversation.
+  const washed = ['bg', 'sidebar'].flatMap(name => { const base = over(t.wash, rgba(t[name])); return [[`wash on ${name}`, base], [`selected on wash on ${name}`, over(t.selected, base)]]; });
+  for (const name of ['text', 'text-2', 'text-3']) check(name, rgba(t[name]), washed, 4.5);
   check('danger', rgba(t.danger), [['its own tint', over(`rgba(${rgba(t.danger)}, .08)`, rgba(t.bg))]], 4.5);
   check('on-accent', rgba(t['on-accent']), [['accent', rgba(t.accent)], ['accent-hover', rgba(t['accent-hover'])]], 4.5);
   check('white', [255, 255, 255], [['danger-fill', rgba(t['danger-fill'])]], 4.5);
@@ -96,8 +99,17 @@ for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme}
   const check = (name, color, least) => { for (const [where, surface] of surfaces) { const ratio = contrast(rgba(color), surface); if (ratio < least) low.push(`${name} on ${where}: ${ratio.toFixed(2)}`); } };
   check('glass-text', t['glass-text'], 4.5);
   check('glass-text-2', t['glass-text-2'], 4.5);
+  check('glass-danger', t['glass-danger'], 4.5);
   const logos = rules.filter(r => LOGO.test(r.selector) && r.body.includes('light-dark('));
   assert.ok(logos.length >= 5);
   for (const r of logos) check(r.selector, r.body.match(/light-dark\((#\w{6}), (#\w{6})\)/)[theme === 'light' ? 1 : 2], 3);
   assert.deepEqual(low, []);
+});
+
+// A later rule with its own background would hide the glass, and the text colors inside are chosen for glass.
+test('styles: a frosted panel has no other background', () => {
+  const glass = rules.find(r => /var\(--glass-tint\)/.test(r.body)), names = glass.selector.match(/\.[\w-]+/g);
+  assert.ok(names.includes('.menu'));
+  const bad = rules.filter(r => r.selector !== glass.selector && names.some(name => r.selector.split(',').some(s => s.trim() === name)) && /(^|;)\s*background/.test(r.body));
+  assert.deepEqual(bad.map(r => r.selector), []);
 });

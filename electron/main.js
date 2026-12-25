@@ -163,7 +163,7 @@ function createWindow() {
   const bounds = first ? desktop.restoreBounds(saved, screen.getAllDisplays()) : {};
   const win = new BrowserWindow({
     width: 1360, height: 880, ...bounds, minWidth: 860, minHeight: 560,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1d26' : '#faf8fb',
     titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 },
     // plugins: Chromium's PDF viewer, for PDFs in the file viewer.
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, plugins: true }
@@ -1314,7 +1314,7 @@ app.on('before-quit', event => {
     if ((win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) !== 0) { event.preventDefault(); return; }
     quitConfirmed = true;
   }
-  // Routine executions that still run are saved as interrupted; nothing restarts them at the next launch.
+  // Routine executions that still run are saved as interrupted, or wait for the next launch (Coordinator.park).
   coordinator?.close();
   // Live approvals and questions end with their default answer (deny, or skipped). None is saved for the next launch.
   decisions?.close('shutdown');

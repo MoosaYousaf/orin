@@ -371,7 +371,7 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`document.querySelector('.usage-card').style.display = 'flex'`);
     await shot(win, '1a-usage');
     await click(win, '.composer-row [data-picker="Access mode"]');
-    await until(win, `(() => { const pop = document.querySelector('.option-pop'); if (!pop) return false; const probe = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'background: var(--raised)' })); const raised = getComputedStyle(probe).backgroundColor; probe.remove(); const r = pop.getBoundingClientRect(), s = pop.querySelector('.pick-scroll'); window.__pick = { n: pop.querySelectorAll('.option-item').length, sh: s.scrollHeight, ch: s.clientHeight, top: r.top, bg: getComputedStyle(pop).backgroundColor, raised }; return window.__pick.n >= 4 && s.scrollHeight <= s.clientHeight + 1 && r.top >= 0 && window.__pick.bg === raised; })()`, 'access picker is themed and shows every mode without scrolling');
+    await until(win, `(() => { const pop = document.querySelector('.option-pop'); if (!pop) return false; const probe = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'background: var(--glass-bottom)' })); const raised = getComputedStyle(probe).backgroundColor; probe.remove(); const r = pop.getBoundingClientRect(), s = pop.querySelector('.pick-scroll'); window.__pick = { n: pop.querySelectorAll('.option-item').length, sh: s.scrollHeight, ch: s.clientHeight, top: r.top, bg: getComputedStyle(pop).backgroundColor, raised }; return window.__pick.n >= 4 && s.scrollHeight <= s.clientHeight + 1 && r.top >= 0 && window.__pick.bg === raised; })()`, 'access picker is themed and shows every mode without scrolling');
     await shot(win, '1a-access');
     await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
     await click(win, '.composer-row [data-picker="Effort"]');
@@ -1195,9 +1195,9 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.settings .segmented')][0] && [...document.querySelectorAll('.settings .segmented')][0].textContent === 'DarkLightSystem' && !document.querySelector('.palette')`, 'appearance has dark, light, and system and no palettes');
     await until(win, `[...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Overseer') && [...document.querySelectorAll('.settings h3')].some(h => h.textContent === 'Engineers') && !document.querySelector('.settings').textContent.includes('Haiku 5.5 + rules') && document.querySelectorAll('.overseer-models .check').length > 0 && [...document.querySelectorAll('.settings label.check')].some(l => l.textContent.trim() === 'Allow CLI engineers when plan usage is unknown' && !l.querySelector('input').checked)`, 'Overseer settings list the engineer models, with no router choice, and unknown plan usage is off');
     await clickText(win, '.settings .segmented button', 'Dark');
-    await until(win, `getComputedStyle(document.body).backgroundColor === 'rgb(0, 0, 0)'`, 'dark theme is true black');
+    await until(win, `getComputedStyle(document.body).backgroundColor === 'rgb(28, 29, 38)'`, 'dark theme is soft slate');
     await clickText(win, '.settings .segmented button', 'Light');
-    await until(win, `getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)'`, 'light theme is white');
+    await until(win, `getComputedStyle(document.body).backgroundColor === 'rgb(250, 248, 251)'`, 'light theme is soft white');
     await shot(win, '5-theme');
     await until(win, `[...document.querySelectorAll('.settings .shortcut-row')].map(r => r.textContent).join('|').match(/Show Orin from any app.*⌥ Space.*\\|Orin 0\\.\\d+\\.\\d+.*Check now/) !== null`, 'desktop settings show the shortcut and the version');
     await until(win, `document.querySelector('.voice-language .select-btn')?.textContent.trim() === 'English' && !document.querySelector('.settings .hint.warn')`, 'voice settings show the language and a ready helper');

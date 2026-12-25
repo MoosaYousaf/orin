@@ -114,8 +114,8 @@ class Terminal {
         'pane-border-indicators': ['colour']
       };
       const colors = {
-        'pane-border-style': dark ? 'fg=#202327' : 'fg=#eceff1',
-        'pane-active-border-style': dark ? 'fg=#2f3336' : 'fg=#cfd9de',
+        'pane-border-style': dark ? 'fg=#32343f' : 'fg=#e7e3ec',
+        'pane-active-border-style': dark ? 'fg=#454857' : 'fg=#d2cddb',
         'pane-border-indicators': 'off'
       };
       const windows = await tmuxCmd('list-windows', '-t', target, '-F', '#{window_id} #{window_linked}');

@@ -136,14 +136,14 @@ maybe('terminal: borders follow theme and preserve other sessions, hooks and ove
   run('set-hook', '-t', SESSION, 'after-new-window[2]', 'set -w @custom yes');
   const border = target => run('show-options', '-wv', '-t', target, 'pane-border-style');
   await terminal.borders(true);
-  assert.equal(border('orin:'), 'fg=#202327');
+  assert.equal(border('orin:'), 'fg=#32343f');
   run('new-window', '-t', 'orin:');
-  assert.equal(border('orin:'), 'fg=#202327');
+  assert.equal(border('orin:'), 'fg=#32343f');
   assert.equal(run('show-options', '-wv', '-t', 'orin:', '@custom'), 'yes');
   run('set', '-w', '-t', 'orin:', 'pane-border-style', 'fg=blue');
   await terminal.borders(false);
   assert.equal(border('orin:'), 'fg=blue');
-  assert.equal(border('orin:0'), 'fg=#eceff1');
+  assert.equal(border('orin:0'), 'fg=#e7e3ec');
   assert.equal(border('other:'), '');
 });
 
