@@ -87,7 +87,7 @@ function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdit
     return { invoke, dispose, advancedSchedule, recovery, orchestration, snapshot: () => ({ ...policy.snapshot(), settingsPages: [...entries.pages] }) };
   } catch {
     dispose();
-    console.warn('Orin extensions unavailable. Starting with Free features.');
+    console.warn('Orchestaff extensions unavailable. Starting with Free features.');
     const fallback = createPolicy('community');
     return { invoke, dispose, advancedSchedule: () => null, recovery: () => null, orchestration: () => null, snapshot: () => ({ ...fallback.snapshot(), settingsPages: [] }) };
   }

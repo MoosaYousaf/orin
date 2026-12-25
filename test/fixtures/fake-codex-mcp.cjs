@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Acts as `codex app-server` with Orin connectors: reads `-c mcp_servers.<name>.<field>=<value>` overrides, starts
+// Acts as `codex app-server` with Orchestaff connectors: reads `-c mcp_servers.<name>.<field>=<value>` overrides, starts
 // each stdio server as Codex does (only PATH, HOME, and the env_vars it names), calls read_note, and replies with the result.
 const path = require('node:path');
 const { Client } = require(path.join(process.env.FAKE_CODEX_ROOT, 'node_modules/@modelcontextprotocol/sdk/dist/cjs/client/index.js'));

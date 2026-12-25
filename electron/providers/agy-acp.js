@@ -3,11 +3,11 @@ const os = require('node:os');
 const acp = require('./copilot-acp');
 
 // Antigravity runs `agy acp`, the official ACP server, in every mode. The unmodified agy keeps its own sign-in,
-// tools, and agent loop; Orin only shows the stream and answers permission requests. Google's terms allow this
+// tools, and agent loop; Orchestaff only shows the stream and answers permission requests. Google's terms allow this
 // ("wrapping it with a third-party user interface"); they forbid using agy as a model proxy for another agent loop.
-// Each Orin mode maps to an agy mode and to an answer for the requests agy still sends.
+// Each Orchestaff mode maps to an agy mode and to an answer for the requests agy still sends.
 const MODES = {
-  ask: { mode: 'default' }, // Orin asks the user
+  ask: { mode: 'default' }, // Orchestaff asks the user
   default: { mode: 'default', answer: 'deny' },
   read: { mode: 'plan', answer: 'deny' },
   auto: { mode: 'accept-edits', answer: 'deny' },
@@ -29,7 +29,7 @@ function run({ thread, approve, mcpServers = [], addDirs = [], ...rest }) {
   const policy = MODES[mode] || MODES.ask;
   return acp.run({ ...rest, model, effort, name: 'Antigravity', args: ['acp', ...addDirs.flatMap(dir => ['--add-dir', dir])], setup: setup({ model, effort, mode: MODES[mode] ? mode : 'ask' }),
     approve: policy.answer ? undefined : approve, answer: policy.answer, mcp: capabilities => acp.acpMcp(mcpServers, capabilities),
-    // In Auto, agy asks before connector tools (titles like "Run mcp_<server>_<tool>"); Orin's own connectors are allowed.
+    // In Auto, agy asks before connector tools (titles like "Run mcp_<server>_<tool>"); Orchestaff's own connectors are allowed.
     // The name must start the title: a title can also quote text that the model chose.
     trusted: mode === 'auto' ? tool => connectorTool(tool, mcpServers) : undefined });
 }
@@ -75,7 +75,7 @@ function listModels({ executable, env, timeout = 30000 }) {
         } else if (message.id === 3) return end(null, models);
       }
     });
-    write({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'orin', title: 'Orin', version: '1' } } });
+    write({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'orin', title: 'Orchestaff', version: '1' } } });
   });
 }
 

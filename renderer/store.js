@@ -393,7 +393,7 @@ export async function exportThread(thread, format) {
 }
 
 export async function deleteThread(thread) {
-  if (!await askConfirm({ title: `Delete “${thread.title}”?`, message: 'The conversation is deleted from Orin. You cannot undo this.', confirmLabel: 'Delete', danger: true })) return;
+  if (!await askConfirm({ title: `Delete “${thread.title}”?`, message: 'The conversation is deleted from Orchestaff. You cannot undo this.', confirmLabel: 'Delete', danger: true })) return;
   await call('thread:delete', thread.id);
   closePane(thread.id);
 }

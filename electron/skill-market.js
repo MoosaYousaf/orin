@@ -217,7 +217,7 @@ class SkillMarket {
       } catch {}
     }
     const response = await this.fetch('https://api.github.com/' + endpoint, {
-      headers: { 'user-agent': 'Orin', accept: 'application/vnd.github+json' },
+      headers: { 'user-agent': 'Orchestaff', accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
     if (response.status === 403 || response.status === 429) {
@@ -235,7 +235,7 @@ class SkillMarket {
     try {
       const url = `https://raw.githubusercontent.com/${repo}/${sha}/${encodePath(filePath)}`;
       const response = await this.fetch(url, {
-        headers: { range: `bytes=0-${MAX_FRONTMATTER_BYTES - 1}`, 'user-agent': 'Orin' },
+        headers: { range: `bytes=0-${MAX_FRONTMATTER_BYTES - 1}`, 'user-agent': 'Orchestaff' },
         redirect: 'error',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
@@ -415,7 +415,7 @@ class SkillMarket {
     let payload;
     try {
       const response = await this.fetch(`https://skills.sh/api/search?q=${encodeURIComponent(trimmed)}`, {
-        headers: { 'user-agent': 'Orin' },
+        headers: { 'user-agent': 'Orchestaff' },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
       if (!response.ok) throw new Error('bad status');
@@ -608,7 +608,7 @@ class SkillMarket {
       if (typeof e?.path !== 'string') continue;
       if (prefix && !e.path.startsWith(prefix)) continue;
       if (e.type === 'commit' || String(e.mode) === '120000') {
-        throw new Error('This skill folder has links or submodules. Orin cannot install it.');
+        throw new Error('This skill folder has links or submodules. Orchestaff cannot install it.');
       }
       if (e.type === 'blob') {
         out.push({ path: prefix ? e.path.slice(prefix.length) : e.path, size: Number(e.size) || 0 });

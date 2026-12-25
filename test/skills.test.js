@@ -86,7 +86,7 @@ test('skills: the library creates, copies, scopes, and removes skills; bad input
   fs.symlinkSync('/etc/hosts', path.join(linked, 'hosts'));
   assert.throws(() => library.addFolder(linked, 'ws-a'), /is a link/);
   assert.throws(() => library.addFolder(path.join(root, 'src'), 'ws-a'), /no SKILL.md/);
-  assert.throws(() => library.addFolder(path.join(library.root, 'pdf'), 'ws-a'), /already in the Orin skills folder/);
+  assert.throws(() => library.addFolder(path.join(library.root, 'pdf'), 'ws-a'), /already in the Orchestaff skills folder/);
   assert.deepEqual(fs.readdirSync(path.join(library.dir, 'staging')), []);
   // Scope: some workspaces, all workspaces except some, and routes.
   assert.deepEqual(library.active('ws-a').map(s => s.name), ['weekly-report']);
@@ -997,8 +997,8 @@ test('removeExternal on a linked folder removes only the link', async t => {
   assert.ok(fs.existsSync(path.join(target, 'SKILL.md')));
 });
 
-test('removeExternal refuses folders inside Orin skill storage', async t => {
+test('removeExternal refuses folders inside Orchestaff skill storage', async t => {
   const { root, library } = setup();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  await assert.rejects(library.removeExternal({ kind: 'personal', path: path.join(library.dir, 'library', 'x'), name: 'x' }, { id: 'a', path: root }), /Orin manages this folder/);
+  await assert.rejects(library.removeExternal({ kind: 'personal', path: path.join(library.dir, 'library', 'x'), name: 'x' }, { id: 'a', path: root }), /Orchestaff manages this folder/);
 });

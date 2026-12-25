@@ -161,7 +161,7 @@ export function SnippetPreview({ kind, text, interactive = false }) {
   );
 }
 
-// Mermaid diagrams render in Orin's own page with mermaid's strict mode (no scripts, no click handlers, sanitized
+// Mermaid diagrams render in Orchestaff's own page with mermaid's strict mode (no scripts, no click handlers, sanitized
 // labels). The library loads on the first diagram, so it does not weigh on startup. While a reply streams, the last
 // diagram that parsed stays on screen.
 const darkScheme = window.matchMedia('(prefers-color-scheme: dark)');

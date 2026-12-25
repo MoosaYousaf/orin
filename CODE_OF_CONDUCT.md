@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at
-[Orin issues](https://github.com/MoosaYousaf/orin/issues/new) with a link and a brief, non-sensitive description. For private reports of abuse, use [GitHub Support](https://support.github.com/contact/report-abuse).
+[Orchestaff issues](https://github.com/MoosaYousaf/orin/issues/new) with a link and a brief, non-sensitive description. For private reports of abuse, use [GitHub Support](https://support.github.com/contact/report-abuse).
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

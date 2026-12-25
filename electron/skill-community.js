@@ -13,7 +13,7 @@ const MAX_BYTES = 6 * 1024 * 1024;
 
 async function request(base, endpoint) {
   const result = await fetch(base + '/' + endpoint, {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Orin', 'X-GitHub-Api-Version': '2022-11-28' },
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Orchestaff', 'X-GitHub-Api-Version': '2022-11-28' },
     redirect: 'error', signal: AbortSignal.timeout(12000)
   });
   if (!result.ok) {

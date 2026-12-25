@@ -1,7 +1,7 @@
-/* Orin design tokens.
+/* Orchestaff design tokens.
    Soft: a slate base with a faint mauve wash at the top of the window, never pure black. The "accent" is the
    strongest contrast of the theme. It is reserved for the primary action, the live state, selection, and the mark.
-   Color appears only for meaning: danger, success, warning, code, and the logo of a model provider.
+   Color appears only for meaning: danger, success, warning, code, the logo of a model provider, and the S of the mark.
    Everything that floats (menus, lists, dialogs, messages) is a frosted panel from the glass tokens.
    Text colors keep 4.5:1 on every surface they are used on, and field borders keep 3:1 (WCAG 2.2 AA); test/styles.test.js
    computes both.
@@ -26,6 +26,7 @@
   --accent-hover: #3c3f52;
   --accent-soft: rgba(60, 50, 90, .08);
   --on-accent: #ffffff;
+  --mauve: #a3527c;
   --glow: rgba(43, 45, 61, .14);
   --danger: #bb1846;
   --danger-fill: #c81e50;
@@ -72,6 +73,7 @@
     --accent-hover: #dddce6;
     --accent-soft: rgba(246, 245, 250, .1);
     --on-accent: #1c1d26;
+  --mauve: #e2b3cd;
     --glow: rgba(246, 245, 250, .16);
     --danger: #ff969d;
     --danger-fill: #d91c28;
@@ -387,7 +389,9 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .activity-tool code { font-family: var(--mono); font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .activity-tool .tool-status { margin-left: auto; flex: none; display: inline-grid; }
 .working-mark { display: inline-grid; color: var(--accent); }
-.mark.live .mark-inner { stroke-dasharray: 20 10.2; transform-origin: 12px 12px; animation: orbit 1.1s linear infinite; }
+.mark-s { stroke: var(--mauve); }
+.mark.live .mark-s { stroke-dasharray: 64 36; animation: thread 1.3s linear infinite; }
+@keyframes thread { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
 
 /* Composer */
 .composer-wrap { flex: none; padding: 0 28px 14px; max-width: 816px; width: 100%; margin: 0 auto; position: relative; }
@@ -471,26 +475,27 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .pick-label { font-weight: 500; }
 .pick-check { margin-left: auto; flex: none; }
 /* The model picker: a frosted panel with a rail of provider logos and the models of one provider. */
-.model-pop { width: min(432px, calc(100vw - 16px)); height: 500px; display: grid; grid-template-columns: 60px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); border-radius: 20px; }
+.model-pop { width: min(364px, calc(100vw - 16px)); height: 420px; display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); border-radius: 20px; }
 .pick-rail { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-right: 1px solid var(--border); overflow-y: auto; scrollbar-width: none; }
 .pick-route { display: grid; gap: 4px; }
 .pick-route + .pick-route { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 8px; }
-.pick-family { position: relative; flex: none; width: 43px; height: 43px; display: grid; place-items: center; border-radius: 13px; color: var(--text); transition: background var(--fast); }
+.pick-family { position: relative; flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 11px; color: var(--text); transition: background var(--fast); }
 .pick-family:hover, .pick-family[aria-pressed="true"] { background: var(--hover); }
 .pick-family.off .logo { opacity: .4; }
 .pick-family-key { position: absolute; right: 5px; bottom: 5px; color: var(--text); }
-.pick-connect { margin-top: auto; color: var(--text-2); }
+.pick-connect { color: var(--text-2); }
+.pick-route + .pick-connect { margin-top: auto; }
 .pick-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.model-pop .pick-search { flex: none; height: 56px; gap: 12px; padding: 0 20px; color: var(--text); }
-.model-pop .pick-search input { font-size: 15px; font-weight: 500; }
+.model-pop .pick-search { flex: none; height: 44px; gap: 10px; padding: 0 16px; color: var(--text); }
+.model-pop .pick-search input { font-size: 13.5px; font-weight: 500; }
 .model-pop .pick-search input::placeholder { color: var(--text-2); }
 .model-pop .pick-scroll { flex: 1; min-height: 0; padding: 8px; }
 .model-pop .pick-group + .pick-group { margin-top: 10px; }
-.model-pop .pick-group-head { justify-content: flex-start; gap: 10px; height: 40px; padding: 0 4px 0 12px; font-size: 15px; font-weight: 400; color: var(--text-2); }
+.model-pop .pick-group-head { justify-content: flex-start; gap: 9px; height: 34px; padding: 0 4px 0 10px; font-size: 13.5px; font-weight: 400; color: var(--text-2); }
 .pick-group-name { flex: none; font-weight: 650; color: var(--text); }
-.pick-group-by { min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-group-by { min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-pop .pick-group-actions { margin-left: auto; }
-.model-pop .pick-item { min-height: 40px; padding: 4px 12px 4px 42px; border-radius: 12px; font-size: 15px; }
+.model-pop .pick-item { min-height: 32px; padding: 3px 10px 3px 36px; border-radius: 10px; font-size: 13.5px; }
 .model-pop .pick-item .pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-pop .pick-item.selected .pick-label { font-weight: 650; }
 .model-pop .pick-item:is(.older, .pick-more) { color: var(--text-2); }
@@ -498,7 +503,7 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .pick-tag { font-size: 12px; font-weight: 550; color: var(--text-2); }
 .pick-add { opacity: 0; }
 .pick-item:is(:hover, :focus-visible):not(:disabled) .pick-add { opacity: 1; }
-.model-pop .pick-note { padding: 4px 14px 8px 42px; font-size: 13px; line-height: 1.45; }
+.model-pop .pick-note { padding: 4px 12px 8px 36px; font-size: 12.5px; line-height: 1.45; }
 .pick-group ~ .pick-none { display: none; }
 .model-pop .pick-foot { flex: none; padding: 0 20px; border-radius: 0; }
 
@@ -511,7 +516,8 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .logo-deepseek { color: light-dark(#3d5af0, #9dbdff); }
 .logo-mistral { color: light-dark(#c74a06, #ffa564); }
 .logo-groq { color: light-dark(#cf3a1c, #ffa08a); }
-.logo-lmstudio { color: light-dark(#5b48d9, #c0b5ff); }
+.logo-lmstudio, .logo-qwen, .logo-kiro { color: light-dark(#5b48d9, #c0b5ff); }
+.logo-meta { color: light-dark(#0a5fd6, #7fb6ff); }
 
 .option-pop { width: auto; min-width: max(180px, var(--anchor, 0px)); max-width: min(420px, calc(100vw - 16px)); max-height: none; }
 .option-pop.wide { width: 300px; }
@@ -639,7 +645,6 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 50% { opacity: .45; } }
-@keyframes orbit { to { transform: rotate(360deg); } }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 @keyframes fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; } }
@@ -862,7 +867,7 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 @media (prefers-reduced-motion: reduce) { .btn, .icon-btn, .send, .thread-row { transform: none !important; } }
 
 /* Overseer */
-.model-pop .overseer-item { flex: none; gap: 10px; min-height: 56px; padding: 8px 20px; border-top: 1px solid var(--border); border-radius: 0; }
+.model-pop .overseer-item { flex: none; gap: 10px; min-height: 48px; padding: 7px 16px; border-top: 1px solid var(--border); border-radius: 0; }
 .overseer-item .mark { flex: none; }
 .overseer-item .option-detail { white-space: normal; }
 .msg-route { color: var(--text-3); }
@@ -954,6 +959,8 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .pick-group:hover .pick-remove, .pick-remove:focus-visible { opacity: 1; }
 
 /* Settings → Subscriptions. */
+.cli-choice { display: flex; align-items: center; gap: 10px; }
+.cli-choice > span { display: grid; min-width: 0; }
 .sub-list { display: grid; gap: 8px; }
 .sub-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; list-style: none; }
 .sub-head { display: flex; align-items: center; gap: 10px; }

@@ -1,4 +1,4 @@
-// Orin was called Hanobi. On the first start after the rename, the old data folder moves to the new name, its files
+// Orchestaff was called Hanobi. On the first start after the rename, the old data folder moves to the new name, its files
 // get the new names, and saved paths and tool names in the data point to the new places.
 const fs = require('node:fs');
 const path = require('node:path');

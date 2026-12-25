@@ -3,6 +3,7 @@ import { reference } from '../../electron/artifacts.mjs';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2, X } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
+import { modesOf } from '../labels.js';
 import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, openInSplit, focusPane } from '../store.js';
 import { CommandMenu, useCommands, useMenuItems, trigger, builtin, BUILTINS, optionId } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
@@ -353,7 +354,7 @@ export function Composer({ thread, workspace, modelLabel }) {
   const connection = app.connections.find(c => c.id === thread.connectionId);
   const preset = connection && app.presets[connection.preset];
   const isCli = preset?.kind === 'cli';
-  const modes = app.modes[isCli ? 'cli' : 'api'].filter(m => !m.asks || preset?.asks);
+  const modes = preset ? modesOf(app.modes, preset) : app.modes.api;
   const mode = modes.find(m => m.id === thread.mode) || modes[0];
 
   const update = value => { setText(value); drafts.set(thread.id, value); persist(thread.id); };
@@ -414,7 +415,7 @@ export function Composer({ thread, workspace, modelLabel }) {
     update(value);
     requestAnimationFrame(() => { el.focus(); el.setSelectionRange(at, at); dismissed.current = null; follow(value, at); });
   };
-  // Orin's own commands run here, for every model, and never go to the model.
+  // Orchestaff's own commands run here, for every model, and never go to the model.
   const signal = name => window.dispatchEvent(new CustomEvent('orin-picker', { detail: `${thread.id}:${name}` }));
   const runBuiltin = guard(async ({ name, args }) => {
     update(''); setMenu(null);
@@ -433,7 +434,7 @@ export function Composer({ thread, workspace, modelLabel }) {
     if (name === 'skills' || name === 'changes') setUi({ panel: name === 'skills' ? 'skills' : 'git' });
     if (name === 'settings') setUi({ settings: 'models' });
   });
-  // A picked command: Orin commands without arguments run at once; other commands go at the start of the text.
+  // A picked command: Orchestaff commands without arguments run at once; other commands go at the start of the text.
   // From the / menu, the typed "/word" is replaced; from the + menu, the whole text follows the command.
   const command = (item, rest = text) => {
     const el = input.current;
@@ -592,7 +593,7 @@ export function Composer({ thread, workspace, modelLabel }) {
   );
 }
 
-// The + menu: add files, then Orin's commands and the workspace's skills and commands as lists of their own.
+// The + menu: add files, then Orchestaff's commands and the workspace's skills and commands as lists of their own.
 // The lists open in place with a Back row, so the menu never needs a second popover.
 function AddButton({ thread, workspace, onUpload, onMention, onCommand, onCompare }) {
   const [anchor, setAnchor] = useState(null);

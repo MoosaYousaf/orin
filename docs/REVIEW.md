@@ -15,7 +15,7 @@ The four saved review reports were recovered and checked against the current fil
 | Saved state | Secrets and conversation data use private, fsynced atomic replacements. Damaged secrets are retained for recovery and produce a warning. Delayed store-write failures are caught. Workspace deletion removes conversation attachments and outputs. |
 | Drafts and UI | Edit-and-send validates before rewinding history and keeps edited text on validation failure. Attachment drafts survive switching threads. Voice input finishes before sending and does not replace subsequent manual edits. Dialog requests queue; approval cards are removed after successful IPC. Project and system instructions save as they change. `/access` no longer references an undefined variable. Mermaid suppresses temporary error drawings. Project dotfiles can be listed and removed. Missing project-update patches are accepted, and failed terminal opens do not accumulate listeners. |
 | Resource use | Text extraction and cached plain-text reads are bounded. Model catalogs validate field types and limit response size. Downloads validate resume ranges, reject excess bytes, recover stale complete partial files and HTTP 416, and remove partial files on cancellation. |
-| Build and release | Development mode supervises its watcher. The macOS installer refuses to replace a running Orin or Hanobi and never closes active sessions. Release builds have read-only credentials, checkout does not persist a token, publishing runs in a separate job, actions are pinned by commit, and releases include SHA-256 sums. |
+| Build and release | Development mode supervises its watcher. The macOS installer refuses to replace a running Orchestaff or Hanobi and never closes active sessions. Release builds have read-only credentials, checkout does not persist a token, publishing runs in a separate job, actions are pinned by commit, and releases include SHA-256 sums. |
 | Dependencies | At the time of this review, Electron was pinned to 43.8.9 and the npm audit reported zero known vulnerabilities. The current dependency state and advisories are in [the 2026-12-05 audit](AUDIT-2026-12-05.md). |
 
 The renderer intentionally provides terminal and connector operations to the user. The original reports did not demonstrate an XSS path; the IPC sender check is defense in depth and does not make arbitrary JavaScript in the trusted renderer harmless. The full-tool scope of “Always allow” remains explicit in the button label; approvals no longer carry between providers.
@@ -40,7 +40,7 @@ Each finding below was reproduced first and has a test in `test/security-audit.t
 | Skills | The review also reports fenced <code>```!</code> blocks, which Claude Code runs when a skill loads. |
 | Opening files | More file types that start, install, or redirect show in Finder instead of opening. |
 | Antigravity | Auto trusts a connector tool only when its name starts the request title. |
-| Leftovers | Start removes Orin's own temporary items older than a day. Some held connector tokens after a crash. |
+| Leftovers | Start removes Orchestaff's own temporary items older than a day. Some held connector tokens after a crash. |
 | Run window | WebRTC cannot send direct UDP traffic or show local addresses. |
 | Dependencies | Electron 43.10.1, Vite 8.4.5, and overrides for `plist` and `semver`. `npm audit` reports zero known vulnerabilities, build tools included. |
 | GitHub | Dependabot alerts and security updates, secret scanning, and push protection are on. |

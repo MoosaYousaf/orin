@@ -10,7 +10,7 @@ const { Draft } = require('../electron/draft');
 const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 const script = (name, body) => { const file = path.join(tmp('orin-limits-bin-'), name); fs.writeFileSync(file, `#!/usr/bin/env node\n${body}`, { mode: 0o755 }); return file; };
 
-test('limits: Orin reads no Claude credential, sends no usage request, and uses no gh endpoint', () => {
+test('limits: Orchestaff reads no Claude credential, sends no usage request, and uses no gh endpoint', () => {
   const source = fs.readFileSync(path.join(__dirname, '../electron/limits.js'), 'utf8');
   for (const banned of ['find-generic-password', 'Claude Code-credentials', 'oauth/usage', 'copilot_internal', 'claudeAiOauth', 'fetch(']) {
     assert.ok(!source.includes(banned), banned);

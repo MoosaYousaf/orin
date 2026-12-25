@@ -31,7 +31,7 @@ function Bar({ value, label }) { return <div className="bar" role="progressbar" 
 
 function Files({ repo, files, installed, active }) {
   if (!files) return <div className="hint">Loading files…</div>;
-  if (!files.length) return <div className="hint">This repository has no model files Orin can run.</div>;
+  if (!files.length) return <div className="hint">This repository has no model files Orchestaff can run.</div>;
   return (
     <ul className="local-files">
       {files.map(f => {

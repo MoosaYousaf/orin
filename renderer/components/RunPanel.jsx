@@ -28,7 +28,7 @@ function RunActions({ run }) {
     const applying = action === 'apply';
     try {
       const confirmed = await askConfirm(applying
-        ? { title: `Apply run ${run.id} to your branch?`, message: 'Orin merges the run branch into the branch you have checked out. A checkpoint is saved first.', confirmLabel: 'Apply' }
+        ? { title: `Apply run ${run.id} to your branch?`, message: 'Orchestaff merges the run branch into the branch you have checked out. A checkpoint is saved first.', confirmLabel: 'Apply' }
         : { title: `Discard run ${run.id}?`, message: 'Its worktrees and branches are deleted. Your branch does not change.', confirmLabel: 'Discard', danger: true });
       if (!confirmed) return;
       await call(`planner:${action}`, run.id);

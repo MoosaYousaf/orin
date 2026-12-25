@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import '../agents.css';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
+import { modesOf } from '../labels.js';
 import { useStore, call, askConfirm, openThread, errorText } from '../store.js';
 import { Select } from './Select.jsx';
 
@@ -25,7 +26,7 @@ function AgentForm({ initial, agents, connections, presets, modes, workspaces, o
   const savingRef = useRef(false);
   const connection = connections.find(c => c.id === form.connectionId && c.ready && !c.capped);
   const preset = connection && presets[connection.preset];
-  const choices = preset ? (modes[connection.kind === 'cli' ? 'cli' : 'api'] || []).filter(m => !m.asks || preset.asks) : [];
+  const choices = modesOf(modes, preset);
   useEffect(() => {
     let current = true;
     setModelState(null);
@@ -58,7 +59,7 @@ function AgentForm({ initial, agents, connections, presets, modes, workspaces, o
     <label className="field"><span>Connection</span><Select label="Connection" value={form.connectionId} placeholder="Choose a ready connection" options={connections.filter(c => c.ready && !c.capped).map(c => [c.id, c.name])} onPick={connectionId => {
       const c = connections.find(item => item.id === connectionId);
       const p = c && presets[c.preset];
-      const available = c ? (modes[c.kind === 'cli' ? 'cli' : 'api'] || []).filter(m => !m.asks || p?.asks) : [];
+      const available = modesOf(modes, p);
       setForm(f => ({ ...f, connectionId, model: null, mode: available.find(m => m.id === 'read')?.id || available.find(m => m.id === 'ask')?.id || available[0]?.id || '' }));
       setError('');
     }} /></label>
@@ -141,7 +142,7 @@ export function Agents() {
     <h2>Agents</h2>
     <p className="lede">Each profile lists its assigned routines. A manager gives tasks to the active agents that report to it. Activating a profile can start scheduled work. Each run uses your plan or API credit.</p>
     {state?.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
-    {readOnly && <p className="hint warn">Agent profiles are read only in this version of Orin.</p>}
+    {readOnly && <p className="hint warn">Agent profiles are read only in this version of Orchestaff.</p>}
     {error && <p className="hint warn" role="alert">{error}</p>}
     {editing && <AgentForm key={editing.id || 'new'} initial={editing === 'new' ? null : editing} {...{ agents: state.agents, connections, presets, modes, workspaces }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'agents', id || null, input); setEditing(null); try { await refresh(); } catch (e) { setError(errorText(e)); } }} />}
     <ul className="rows agent-rows">{organization(state?.agents || []).map(([agent, level]) => {

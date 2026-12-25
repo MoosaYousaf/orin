@@ -12,7 +12,7 @@ const { treeHash, walk } = require('./skill-library');
 const GENERATION_TTL = 24 * 60 * 60 * 1000;
 const READ_MAX = 256 * 1024;
 const CLAUDE_DESCRIPTION_MAX = 1536; // Claude Code cuts a listing entry here
-const unknownDescription = 250; // a plugin or built-in skill whose text Orin cannot see
+const unknownDescription = 250; // a plugin or built-in skill whose text Orchestaff cannot see
 
 const USE_DESCRIPTION = 'Load the full instructions of one skill from the skills list in the system prompt. Call it before you act on a task that matches the skill, then follow the instructions it returns.';
 const READ_DESCRIPTION = 'Read one file inside a skill folder, for example a reference that the skill instructions name. Give the path relative to the skill folder.';
@@ -130,7 +130,7 @@ class SkillDelivery {
         const file = path.join(skill.path, 'SKILL.md');
         if (fs.existsSync(file)) blocked.add(fs.realpathSync(file));
       } else if (route === 'claude' && (!winner || winner.kind === 'library')) {
-        // A name-only override cannot separate two external copies. An Orin
+        // A name-only override cannot separate two external copies. An Orchestaff
         // copy gets a namespaced plugin when that name is turned off.
         blocked.add(skill.name);
       }
@@ -184,7 +184,7 @@ class SkillDelivery {
         ? 'Antigravity can still load local copies independently.'
         : target.route === 'claude' && item.copies.filter(copy => copy.readers.includes('claude')).length > 1 &&
           item.copies.some(copy => copy.path === item.chosen && copy.readers.includes('claude'))
-          ? 'Claude Code can keep other external copies with this name available. Orin uses your chosen copy when you attach it.'
+          ? 'Claude Code can keep other external copies with this name available. Orchestaff uses your chosen copy when you attach it.'
           : null;
     }
     return {
@@ -327,7 +327,7 @@ class SkillDelivery {
 
   useTool(byName, usage, workspace) {
     return {
-      qualified: 'orin__use_skill', server: 'Orin', name: 'use_skill', description: USE_DESCRIPTION,
+      qualified: 'orin__use_skill', server: 'Orchestaff', name: 'use_skill', description: USE_DESCRIPTION,
       inputSchema: { type: 'object', required: ['name'], properties: { name: { type: 'string', description: 'The skill name from the skills list.' } } },
       call: async input => {
         const skill = byName.get(String(input?.name || ''));
@@ -347,7 +347,7 @@ class SkillDelivery {
 
   readTool(byName) {
     return {
-      qualified: 'orin__read_skill_file', server: 'Orin', name: 'read_skill_file', description: READ_DESCRIPTION,
+      qualified: 'orin__read_skill_file', server: 'Orchestaff', name: 'read_skill_file', description: READ_DESCRIPTION,
       inputSchema: { type: 'object', required: ['name', 'path'], properties: { name: { type: 'string' }, path: { type: 'string', description: 'For example references/guide.md' } } },
       call: async input => {
         const skill = byName.get(String(input?.name || ''));
@@ -369,7 +369,7 @@ class SkillDelivery {
 
   // The Claude Code budget meter: the skills that Claude Code listed in its last run in this workspace (system/init),
   // the characters their names and descriptions take, and the listing budget (1% of the context, about 4 characters a
-  // token). Plugin skills are read from Claude Code's plugin folder; a skill Orin cannot read counts as 250 characters.
+  // token). Plugin skills are read from Claude Code's plugin folder; a skill Orchestaff cannot read counts as 250 characters.
   async meter(workspace, contextWindow) {
     const loaded = this.library.loaded(workspace.id, 'claude');
     if (!loaded) return null;

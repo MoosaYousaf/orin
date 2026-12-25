@@ -154,7 +154,7 @@ function CatalogDetails({ item, close, review, remove, reload, busy }) {
       {current.license && <><dt>License</dt><dd>{current.license}</dd></>}
       {detail?.repo && <><dt>Stars</dt><dd>{detail.repo.stars.toLocaleString()}</dd></>}
       {typeof current.installs === 'number' && <><dt>Installs</dt><dd>{installsText(current.installs)}</dd></>}
-      <dt>Source</dt><dd>{repo ? <><code>{repo}</code>{folder ? <> · <code>{folder}</code></> : null}</> : current.url ? <code>{current.url}</code> : 'Orin starter catalog'}</dd>
+      <dt>Source</dt><dd>{repo ? <><code>{repo}</code>{folder ? <> · <code>{folder}</code></> : null}</> : current.url ? <code>{current.url}</code> : 'Orchestaff starter catalog'}</dd>
       {current.version && <><dt>{current.url ? 'Pinned commit' : 'Version'}</dt><dd><code>{current.url ? current.version.slice(0, 10) : current.version}</code></dd></>}
       {current.installed && <><dt>Installed as</dt><dd>{current.installed}</dd></>}
     </dl>
@@ -339,12 +339,12 @@ export function DiscoverSkills({ workspaceId, active }) {
     ['copilot', 'Copilot'],
     ['other', 'Other official'],
     ['community', 'Community'],
-    ['starter', 'Orin starter'],
+    ['starter', 'Orchestaff starter'],
     ...(hasFeeds ? [['feeds', 'My catalogs']] : [])
   ];
   const trimmedQuery = query.trim();
   const showCommunity = from === 'community' || (from === 'all' && !publisher && !group && trimmedQuery.length >= 2);
-  const sectionTitle = from === 'starter' ? 'Orin starter' : from === 'feeds' ? 'My catalogs' : 'Official';
+  const sectionTitle = from === 'starter' ? 'Orchestaff starter' : from === 'feeds' ? 'My catalogs' : 'Official';
 
   return <div className="library-scroll">
     <div className="my-skills skill-discover">

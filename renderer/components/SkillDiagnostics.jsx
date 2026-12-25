@@ -68,7 +68,7 @@ export function SkillDiagnostics({ workspaceId }) {
   const pause = guard(async entries => {
     if (!await askConfirm({
       title: 'Pause unused skills in this workspace?',
-      message: `Orin has no recorded use here in the last 30 days for ${entries.map(item => item.name).join(', ')}. CLI activity may be incomplete. You can resume these skills in My Skills.`,
+      message: `Orchestaff has no recorded use here in the last 30 days for ${entries.map(item => item.name).join(', ')}. CLI activity may be incomplete. You can resume these skills in My Skills.`,
       confirmLabel: 'Pause here'
     })) return;
     setBusy(true);
@@ -127,7 +127,7 @@ export function SkillDiagnostics({ workspaceId }) {
             <strong>{item.name}</strong>
             <label>Source in this workspace <Select label={'Source for ' + item.name} disabled={busy} value={item.copies.some(copy => copy.key === item.preferred) ? item.preferred : ''} onPick={key => source(item.name, key)}
               options={[['', 'Automatic priority'], ...item.copies.map((copy, index) => [copy.key, `${copy.source} · ${copy.path.split('/').slice(-3, -1).join('/') || index + 1}${copy.active ? '' : ' · Off here'}`])]} /></label>
-            {item.preferred && !item.copies.some(copy => copy.key === item.preferred) && <p className="hint warn">The preferred copy is missing. Orin uses automatic priority.</p>}
+            {item.preferred && !item.copies.some(copy => copy.key === item.preferred) && <p className="hint warn">The preferred copy is missing. Orchestaff uses automatic priority.</p>}
             {item.chosen ? <p className="muted">Composer uses {item.chosen}</p> : <p className="muted">No copy available for this model.</p>}
             {item.nativeLimit && <p className="hint warn">{item.nativeLimit}</p>}
             {item.preferred && <button className="btn sm" disabled={busy} onClick={() => source(item.name, '')}>Reset preference</button>}

@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an improvement to Orin
+about: Suggest an improvement to Orchestaff
 title: "[Feature] "
 ---
 

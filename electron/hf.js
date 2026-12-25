@@ -30,8 +30,8 @@ function check(repo, file) {
 }
 
 async function getJson(fetch, url, what) {
-  const response = await fetch(url, { headers: { 'User-Agent': 'Orin', Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
-  if (response.status === 401 || response.status === 403) throw new Error(`${what} needs a Hugging Face sign-in, which Orin does not support.`);
+  const response = await fetch(url, { headers: { 'User-Agent': 'Orchestaff', Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+  if (response.status === 401 || response.status === 403) throw new Error(`${what} needs a Hugging Face sign-in, which Orchestaff does not support.`);
   if (!response.ok) throw new Error(`Hugging Face answered ${response.status} for ${what}.`);
   return response.json();
 }
@@ -193,7 +193,7 @@ class Downloads {
     // base can be a function, so a test or smoke run can set the address after the app started.
     const base = (typeof this.base === 'function' ? this.base() : this.base) || BASE;
     const url = `${base}/${job.repo}/resolve/main/${part.path.split('/').map(encodeURIComponent).join('/')}`;
-    const headers = { 'User-Agent': 'Orin', ...(have ? { Range: `bytes=${have}-` } : {}) };
+    const headers = { 'User-Agent': 'Orchestaff', ...(have ? { Range: `bytes=${have}-` } : {}) };
     const response = await this.fetch(url, { headers, signal: AbortSignal.any([job.controller.signal, AbortSignal.timeout(30 * 60 * 1000)]) });
     if (response.status === 416 && have) {
       await response.body?.cancel(); fs.rmSync(partFile, { force: true });
@@ -202,7 +202,7 @@ class Downloads {
     if (response.status === 206 && response.headers.get('content-range')?.match(/^bytes (\d+)-/)?.[1] !== String(have)) {
       await response.body?.cancel(); throw new Error('The server returned an invalid download range.');
     }
-    if (response.status === 401 || response.status === 403) throw new Error('This model needs a Hugging Face sign-in, which Orin does not support.');
+    if (response.status === 401 || response.status === 403) throw new Error('This model needs a Hugging Face sign-in, which Orchestaff does not support.');
     // A server that ignores Range sends the whole file (200): start again from zero.
     const resumed = response.status === 206 && have > 0;
     if (!response.ok) throw new Error(`Hugging Face answered ${response.status} for ${path.basename(part.path)}.`);

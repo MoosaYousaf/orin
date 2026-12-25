@@ -14,6 +14,9 @@ fs.mkdirSync(stubBin, { recursive: true });
 for (const [name, version] of [['claude', '2.1.314 (Claude Code)'], ['codex', 'codex-cli 0.150.0']]) {
   fs.writeFileSync(path.join(stubBin, name), `#!/bin/sh\n[ "$1" = --version ] && echo '${version}' && exit 0\necho 'The smoke test has no ${name}.' >&2\nexit 1\n`, { mode: 0o755 });
 }
+// A CLI that the user adds: it speaks the Agent Client Protocol and is not one of the built-in CLIs.
+fs.copyFileSync(path.join(__dirname, '../test/fixtures/fake-agent.cjs'), path.join(stubBin, 'smoke-agent'));
+fs.chmodSync(path.join(stubBin, 'smoke-agent'), 0o755);
 require('electron').app.commandLine.appendSwitch('use-mock-keychain');
 // A removed library skill is deleted, not moved to the user's Trash.
 process.env.ORIN_SKILLS_NO_TRASH = '1';
@@ -336,7 +339,7 @@ app.whenReady().then(async () => {
     if (missing.length) throw new Error('Missing Free handlers: ' + missing.join(', '));
     const access = await exec("window.orin.invoke('state').then(state => state.access)");
     if (access.edition !== 'community' || access.plan !== 'free' || access.settingsPages.length) throw new Error('Expected standalone Free startup.');
-    await until(win, `document.querySelector('.home p')?.textContent === 'One window for every model you use' && document.querySelector('.home h1')?.textContent === 'Orin' && !!document.querySelector('.home .empty-mark') && !!document.querySelector('.home .btn.primary')`, 'home shows the mark, the name, the one line, and the button');
+    await until(win, `document.querySelector('.home p')?.textContent === 'One window for every model you use' && document.querySelector('.home h1')?.textContent === 'Orchestaff' && !!document.querySelector('.home .empty-mark') && !!document.querySelector('.home .btn.primary')`, 'home shows the mark, the name, the one line, and the button');
     await shot(win, '1-home');
     await clickText(win, '.sidebar-foot .foot-btn', 'Model Library');
     // The Market opens on open models from Hugging Face: sort, publisher, size, and fit filters.
@@ -404,7 +407,7 @@ app.whenReady().then(async () => {
     await composerKey('ArrowRight');
     await until(win, `document.querySelector('.composer textarea').value === 'show the migration steps' && !document.querySelector('.ghost-rest')`, '→ takes the inline completion');
     await setComposer('');
-    // The / menu lists Orin's commands; Enter on /model opens the model picker.
+    // The / menu lists Orchestaff's commands; Enter on /model opens the model picker.
     await setComposer('/cl');
     await until(win, `document.querySelector('.cmd-menu .cmd-item.active .cmd-name')?.textContent === '/clear'`, 'the / menu filters the commands');
     await shot(win, '1b-slash');
@@ -686,13 +689,13 @@ app.whenReady().then(async () => {
     await until(win, `!!${find('.quick-skill', '/smoke-notes')}`, 'quick panel offers current skills');
     await clickText(win, '.sidebar-foot .foot-btn', 'Skills');
     await until(win, `!!${skillRow}`, 'the sidebar opens My Skills');
-    await click(win, '[aria-label="Select visible Orin skills"]');
+    await click(win, '[aria-label="Select visible Orchestaff skills"]');
     await clickText(win, '.library-bulk button', 'Actions');
     await clickText(win, '.menu-item', 'Disable everywhere');
     await until(win, `${skillRow}?.textContent.includes('Disabled everywhere')`, 'bulk disable preserves assignments');
     await clickText(win, '.my-skills button', 'Enable again');
     await until(win, `${skillRow}?.querySelector('[role="switch"]')?.checked`, 'global enable restores availability');
-    await click(win, '[aria-label="Select visible Orin skills"]');
+    await click(win, '[aria-label="Select visible Orchestaff skills"]');
     await clickText(win, '.skills-panel .library-tabs button', 'Disabled');
     await until(win, `!!document.querySelector('.library-empty') && !document.querySelector('.library-bulk')`, 'filter clears selection');
     await clickText(win, '.skills-panel .library-tabs button', 'All');
@@ -732,7 +735,7 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.catalog-details[open]')?.textContent.includes('Pinned commit')`, 'community details resolve a pinned commit');
     await clickText(win, '.catalog-details .btn', 'Close');
     await click(win, '[aria-label="Clear catalog search"]');
-    await clickText(win, '.discover-chips button', 'Orin starter');
+    await clickText(win, '.discover-chips button', 'Orchestaff starter');
     await until(win, `!!document.querySelector('[aria-label="Get Code Review"]')`, 'Discover has bundled skills');
     await click(win, '[aria-label="Get Code Review"]');
     await clickText(win, '.catalog-details .btn', 'Try once');
@@ -744,7 +747,7 @@ app.whenReady().then(async () => {
     await clickText(win, '.sidebar-foot .foot-btn', 'Skills');
     await clickText(win, '.skills-nav button', 'Discover');
     await until(win, `!!document.querySelector('.discover-chips button')`, 'Discover chips ready');
-    await clickText(win, '.discover-chips button', 'Orin starter');
+    await clickText(win, '.discover-chips button', 'Orchestaff starter');
     await until(win, `!!document.querySelector('[aria-label="Save Code Review"]')`, 'Discover reopened');
     await click(win, '[aria-label="Save Code Review"]');
     await until(win, `document.querySelector('[aria-label="Save Code Review"]')?.getAttribute('aria-pressed') === 'true'`, 'catalog bookmarks persist');
@@ -808,7 +811,7 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('[data-picker="Source for code-review"]')`, 'diagnostics finds same-name workspace skills');
     await choose(win, '[data-picker="Source for code-review"]', 'Skills/library');
     await until(win, `document.querySelector('.diagnostic-collision')?.textContent.includes('Composer uses') &&
-      document.querySelector('.diagnostic-collision')?.textContent.includes('Skills/library/code-review')`, 'source preference chooses the Orin copy');
+      document.querySelector('.diagnostic-collision')?.textContent.includes('Skills/library/code-review')`, 'source preference chooses the Orchestaff copy');
     await until(win, `window.orin.invoke('commands:list', 'w1', 'codex', '').then(rows => rows.some(row => row.name === 'code-review' && row.source === 'Library'))`, 'composer uses the same source preference');
     await shot(win, '1f-skill-diagnostics');
     await clickText(win, '.diagnostic-collision button', 'Reset preference');
@@ -1006,13 +1009,13 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`document.querySelectorAll('.code-block')[1].querySelector('[aria-label="Copy code"]').click()`);
     await until(win, `document.querySelector('.toast')?.textContent === 'Code copied to the clipboard'`, 'copy confirms with a toast');
     if (clipboard.readText() !== 'print("done")') throw new Error(`Copy wrote ${JSON.stringify(clipboard.readText())}`);
-    // Run opens the HTML snippet with scripts on, in its own window without Node.js or the Orin bridge.
+    // Run opens the HTML snippet with scripts on, in its own window without Node.js or the Orchestaff bridge.
     const windowCount = BrowserWindow.getAllWindows().length;
     await clickText(win, '.code-btn', 'Run');
     let runWin;
     for (let i = 0; i < 50 && !runWin; i++) { await sleep(100); runWin = BrowserWindow.getAllWindows().find(w => w.getTitle().startsWith('Run: ')); }
     if (!runWin || BrowserWindow.getAllWindows().length !== windowCount + 1) throw new Error('Timed out: Run opens a window');
-    await until(runWin, `document.getElementById('out')?.textContent === 'ran undefined undefined'`, 'the snippet script runs without require or the Orin bridge');
+    await until(runWin, `document.getElementById('out')?.textContent === 'ran undefined undefined'`, 'the snippet script runs without require or the Orchestaff bridge');
     const permission = await Promise.race([runWin.webContents.executeJavaScript(`navigator.permissions.query({ name: 'geolocation' }).then(p => p.state)`), sleep(3000).then(() => 'timeout')]);
     if (permission !== 'denied') throw new Error(`Run window permissions are not denied: ${permission}`);
     // Model-written HTML cannot contact loopback services or launch browser windows.
@@ -1104,7 +1107,7 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.picker-pop .pick-restore') && ${inRail(removed)}`, 'removed families come back');
     const removedAgain = await removeFamily();
     await until(win, `!!document.querySelector('.picker-pop .pick-restore')`, 'a family is removed for Settings');
-    await click(win, '.picker-pop .pick-connect');
+    await click(win, '.picker-pop [aria-label="Add API keys or local models"]');
     await until(win, `document.querySelector('.settings .removed-families .row')?.textContent.includes(${JSON.stringify(removedAgain)})`, 'Settings lists the removed model family');
     await click(win, '.settings .removed-families .row .btn');
     await until(win, `!document.querySelector('.settings .removed-families .row')`, 'Settings restores one model family');
@@ -1112,6 +1115,31 @@ app.whenReady().then(async () => {
     await until(win, `!document.querySelector('.settings')`, 'Settings closes after restoring a family');
     await click(win, '.chip[title="Choose a model"]');
     await until(win, inRail(removedAgain), 'restored family returns to the model menu');
+    // Any CLI can join the model menu. It shows with the logo of its company and its own models, and it can leave again.
+    await click(win, '.picker-pop [aria-label="Add a CLI"]');
+    await until(win, `document.querySelectorAll('.cli-form .cli-choice .logo').length > 10`, 'Settings offers the known CLIs with their logos');
+    await shot(win, '2-add-cli');
+    await clickText(win, '.cli-form .cli-choice', 'Other CLI');
+    for (const [label, value] of [['Name', 'Grok Smoke'], ['Command or full path', 'smoke-agent'], ['Arguments', 'acp']]) {
+      await pageHas(win, `(() => { const el = [...document.querySelectorAll('.cli-form .field')].find(f => f.firstChild.textContent === ${JSON.stringify(label)})?.querySelector('input'); if (!el) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`, `Missing the field ${label}`);
+    }
+    await until(win, `document.querySelector('.cli-form [data-picker="Logo"]')?.textContent.includes('Grok')`, 'the form suggests the logo of the company');
+    await shot(win, '2-add-cli-other');
+    await click(win, '.cli-form .btn.primary');
+    await until(win, `!document.querySelector('.cli-form') && !!document.querySelector('.sub-list [aria-label="Edit Grok Smoke"]')`, 'the added CLI is in Subscriptions');
+    await click(win, '.settings-close');
+    await click(win, '.chip[title="Choose a model"]');
+    await until(win, `!!document.querySelector('.picker-pop .pick-family[aria-label="Grok Smoke"] .logo-grok')`, 'the added CLI is in the model menu with its logo');
+    await inPicker(`pop.querySelector('.pick-family[aria-label="Grok Smoke"]').click();`);
+    await until(win, `[...document.querySelectorAll('.picker-pop .pick-item')].some(i => i.textContent.includes('Small'))`, 'the model menu shows the models of the added CLI');
+    await shot(win, '2-picker-added-cli');
+    await click(win, '.picker-pop [aria-label="Add a CLI"]');
+    await click(win, '.sub-list [aria-label="Remove Grok Smoke"]');
+    await clickText(win, '.dialog .btn', 'Remove');
+    await until(win, `!document.querySelector('.sub-list [aria-label="Remove Grok Smoke"]')`, 'the added CLI is removed');
+    await click(win, '.settings-close');
+    await click(win, '.chip[title="Choose a model"]');
+    await until(win, `!!document.querySelector('.picker-pop') && !${inRail('Grok Smoke')}`, 'the removed CLI leaves the model menu');
     // Overseer: one item at the top of the model menu in a code conversation. It turns on the planner run on the chosen
     // model: the chip and the placeholder name it, the header gets the run panel, and a model that can plan keeps it on.
     await click(win, '.picker-pop .overseer-item');
@@ -1199,7 +1227,7 @@ app.whenReady().then(async () => {
     await clickText(win, '.settings .segmented button', 'Light');
     await until(win, `getComputedStyle(document.body).backgroundColor === 'rgb(250, 248, 251)'`, 'light theme is soft white');
     await shot(win, '5-theme');
-    await until(win, `[...document.querySelectorAll('.settings .shortcut-row')].map(r => r.textContent).join('|').match(/Show Orin from any app.*⌥ Space.*\\|Orin 0\\.\\d+\\.\\d+.*Check now/) !== null`, 'desktop settings show the shortcut and the version');
+    await until(win, `[...document.querySelectorAll('.settings .shortcut-row')].map(r => r.textContent).join('|').match(/Show Orchestaff from any app.*⌥ Space.*\\|Orchestaff 0\\.\\d+\\.\\d+.*Check now/) !== null`, 'desktop settings show the shortcut and the version');
     await until(win, `document.querySelector('.voice-language .select-btn')?.textContent.trim() === 'English' && !document.querySelector('.settings .hint.warn')`, 'voice settings show the language and a ready helper');
     const autoConnect = `[...document.querySelectorAll('.settings label.check')].find(l => l.textContent.includes('Connect automatically'))?.querySelector('input')`;
     await until(win, `${autoConnect}?.checked === true`, 'automatic connections are on at first');
@@ -1512,7 +1540,7 @@ app.whenReady().then(async () => {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const isDraft = request.messages?.[0]?.content?.startsWith('Return a complete reusable SKILL.md');
         if (isDraft) skillRequests++;
-        // ASK-ME: the model asks a question through Orin's ask_user tool, then reports the answer it got.
+        // ASK-ME: the model asks a question through Orchestaff's ask_user tool, then reports the answer it got.
         const answered = request.messages?.find(m => m.role === 'tool');
         if (JSON.stringify(request.messages || []).includes('ASK-ME') && !answered) {
           const args = { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Blue', description: 'Cool' }, { label: 'Red', description: 'Warm' }] }] };

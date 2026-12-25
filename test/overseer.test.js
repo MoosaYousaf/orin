@@ -14,7 +14,7 @@ const modelsOf = id => (presets[id]?.models || [{ id: 'gpt-x-mini', label: 'mini
 const used = new Set(['claude-code', 'codex']);
 const list = overseer.candidates({ connections, modelsOf, presets, used });
 
-// An engineer edits files and runs commands in its worktree. Orin gives API and local models no such tools.
+// An engineer edits files and runs commands in its worktree. Orchestaff gives API and local models no such tools.
 test('overseer: only CLI connections can be engineers, whatever the saved settings say', () => {
   const others = [...connections, { id: 'local', preset: 'local', name: 'Local', route: 'local', ready: true }];
   const prefs = { allowPaid: true, include: ['k1::gpt-x-mini', 'local::qwen'] };

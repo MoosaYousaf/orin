@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const { constants: FS } = require('node:fs');
 
 // core.fsmonitor in a repository's own .git/config is a command that git runs on status and add, so a folder from a zip
-// could run code when the side panel opens. Orin turns it off for its own calls.
+// could run code when the side panel opens. Orchestaff turns it off for its own calls.
 function git(cwd, args, { env, input, timeout = 15000, maxBuffer = 8 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     const child = execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', maxBuffer, timeout, env: env && { ...process.env, ...env } }, (error, stdout, stderr) => {
@@ -18,11 +18,11 @@ function git(cwd, args, { env, input, timeout = 15000, maxBuffer = 8 * 1024 * 10
 }
 
 // Programs that the repository's own config names as filter or signing commands. A folder from a zip or a colleague
-// brings this config with it, so Orin never starts them. Filters from the user's global config (Git LFS) stay on, and so
+// brings this config with it, so Orchestaff never starts them. Filters from the user's global config (Git LFS) stay on, and so
 // do the exact commands that `git lfs install --local` writes.
 const LFS = { clean: 'git-lfs clean -- %f', smudge: 'git-lfs smudge -- %f', process: 'git-lfs filter-process' };
 // Exit code 1 means that no key matched. Any other failure stops the caller: an unread config is not a safe one.
-const readConfig = (top, args) => git(top, ['config', ...args]).catch(error => { if (error.code === 1) return ''; throw new Error('Orin could not read the Git config of this repository.'); });
+const readConfig = (top, args) => git(top, ['config', ...args]).catch(error => { if (error.code === 1) return ''; throw new Error('Orchestaff could not read the Git config of this repository.'); });
 async function localPrograms(top) {
   const out = await readConfig(top, ['--show-scope', '--includes', '-z', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process)|gpg\\.(.*\\.)?(program|defaultkeycommand))$']);
   const tokens = out.split('\0');
@@ -74,7 +74,7 @@ async function submodulesOff(top) {
 // A changed file inside a submodule would make git run in the submodule, with the submodule's own config.
 // A submodule at another commit still shows as changed.
 const NO_SUBMODULES = '--ignore-submodules=dirty';
-const refuse = (what, name) => { throw new Error(`Orin did not ${what}: this repository's own Git config starts a program (${name}). If you trust the repository, do this step in a terminal.`); };
+const refuse = (what, name) => { throw new Error(`Orchestaff did not ${what}: this repository's own Git config starts a program (${name}). If you trust the repository, do this step in a terminal.`); };
 
 const root = async cwd => (await git(cwd, ['rev-parse', '--show-toplevel'])).trim();
 
@@ -217,7 +217,7 @@ async function pull(cwd) {
 // A checkpoint is a tree of every tracked and untracked file that .gitignore does not exclude.
 // Git keeps unreferenced trees for at least two weeks (gc.pruneExpire), so older checkpoints can be gone.
 // Environment that turns off programs a repository's own config can name: filter drivers (clean, smudge, process) and
-// merge drivers. A cloned or unzipped repository could otherwise run code when Orin stages, checks out, or merges.
+// merge drivers. A cloned or unzipped repository could otherwise run code when Orchestaff stages, checks out, or merges.
 // A custom merge driver becomes git's own text merge. Git LFS is a filter too, so LFS files stay pointer files here.
 async function inert(top) {
   const submodules = submodulesOff(top);

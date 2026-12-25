@@ -1,13 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#161616"/><stop offset="1" stop-color="#000000"/></linearGradient>
-    <radialGradient id="glow" cx="512" cy="512" r="380" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff" stop-opacity=".10"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
-    <linearGradient id="ring" x1="0" y1="230" x2="0" y2="794" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d9dadb"/></linearGradient>
+    <linearGradient id="bg" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#363848"/><stop offset="1" stop-color="#191a23"/></linearGradient>
+    <radialGradient id="wash" cx="300" cy="150" r="620" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f3c4d9" stop-opacity=".30"/><stop offset="1" stop-color="#f3c4d9" stop-opacity="0"/></radialGradient>
+    <radialGradient id="cool" cx="800" cy="880" r="520" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#a9c4dc" stop-opacity=".16"/><stop offset="1" stop-color="#a9c4dc" stop-opacity="0"/></radialGradient>
+    <linearGradient id="frost" x1="0" y1="5" x2="0" y2="19" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d5d6e3"/></linearGradient>
+    <linearGradient id="mauve" x1="0" y1="2" x2="0" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f0d3e1"/><stop offset="1" stop-color="#c598b5"/></linearGradient>
+    <linearGradient id="edge" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff" stop-opacity=".34"/><stop offset=".4" stop-color="#ffffff" stop-opacity=".08"/><stop offset="1" stop-color="#ffffff" stop-opacity=".10"/></linearGradient>
     <clipPath id="body"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation=".55"/></filter>
+    <mask id="o" maskUnits="userSpaceOnUse" x="-1" y="0" width="25" height="24"><rect x="-1" width="25" height="24" fill="#fff"/><path fill="none" d="M11.86 10.51C14.84 12.53 20.8 12.16 20.8 16.56" stroke="#000" stroke-width="3.9"/></mask>
+    <mask id="s" maskUnits="userSpaceOnUse" x="-1" y="0" width="25" height="24"><rect x="-1" width="25" height="24" fill="#fff"/><circle fill="none" cx="8.9" cy="12" r="7" stroke="#000" stroke-width="3.9"/><path fill="none" d="M11.86 10.51C14.84 12.53 20.8 12.16 20.8 16.56" stroke="#fff" stroke-width="2.2"/></mask>
+    <g id="mark" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <g mask="url(#o)"><circle cx="8.9" cy="12" r="7" stroke="url(#frost)"/></g>
+      <g mask="url(#s)"><path d="M20.8 6.42C19.74 4 17.83 2.7 15.5 2.7C12.32 2.7 10.2 4.56 10.2 7.44C10.2 13.3 20.8 10.7 20.8 16.56C20.8 19.44 18.68 21.3 15.5 21.3C14.79 21.3 14.11 21.18 13.49 20.94" stroke="url(#mauve)"/></g>
+    </g>
   </defs>
   <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
-  <g clip-path="url(#body)"><circle cx="512" cy="512" r="380" fill="url(#glow)"/></g>
-  <circle cx="512" cy="512" r="252" fill="none" stroke="url(#ring)" stroke-width="60"/>
-  <circle cx="512" cy="512" r="146" fill="none" stroke="url(#ring)" stroke-width="32"/>
-  <rect x="101" y="101" width="822" height="822" rx="185" fill="none" stroke="#ffffff" stroke-opacity=".12" stroke-width="2"/>
+  <g clip-path="url(#body)"><rect x="100" y="100" width="824" height="824" fill="url(#wash)"/><rect x="100" y="100" width="824" height="824" fill="url(#cool)"/></g>
+  <g transform="translate(512 512) scale(27) translate(-11.35 -12)">
+    <use href="#mark" transform="translate(0 .5)" filter="url(#soft)" opacity=".28"/>
+    <use href="#mark"/>
+  </g>
+  <rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="url(#edge)" stroke-width="4"/>
 </svg>

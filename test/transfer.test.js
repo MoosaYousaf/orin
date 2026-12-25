@@ -41,6 +41,6 @@ test('conversation export: JSON round trip keeps text, thinking, tool calls, ima
   assert.match(md, /## Assistant \(gpt-x\)/);
   assert.match(md, /\*\*Tool:\*\* `Read` \(done\)\n\n```\n\{\n  "file_path": "brief\.txt"\n\}\n```/);
   assert.match(md, /<summary>Thought process<\/summary>/);
-  assert.throws(() => transfer.parse('{"format":"other"}'), /not an Orin conversation/);
-  assert.throws(() => transfer.parse('not json'), /not an Orin conversation/);
+  assert.throws(() => transfer.parse('{"format":"other"}'), /not an Orchestaff conversation/);
+  assert.throws(() => transfer.parse('not json'), /not an Orchestaff conversation/);
 });

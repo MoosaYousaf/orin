@@ -44,7 +44,7 @@ async function ensureLabel(request, label) {
     try {
       await request('POST', 'repos/{repo}/labels', {
         name: label, color: label === LABEL ? '3366aa' : 'b53c3c',
-        description: label === LABEL ? 'Listed in the Orin community skill marketplace' : 'Removed from the Orin skill marketplace by the report policy'
+        description: label === LABEL ? 'Listed in the Orchestaff community skill marketplace' : 'Removed from the Orchestaff skill marketplace by the report policy'
       });
     } catch (failure) {
       if (failure.status !== 422) throw failure;
@@ -69,7 +69,7 @@ async function unlist(request, issue, reason, permanent = false) {
     catch (error) { if (error.status !== 404) throw error; }
   }
   await request('PATCH', path, { state: 'closed', state_reason: 'not_planned' });
-  await request('POST', path + '/comments', { body: 'This skill is not listed in Orin. ' + reason });
+  await request('POST', path + '/comments', { body: 'This skill is not listed in Orchestaff. ' + reason });
   return permanent ? 'removed' : 'rejected';
 }
 
@@ -136,7 +136,7 @@ function client(repo, token) {
     const response = await fetch(url, {
       method, redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: {
-        Accept: 'application/vnd.github+json', 'User-Agent': 'Orin-skill-gate', 'X-GitHub-Api-Version': '2022-11-28',
+        Accept: 'application/vnd.github+json', 'User-Agent': 'Orchestaff-skill-gate', 'X-GitHub-Api-Version': '2022-11-28',
         ...(token ? { Authorization: 'Bearer ' + token } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {})
       },

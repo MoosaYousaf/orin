@@ -34,7 +34,7 @@ function planUse(reading, model = '') {
 }
 
 // Every model the Overseer may give tasks to: the listed or loaded models of ready CLIs. An engineer edits files and runs
-// commands in its worktree, and Orin gives API and local models no such tools.
+// commands in its worktree, and Orchestaff gives API and local models no such tools.
 // An installed CLI may not be signed in, so a CLI counts only after it gave a reply (used) or the user included it.
 // on: false marks a model that the Overseer skips; all: true keeps those in the list for the settings.
 // tierOf(model id) gives a strength from the model catalog's prices; the built-in table and id words are the fallback.
@@ -48,7 +48,8 @@ function candidates({ connections, modelsOf, presets, prefs = {}, used = new Set
       if (!m.id || m.id === 'auto') continue;
       const id = `${c.id}::${m.id}`;
       // An older model of a family ("More models" in the menu) needs a choice too, so the newest models get the work.
-      const on = !exclude.has(id) && (!m.older && used.has(c.id) || include.has(id));
+      // A CLI that the user added works as an engineer only after the user chose it: Orchestaff has not tested its access modes.
+      const on = !exclude.has(id) && (!m.older && used.has(c.id) && !preset.agent || include.has(id));
       if (on || all) out.push({ id, on, connectionId: c.id, model: m.id, label: `${m.label || m.id} · ${c.name}`, route: c.route, cli: preset.cli, efforts: preset.efforts, tier: catalogTier?.(m.id) || tierOf(m.id), price: priceOf?.(m.id) ?? null });
     }
   }

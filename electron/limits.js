@@ -12,8 +12,8 @@ const span = minutes => minutes === 300 ? 'Session (5 hours)' : minutes === 1008
   : minutes % 1440 === 0 ? `${minutes / 1440} days` : `${Math.round(minutes / 60)} hours`;
 const unavailable = (status, note) => ({ status, windows: [], note });
 
-// Claude Code plan usage comes only from the rate_limit_event messages of a Claude Code process that Orin runs
-// (stream-json). Orin reads no Claude credential. The CLI sends the event when its rate limit info changes, so a
+// Claude Code plan usage comes only from the rate_limit_event messages of a Claude Code process that Orchestaff runs
+// (stream-json). Orchestaff reads no Claude credential. The CLI sends the event when its rate limit info changes, so a
 // reading expires after EVENT_MS: usage in other apps is not visible. utilization is a fraction of the window and
 // can be above 1 past the cap. unifiedWindows is an internal field; it is used only when it passes validation.
 const CLAUDE_WINDOWS = new Map([['five_hour', 'Session (5 hours)'], ['seven_day', 'Week'], ['seven_day_opus', 'Week, Opus'], ['seven_day_sonnet', 'Week, Sonnet']]);
@@ -21,7 +21,7 @@ const ALLOWED = ['allowed', 'allowed_warning'];
 const fraction = n => Number.isFinite(n) && n >= 0;
 function claude(info, previous, now) {
   const plan = 'Claude Code';
-  if (!info) return { plan, ...unavailable('unknown', 'Plan usage shows after a Claude Code reply in Orin.') };
+  if (!info) return { plan, ...unavailable('unknown', 'Plan usage shows after a Claude Code reply in Orchestaff.') };
   const expiry = resetsAt => Math.min(now + EVENT_MS, resetsAt ?? Infinity);
   if (info.status === 'rejected') return { plan, ...unavailable('exhausted', 'Claude Code reported a usage limit.'), resetsAt: seconds(info.resetsAt), expiresAt: expiry(seconds(info.resetsAt)) };
   const reported = [];

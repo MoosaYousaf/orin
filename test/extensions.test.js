@@ -32,8 +32,8 @@ test('main checks sender and capabilities for each extension call, even after st
   assert.deepEqual(host.snapshot().settingsPages, ['reports']);
   const report = channels.get('extension:report');
   assert.throws(() => report({}), /Untrusted/);
-  await assert.rejects(report(sender, { plan: 'pro', capabilities: { historicalAnalytics: true } }), /requires Orin Pro/);
-  await assert.rejects(internal('report'), /requires Orin Pro/);
+  await assert.rejects(report(sender, { plan: 'pro', capabilities: { historicalAnalytics: true } }), /requires Orchestaff Pro/);
+  await assert.rejects(internal('report'), /requires Orchestaff Pro/);
   await assert.rejects(internal('run:send'), /unavailable/);
   assert.equal(calls, 0);
   grant.status = 'active';

@@ -58,7 +58,7 @@ class Market {
     await this.catalog.refresh({ force: force || Object.keys(this.catalog.data.providers).length <= 7 }).catch(() => {});
     if (force || !this.routerAt || Date.now() - this.routerAt > SIX_HOURS) {
       try {
-        const response = await this.fetch(ROUTER_URL, { headers: { 'User-Agent': 'Orin' }, signal: AbortSignal.timeout(30000) });
+        const response = await this.fetch(ROUTER_URL, { headers: { 'User-Agent': 'Orchestaff' }, signal: AbortSignal.timeout(30000) });
         if (!response.ok) throw new Error(`OpenRouter HTTP ${response.status}`);
         this.router = await readCatalog(response);
         this.routerAt = Date.now();

@@ -37,7 +37,7 @@ class SkillUsage {
         const skill = this.claude.get(name);
         if (skill) this.note(skill);
         else if (this.route === 'claude' && typeof name === 'string' && /^[\w:.-]{1,200}$/.test(name) && !this.used.has(name)) {
-          // Claude plugins can provide skills outside the folders Orin indexes.
+          // Claude plugins can provide skills outside the folders Orchestaff indexes.
           this.used.set(name, { name, inferred: false, key: 'claude:' + name });
         }
       } else if (this.paths.size && /^(Read|Command|View File|view_file|read_file)$/i.test(part.name)) {

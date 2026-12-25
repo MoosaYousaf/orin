@@ -3,9 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Folder, FileText, Sparkles, SquareSlash, TerminalSquare } from 'lucide-react';
 import { call } from '../store.js';
 
-// The / and @ menus of the composer. "/" at the start of the message lists Orin's own commands, then the
+// The / and @ menus of the composer. "/" at the start of the message lists Orchestaff's own commands, then the
 // custom commands and skills found on disk (see electron/commands.js). "@" before a word searches the workspace files.
-// Orin's commands run in the app for every model; file commands go to the model (Claude Code runs its own).
+// Orchestaff's commands run in the app for every model; file commands go to the model (Claude Code runs its own).
 export const BUILTINS = [
   { name: 'clear', description: 'Start a new conversation with the same model. This one stays in the sidebar.' },
   // send: the command goes to the model as a message; the main process handles it.
@@ -76,7 +76,7 @@ export function useMenuItems(open, workspaceId, thread) {
 }
 
 const ICONS = { builtin: SquareSlash, command: TerminalSquare, skill: Sparkles, file: FileText, folder: Folder };
-const SOURCE = { builtin: 'Orin', command: 'Command', skill: 'Skill' };
+const SOURCE = { builtin: 'Orchestaff', command: 'Command', skill: 'Skill' };
 
 // The message box keeps the focus and names the current option with aria-activedescendant.
 export const optionId = (list, i) => `${list}-${i}`;

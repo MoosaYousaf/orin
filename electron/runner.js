@@ -23,9 +23,10 @@ const { PendingDecisions } = require('./pending-decisions');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
 const { PLANNER_PROMPT, PLANNER_TOOLS, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
 const codexServer = require('./providers/codex-server');
-// CLIs that get the user's Orin connectors. Copilot loads its own ~/.copilot/mcp-config.json.
+// CLIs that get the user's Orchestaff connectors. Copilot loads its own ~/.copilot/mcp-config.json.
 const CONNECTOR_CLIS = new Set(['claude', 'codex', 'agy']);
 const agyAcp = require('./providers/agy-acp');
+const agents = require('./providers/agents');
 const { AjvJsonSchemaValidator } = require('@modelcontextprotocol/sdk/validation/ajv');
 
 // MCP tool arguments are checked against the tool's own schema before the approval card, so the user approves only a
@@ -43,7 +44,7 @@ const LOCAL_ID = 'orin-local';
 const { manifest: visualLibraries } = require('./visuals');
 const FILE_OUTPUT = [
   'Follow the user’s explicit format, including requests for named fences, plain text, excerpts or patches. Deliver each result once in this reply. Use normal prose for answers and ordinary code blocks for examples.',
-  'For a quick explanatory diagram, chart or interactive control, open a fenced code block with ```html visual "Title". For a standalone work the user will revisit or revise (typically over 15 lines), use ```html artifact sales-dashboard "Sales dashboard". Replace html with svg, mermaid, markdown, csv or a code language as appropriate. Put each opening fence at the start of a line, then the complete source, then a closing ``` on its own line. Use a double-quoted title and a stable lowercase hyphenated slug (letters and digits, starting with a letter). For revisions return a complete replacement under the same slug. Use a different slug for a different work. Orin assigns versions.',
+  'For a quick explanatory diagram, chart or interactive control, open a fenced code block with ```html visual "Title". For a standalone work the user will revisit or revise (typically over 15 lines), use ```html artifact sales-dashboard "Sales dashboard". Replace html with svg, mermaid, markdown, csv or a code language as appropriate. Put each opening fence at the start of a line, then the complete source, then a closing ``` on its own line. Use a double-quoted title and a stable lowercase hyphenated slug (letters and digits, starting with a letter). For revisions return a complete replacement under the same slug. Use a different slug for a different work. Orchestaff assigns versions.',
   'For interactive previews use self-contained HTML, CSS and JavaScript. React and JSX are source only. No network, local files or remote assets. For optional libraries use only these exact script tags.',
   ...Array.from(visualLibraries.keys(), url => '<script src="' + url + '"></script>'),
   'Use responsive sizes and labeled controls. A button can call sendPrompt("suggestion") to propose a draft for user review. Web links need user confirmation.',
@@ -55,13 +56,13 @@ function outputInstructions({ cli, planner, rules, writeFile, compact }) {
   if (compact) return '';
   return FILE_OUTPUT + '\n' + (writeFile
     ? 'Prefer orin__write_file for ordinary file downloads unless the user requests fences. After success describe the file briefly. Never repeat it or use this tool for visual or artifact fences.'
-    : 'Return ordinary downloadable text files as named fences so Orin can display file cards.');
+    : 'Return ordinary downloadable text files as named fences so Orchestaff can display file cards.');
 }
 
 const SKIPPED = 'The user skipped the questions. Continue with your best judgment, or ask in plain text.';
 // API and local models get this tool next to the MCP tools, so any model can ask structured questions.
 const ASK_TOOL = {
-  qualified: 'orin__ask_user', server: 'Orin', name: 'ask_user',
+  qualified: 'orin__ask_user', server: 'Orchestaff', name: 'ask_user',
   description: 'Ask the user 1 to 4 multiple-choice questions when a decision is theirs to make and you cannot resolve it from context. The user can also type their own answer. Returns the answers, keyed by question text.',
   inputSchema: { type: 'object', required: ['questions'], properties: { questions: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'object', required: ['question', 'options'], properties: {
     question: { type: 'string' }, header: { type: 'string', description: 'A label of at most 12 characters.' }, multiSelect: { type: 'boolean' },
@@ -71,7 +72,7 @@ const ASK_TOOL = {
 
 // API and local models make files with this tool. The user gets a file card with Preview, Open, and Save.
 const WRITE_TOOL = {
-  qualified: 'orin__write_file', server: 'Orin', name: 'write_file',
+  qualified: 'orin__write_file', server: 'Orchestaff', name: 'write_file',
   description: 'Create a downloadable file for the user. Use this for ordinary downloads, including separate scripts when splitting an indicator. Skip this tool for requested fenced output, inline visuals and artifacts. Text source and config files accept any text extension, including .pine (Pine Script), .py, .js, .csv, .json, .svg, and extensionless names such as Dockerfile. Supply complete file contents. Rich formats (.docx, .pdf, .rtf, .odt, .html) take HTML body content. Binary formats such as ZIP and XLSX cannot be made from text. Returns the saved file name. Do not also repeat the file contents in a code block.',
   inputSchema: { type: 'object', required: ['name', 'content'], properties: { name: { type: 'string', description: 'File name with extension, for example report.docx or data.csv.' }, content: { type: 'string' } } }
 };
@@ -113,7 +114,8 @@ class Runner {
 
   // CLI connections exist when the CLI is installed; API connections are what the user added.
   connections() {
-    const clis = Object.entries(presets).filter(([, p]) => p.kind === 'cli').map(([id, p]) => ({ id, preset: id, name: p.name, route: p.route, kind: p.kind, ready: !!cli.cliPath(p.cli), detail: cli.cliPath(p.cli) ? 'Uses your CLI sign-in' : 'Not installed' }));
+    const clis = Object.entries(presets).filter(([, p]) => p.kind === 'cli').map(([id, p]) => ({ id, preset: id, name: p.name, route: p.route, kind: p.kind, ready: !!cli.cliPath(p.cli), detail: cli.cliPath(p.cli) ? 'Uses your CLI sign-in' : 'Not installed',
+      ...(p.agent ? { added: true, logo: p.agent.logo, company: p.agent.company } : {}) }));
     const apis = this.store.data.connections.map(c => {
       const p = presets[c.preset];
       const hasKey = this.secrets.has(`key:${c.id}`);
@@ -126,7 +128,8 @@ class Runner {
       return { id: LOCAL_ID, preset: LOCAL_ID, name: presets[LOCAL_ID].name, route: 'local', kind: 'openai', hasKey: false, ready: installed && hasModels,
         detail: !installed ? 'Install the local engine in Settings → Models' : !hasModels ? 'Download a model in Settings → Models' : 'Runs on this Mac' };
     })()] : [];
-    return [...clis, ...apis, ...local];
+    // modelsAt: when the model list was loaded, so an open menu knows that a newer list is there.
+    return [...clis, ...apis, ...local].map(c => ({ ...c, modelsAt: this.store.data.modelCache[c.id]?.at || 0 }));
   }
   resolve(connectionId) {
     const connection = this.connections().find(c => c.id === connectionId);
@@ -143,7 +146,7 @@ class Runner {
   models(connectionId) {
     const { preset } = this.resolve(connectionId);
     if (connectionId === LOCAL_ID) return this.localModels();
-    // Claude Code's list is built from the local catalog on each read, so a list saved by an older Orin cannot hide models.
+    // Claude Code's list is built from the local catalog on each read, so a list saved by an older Orchestaff cannot hide models.
     const fromCatalog = preset.cli === 'claude' ? this.catalog?.claudeModels?.() : null;
     const cached = fromCatalog?.length ? fromCatalog : this.store.data.modelCache[connectionId]?.models;
     const list = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
@@ -160,6 +163,12 @@ class Runner {
       if (preset.cli === 'claude' && this.catalog) { await this.catalog.refresh({ force: true }); models = this.catalog.claudeModels(); }
       else if (preset.cli === 'codex') models = await codexServer.listModels({ executable: cli.cliPath('codex'), env: cli.childEnv() });
       else if (preset.cli === 'agy') models = await agyAcp.listModels({ executable: cli.cliPath('agy'), env: cli.childEnv() });
+      else if (preset.agent) {
+        const listed = await cli.listAddedModels(preset);
+        models = listed.models;
+        const saved = (this.store.data.clis || []).find(c => c.id === connectionId);
+        if (saved) { saved.efforts = listed.efforts; agents.register(this.store.data.clis); this.store.save(); }
+      }
       if (!models?.length) return this.models(connectionId);
     } else {
       const key = this.secrets.get(`key:${connectionId}`);
@@ -193,7 +202,7 @@ class Runner {
   // Changing provider parks the CLI session (switchSessions); a provider with no parked session gets the transcript.
   // baseMode keeps the access mode the user chose, so a provider without that mode does not lose it.
   // planner: true (the Overseer in the menu; overseer: true means the same) makes the conversation a planner run
-  // (electron/planner.js) on the model chosen for it. A planner route must be one Orin can keep from editing:
+  // (electron/planner.js) on the model chosen for it. A planner route must be one Orchestaff can keep from editing:
   // Claude Code, Codex, or an API or local model. Any other route starts on Claude Code with Opus.
   plannerRoute(connectionId) { const { preset } = this.resolve(connectionId); return preset.kind !== 'cli' || ['claude', 'codex'].includes(preset.cli); }
   setThreadSettings(threadId, next) {
@@ -358,9 +367,9 @@ class Runner {
       const attachments = this.files ? await this.files.promptTexts(preset.kind === 'cli' ? [{ parts: attached }] : messages) : new Map();
       let result, saved, plannerTools = null;
       if (preset.kind === 'cli') {
-        // Claude Code takes Orin's instructions as a system prompt; other CLIs have no such option, so they go in the prompt.
+        // Claude Code takes Orchestaff's instructions as a system prompt; other CLIs have no such option, so they go in the prompt.
         const claude = preset.cli === 'claude';
-        // The Overseer (planner) gets Orin's planner tools and none of its own edit tools. Claude Code: its file, edit,
+        // The Overseer (planner) gets Orchestaff's planner tools and none of its own edit tools. Claude Code: its file, edit,
         // and shell tools are disallowed. Codex: a read-only sandbox, only the planner connector, and a prompt rule
         // against shell reads (Codex can still read files with its shell; that is outside the planner's reading budget).
         let plannerServer = null;
@@ -374,7 +383,7 @@ class Runner {
         const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, compact: compact != null });
         const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};
         if (isolatedId) common.thread = { ...thread, id: isolatedId, ephemeral: true, sessionId: null, catchUp: null, replay: history.length > 0 };
-        const native = claude || preset.cli === 'codex' || preset.cli === 'agy' || (preset.cli === 'copilot' && thread.mode === 'ask');
+        const native = claude || preset.agent?.protocol === 'acp' || preset.cli === 'codex' || preset.cli === 'agy' || (preset.cli === 'copilot' && thread.mode === 'ask');
         const parts = messages.find(m => m.id === userId)?.parts || [];
         const images = native ? parts.filter(p => p.type === 'image' && IMAGE.test(p.mediaType)).map(({ mediaType, data }) => ({ mediaType, data })) : [];
         const pictures = native ? attached.filter(p => IMAGE.test(p.mediaType) && !p.mention) : [];
@@ -386,7 +395,7 @@ class Runner {
         const documents = attached.filter(p => !pictures.includes(p));
         const imageFallback = attachmentBlock(pictures, attachments, { paths: true });
         result = await cli.run({ ...common, preset, history, images, imageFallback, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(documents, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? instructions : '', cwd: workspace.path,
-          mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
+          mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) || preset.agent ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (!isolatedId && id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: request => this.ask(threadId, { server: preset.name, ...request }),
           question: request => this.question(threadId, { server: preset.name, ...request }),
@@ -395,10 +404,10 @@ class Runner {
         if (!isolatedId && thread.catchUp != null) this.store.update(threadId, { catchUp: null });
         if (claude && !isolatedId && draft.loadedSkills && this.skills) try { this.skills.library.noteLoaded(workspace.id, 'claude', draft.loadedSkills, thread.model || ''); } catch {}
       } else {
-        // A small local model misuses Orin's own tools (a 0.5B model asked about 50 junk questions in a row), and their
+        // A small local model misuses Orchestaff's own tools (a 0.5B model asked about 50 junk questions in a row), and their
         // text costs about 1,600 tokens of prompt on every first turn. Local models get only the connectors the user added.
         const local = connection.id === LOCAL_ID;
-        // The Overseer on an API or local model gets only the planner tools (in process) and ask_user: Orin gives an API
+        // The Overseer on an API or local model gets only the planner tools (in process) and ask_user: Orchestaff gives an API
         // model no file or shell tools, so it cannot edit.
         if (thread.planner && !this.planner) throw new Error('The Overseer is not available.');
         plannerTools = thread.planner && compact == null ? await this.planner.apiTools(await this.planner.ensure(threadId), controller.signal) : null;
@@ -465,7 +474,7 @@ class Runner {
   // Optional short helper requests provide up to three suggestions.
   // Suggestions from a local model would load it again and take minutes on a small Mac, so they are skipped.
   afterReply(threadId, connection, preset, saved) {
-    if (saved && !saved.stopped && !saved.error && !saved.compact && connection.id !== LOCAL_ID && !['copilot', 'agy'].includes(preset.cli) && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
+    if (saved && !saved.stopped && !saved.error && !saved.compact && connection.id !== LOCAL_ID && !preset.agent && !['copilot', 'agy'].includes(preset.cli) && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
   }
 
   // Claude Code keeps its process while background tasks run (claude-session.js). The renderer shows the tasks,
@@ -477,7 +486,7 @@ class Runner {
         this.send('tasks', { threadId, tasks: this.tasks.get(threadId) || [] });
       },
       onWake: ({ notices, checkIn }) => this.wake(threadId, notices, checkIn, usage),
-      onCap: ({ count, checkIns, hours }) => this.note(threadId, `Orin stopped check-ins after ${checkIns} ${checkIns === 1 ? 'check-in' : 'check-ins'} (about ${hours} h) with no message from you. ${count === 1 ? 'The background task keeps running' : `${count} background tasks keep running`}; stop ${count === 1 ? 'it' : 'them'} above the message box, or send a message to start check-ins again.`)
+      onCap: ({ count, checkIns, hours }) => this.note(threadId, `Orchestaff stopped check-ins after ${checkIns} ${checkIns === 1 ? 'check-in' : 'check-ins'} (about ${hours} h) with no message from you. ${count === 1 ? 'The background task keeps running' : `${count} background tasks keep running`}; stop ${count === 1 ? 'it' : 'them'} above the message box, or send a message to start check-ins again.`)
     };
   }
   wake(threadId, notices, checkIn = false, usage) {
@@ -552,11 +561,11 @@ class Runner {
     const draft = new Draft();
     try {
       if (preset.kind === 'cli') {
-        if (preset.cli !== 'agy') return unwrap(await cli.complete({ preset, model, prompt, signal }));
+        if (preset.cli !== 'agy' && !preset.agent) return unwrap(await cli.complete({ preset, model, prompt, signal }));
         const fs = require('node:fs');
         const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'orin-draft-'));
         try {
-          await cli.run({ preset, thread: { model, mode: 'read' }, cwd, prompt, signal, history: [], mcpServers: [], draft, onSession() {} });
+          await cli.run({ preset, thread: { model, mode: preset.agent ? 'default' : 'read' }, cwd, prompt, signal, history: [], mcpServers: [], draft, onSession() {} });
         } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
       } else {
         const local = connection.id === LOCAL_ID;
@@ -644,7 +653,7 @@ class Runner {
         draft.setStatus(callId, 'pending');
         const questions = normalizeQuestions(input?.questions);
         if (!questions.length) { const result = { output: 'Give 1 to 4 questions, each with 2 to 4 options.', isError: true }; draft.toolResult(callId, result); return result; }
-        const answers = await this.question(threadId, { callId, server: 'Orin', questions }).decision;
+        const answers = await this.question(threadId, { callId, server: 'Orchestaff', questions }).decision;
         const result = answers ? { output: JSON.stringify(Object.fromEntries(questions.map(q => [q.question, answers[q.id].join(', ')]))) } : { output: SKIPPED, isError: true };
         draft.toolResult(callId, result);
         return result;
@@ -658,7 +667,7 @@ class Runner {
         } catch (error) { const result = { output: error.message, isError: true }; draft.toolResult(callId, result); return result; }
       }
       if (!tool) { const result = { output: `Unknown tool ${name}.`, isError: true }; draft.toolResult(callId, result); return result; }
-      // Planner tools are Orin's own (the run's plan, engineers, and reads of the run branch): no approval, as on Claude Code.
+      // Planner tools are Orchestaff's own (the run's plan, engineers, and reads of the run branch): no approval, as on Claude Code.
       if (tool.call) {
         try { const result = await tool.call(input); draft.toolResult(callId, result); return result; }
         catch (error) { const result = { output: error.message, isError: true }; draft.toolResult(callId, result); return result; }

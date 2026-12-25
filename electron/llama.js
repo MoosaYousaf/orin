@@ -86,7 +86,7 @@ class Engine {
     this.emit();
     const work = path.join(this.dir, 'build');
     try {
-      if (!cmake || !compiler) throw new Error('Orin builds the local engine on this Mac. Install the Xcode Command Line Tools (xcode-select --install) and CMake (brew install cmake), then try again.');
+      if (!cmake || !compiler) throw new Error('Orchestaff builds the local engine on this Mac. Install the Xcode Command Line Tools (xcode-select --install) and CMake (brew install cmake), then try again.');
       await fsp.rm(work, { recursive: true, force: true });
       await fsp.mkdir(work, { recursive: true });
       // The source is downloaded data: it goes in its own new folder, and the tools run from outside it.
@@ -125,7 +125,7 @@ class Engine {
   cancelInstall() { this.installController?.abort(); this.install?.child?.kill('SIGTERM'); }
   async save(url, file) {
     const signal = AbortSignal.any([this.installController.signal, AbortSignal.timeout(10 * 60 * 1000)]);
-    const response = await this.fetch(url, { headers: { 'User-Agent': 'Orin' }, signal });
+    const response = await this.fetch(url, { headers: { 'User-Agent': 'Orchestaff' }, signal });
     if (!response.ok) throw new Error(`The download failed (HTTP ${response.status}).`);
     const total = Number(response.headers.get('content-length')) || 0;
     const hash = crypto.createHash('sha256');

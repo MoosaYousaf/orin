@@ -15,14 +15,14 @@ const { writeJson } = require('./atomic');
 
 // Overseer phase 2 (docs/superpowers/specs/2026-12-07-overseer-planner-design.md): a planner model that cannot edit files
 // sends tasks to engineer models, each in its own git worktree. Delegation is enforced, not requested: the planner has
-// no edit, write, shell, or file tools of its own (PLANNER_DISALLOWED), only Orin's tools below, and its own reading has
-// a small budget. It names a strength; Orin picks the engineer model.
+// no edit, write, shell, or file tools of its own (PLANNER_DISALLOWED), only Orchestaff's tools below, and its own reading has
+// a small budget. It names a strength; Orchestaff picks the engineer model.
 
-// Orin's planner tools run without a permission prompt in every access mode (non-Ask modes refuse prompts).
+// Orchestaff's planner tools run without a permission prompt in every access mode (non-Ask modes refuse prompts).
 const PLANNER_ALLOWED = ['mcp__orin'];
 // The only built-in Claude Code tools a planner gets: questions to the user, and the search that loads the user's own
 // connectors. An allow list, because Claude Code adds tools: Workflow (many agents), SendMessage (other sessions), cron
-// jobs, and WebSearch all work outside Orin's budgets and review. PLANNER_DISALLOWED stays as a second guard.
+// jobs, and WebSearch all work outside Orchestaff's budgets and review. PLANNER_DISALLOWED stays as a second guard.
 const PLANNER_TOOLS = ['AskUserQuestion', 'ToolSearch'];
 const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
 const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20, checkMinutes: 30 };
@@ -32,7 +32,7 @@ const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 10
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const newToken = () => crypto.randomBytes(24).toString('hex');
 
-const PLANNER_PROMPT = `You are the planner (Orin's Overseer) of this coding task. Facts about your role:
+const PLANNER_PROMPT = `You are the planner (Orchestaff's Overseer) of this coding task. Facts about your role:
 - You do not edit, write, or run anything. Engineers make every change.
 - Your own reading budget is small: read_file and search cost it. Engineers have large budgets on other plans, so send exploration to an engineer too ("Find every place that…, report paths and line numbers").
 - dispatch sends one task to one engineer and returns its summary, diff, and the run ledger. After about 4 minutes it returns "still runs" instead: then call wait, again and again, until the result arrives. Never end your reply while an engineer works: that stops the engineer.
@@ -45,7 +45,7 @@ Work: 1) write_plan with the goal, steps, and decisions. 2) dispatch, review, me
 
 // Codex has a shell even in its read-only sandbox, so a Codex planner gets this rule too.
 const CODEX_PLANNER_RULE = 'Your sandbox is read-only. Do not run shell commands, and do not read files with the shell: use read_file and search, or dispatch an engineer. Shell reads skip the reading budget and waste your plan.';
-const TOOL_MS = 45 * 60 * 1000; // the clients' own limit; Orin's tools answer long before it
+const TOOL_MS = 45 * 60 * 1000; // the clients' own limit; Orchestaff's tools answer long before it
 // Claude Code drops an HTTP tool call after 5 minutes without a response, so dispatch and wait answer within 4.
 const WAIT_MS = 4 * 60 * 1000;
 const BUSY = 'An engineer is already working. This run has one engineer at a time. Call wait for its result.';
@@ -185,7 +185,7 @@ class Planner {
       return { output: (result.content || []).map(c => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n'), isError: !!result.isError };
     };
     return {
-      tools: tools.map(t => ({ qualified: `orin__${t.name}`, server: 'Orin', name: t.name, description: t.description || '', inputSchema: t.inputSchema || { type: 'object', properties: {} }, call: input => call(t.name, input) })),
+      tools: tools.map(t => ({ qualified: `orin__${t.name}`, server: 'Orchestaff', name: t.name, description: t.description || '', inputSchema: t.inputSchema || { type: 'object', properties: {} }, call: input => call(t.name, input) })),
       close: async () => { signal?.removeEventListener('abort', onAbort); await client.close().catch(() => {}); await server.close().catch(() => {}); }
     };
   }
@@ -271,7 +271,7 @@ class Planner {
     server.registerTool('write_plan', { description: 'Save the plan: goal, steps, decisions. The user sees it.', inputSchema: { plan: z.string() } },
       guard(async ({ plan }) => { run.plan = plan.slice(0, 50000); fs.writeFileSync(path.join(run.dir, 'plan.md'), run.plan); this.changed(run); return this.text(run, 'Plan saved.'); }));
     server.registerTool('dispatch', {
-      description: 'Send one task to one engineer and wait up to 4 minutes for it. If it still runs then, call wait. For an explicit Claude Code or Gemini engineer request set engineerCli to claude or agy (Antigravity Gemini); codex and copilot are also selectable. The requested route must be eligible; follow-ups keep their original engineer. Otherwise Orin ranks eligible models by strength and plan room. Returns the summary, diff, and ledger.' + (policy ? ' Set parallel for an independent task: the call then returns at once, so you can dispatch the next one. List its files; tasks that share files cannot work at the same time.' : ''),
+      description: 'Send one task to one engineer and wait up to 4 minutes for it. If it still runs then, call wait. For an explicit Claude Code or Gemini engineer request set engineerCli to claude or agy (Antigravity Gemini); codex and copilot are also selectable. The requested route must be eligible; follow-ups keep their original engineer. Otherwise Orchestaff ranks eligible models by strength and plan room. Returns the summary, diff, and ledger.' + (policy ? ' Set parallel for an independent task: the call then returns at once, so you can dispatch the next one. List its files; tasks that share files cannot work at the same time.' : ''),
       inputSchema: { title: z.string(), task: z.string(), checks: z.string().optional(), files: z.array(z.string()).optional(), strength: z.enum(['fast', 'mid', 'top']), reason: z.string().optional(), engineerCli: z.enum(['claude', 'agy', 'codex', 'copilot']).optional(), followup_of: z.number().int().optional(), ...(policy ? { parallel: z.boolean().optional() } : {}) }
     }, guard(args => this.dispatch(run, args)));
     server.registerTool('wait', { description: 'Wait up to 4 minutes for a task and return its full result: summary, diff, and the check for files outside its list. Call it again while the task still runs. For a finished task it returns the saved result at once. Without a task number: ' + (policy ? 'the next result you have not read, from the first engineer to end.' : 'the latest task.'), inputSchema: { task: z.number().int().optional() } },
@@ -284,7 +284,7 @@ class Planner {
       }));
     server.registerTool('status', { description: 'The tasks and the ledger.', inputSchema: {} },
       guard(async () => this.text(run, run.tasks.map(t => `${t.n}. ${t.title} — ${t.status}${t.engineer ? ` (${t.engineer.label})` : ''}${t.merged ? ', merged' : ''}`).join('\n') || 'No tasks yet.')));
-    server.registerTool('merge', { description: 'Merge a reviewed task into the run branch.' + (policy?.check?.(run.workspaceId) ? ' Orin first runs the check command of the user on the merged work. When it fails, the run branch does not change and you get its output. When it needs more than 4 minutes, call merge again for the result.' : ''), inputSchema: { task: z.number().int() } },
+    server.registerTool('merge', { description: 'Merge a reviewed task into the run branch.' + (policy?.check?.(run.workspaceId) ? ' Orchestaff first runs the check command of the user on the merged work. When it fails, the run branch does not change and you get its output. When it needs more than 4 minutes, call merge again for the result.' : ''), inputSchema: { task: z.number().int() } },
       guard(({ task }) => this.merge(run, task)));
     server.registerTool('read_file', { description: 'Read a file of the run branch. Costs planner budget.', inputSchema: { path: z.string() } },
       guard(async ({ path: file }) => {
@@ -483,7 +483,7 @@ class Planner {
       follow && args.checks ? `Additional review checks:\n${args.checks}` : '',
       task.files?.length ? `Files you may change: ${task.files.join(', ')}` : '',
       !follow && run.plan ? `Plan (context only):\n${run.plan.slice(0, 8000)}` : '',
-      `The main checkout, read-only, is at ${run.top}. Do not change files there. Do not commit; Orin commits your work.`
+      `The main checkout, read-only, is at ${run.top}. Do not change files there. Do not commit; Orchestaff commits your work.`
     ].filter(Boolean).join('\n\n');
     task.status = 'running'; task.rounds++;
     const work = { run: run.id, task: task.n, threadId: task.threadId, parallel: !!args.parallel && !!this.policy() };
@@ -511,7 +511,7 @@ class Planner {
       // The file list is checked here, not only asked for: a task that changed other files cannot be merged as it is.
       task.outside = task.files?.length ? (await worktree.changedFiles(task.worktree, task.from, head)).filter(f => !allowed(task.files, f)) : [];
       task.stat = (await worktree.diff(task.worktree, task.from, head)).stat;
-    } catch (e) { error = [error, `Orin could not save the engineer's changes: ${e.message.split('\n')[0]}`].filter(Boolean).join(' '); }
+    } catch (e) { error = [error, `Orchestaff could not save the engineer's changes: ${e.message.split('\n')[0]}`].filter(Boolean).join(' '); }
     task.status = error ? 'failed' : reply?.stopped || !reply ? 'stopped' : 'done';
     task.replyId = reply?.id || null;
     task.error = error;

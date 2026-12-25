@@ -32,7 +32,7 @@ async function bounded(stream, limit) {
 }
 
 async function download(url, limit) {
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(45000), headers: { 'User-Agent': 'Orin-skills' } });
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(45000), headers: { 'User-Agent': 'Orchestaff-skills' } });
   if (!response.ok) throw new Error(`GitHub returned ${response.status}. Check the public repository, ref and path.`);
   if (Number(response.headers.get('content-length')) > limit) {
     await response.body.cancel();

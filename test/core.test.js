@@ -479,7 +479,7 @@ test('git: a repository config cannot run a command through core.fsmonitor', asy
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('connectors: a Codex run calls an Orin stdio connector; secrets reach it through the environment, never argv', async () => {
+test('connectors: a Codex run calls an Orchestaff stdio connector; secrets reach it through the environment, never argv', async () => {
   const home = tmp('orin-home-'), bin = path.join(home, '.local/bin'), savedHome = process.env.HOME;
   fs.mkdirSync(bin, { recursive: true });
   fs.copyFileSync(path.join(__dirname, 'fixtures/fake-codex-mcp.cjs'), path.join(bin, 'codex'));
@@ -509,7 +509,7 @@ test('connectors: an ACP agent gets stdio connectors, and HTTP ones only when it
   assert.deepEqual(acp.acpMcp(servers, { mcpCapabilities: { http: true } })[1].headers, [{ name: 'Authorization', value: 'Bearer t' }]);
 });
 
-test('connectors: Antigravity receives Orin stdio connectors in session/new', async () => {
+test('connectors: Antigravity receives Orchestaff stdio connectors in session/new', async () => {
   const home = tmp('orin-home-'), bin = path.join(home, '.local/bin'), log = path.join(home, 'agy.log'), savedHome = process.env.HOME;
   fs.mkdirSync(bin, { recursive: true });
   fs.copyFileSync(path.join(__dirname, 'fixtures/fake-agy.cjs'), path.join(bin, 'agy'));
@@ -537,7 +537,7 @@ test('turn tokens: Claude Code takes the result totals; Codex subtracts cached i
 test('connectors in Auto: Codex approves them, Claude Code allows them by name, Antigravity trusts only their tools', async () => {
   const servers = [{ name: 'my notes', transport: 'stdio', command: 'node', args: [] }];
   assert.ok(cli.codexMcp(servers, 'auto').args.includes('mcp_servers.orin_my_notes.default_tools_approval_mode="approve"'));
-  assert.ok(!cli.codexMcp(servers, 'read').args.some(a => a.includes('approval_mode')), 'Read only keeps the prompt, which Orin refuses');
+  assert.ok(!cli.codexMcp(servers, 'read').args.some(a => a.includes('approval_mode')), 'Read only keeps the prompt, which Orchestaff refuses');
   assert.deepEqual(cli.claudeAllowed({ mode: 'auto' }, servers), ['mcp__my_notes']);
   assert.deepEqual(cli.claudeAllowed({ mode: 'read' }, servers), []);
   assert.deepEqual(cli.claudeAllowed({ mode: 'auto', allowed: ['mcp__orin'] }, servers), ['mcp__orin', 'mcp__my_notes']);

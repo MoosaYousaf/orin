@@ -1,6 +1,6 @@
 // The prompt market's moderator, run by .github/workflows/prompt-gate.yml with the workflow's own token.
 //   node scripts/prompt-gate.cjs issue    checks the opened or edited issue in GITHUB_EVENT_PATH: a valid prompt gets the
-//                                         "prompt" label (Orin lists only labeled issues); anything else is closed and locked.
+//                                         "prompt" label (Orchestaff lists only labeled issues); anything else is closed and locked.
 //   node scripts/prompt-gate.cjs reports  removes listed prompts that users reported (👎) more than they liked (👍).
 // Issue text is data: it is read from the event file, never put into a shell command.
 const fs = require('node:fs');
@@ -25,7 +25,7 @@ function check(issue, { author, recent = [], listed = [], now = Date.now() }) {
   const text = promptOf(body);
   const name = title.replace(/^Prompt:\s*/, '').trim();
   if (!title.startsWith('Prompt:') || name.length < 3 || name.length > 120) return { reason: 'The title must be "Prompt: <name>", with a name of 3 to 120 characters.' };
-  if (!body.includes(MARKER)) return { reason: 'Publish prompts from Orin (Prompt library → Saved → Publish), so the prompt has the expected format.' };
+  if (!body.includes(MARKER)) return { reason: 'Publish prompts from Orchestaff (Prompt library → Saved → Publish), so the prompt has the expected format.' };
   if (text.length < MIN_TEXT || text.length > MAX_TEXT) return { reason: `A prompt must have ${MIN_TEXT} to ${MAX_TEXT.toLocaleString('en-US')} characters.` };
   if (CONTROL.test(text + name)) return { reason: 'The prompt contains hidden control characters.', spam: true };
   if (LINK.test(text) || LINK.test(name)) return { reason: 'Prompts cannot contain links or web addresses.', spam: true };
@@ -74,7 +74,7 @@ async function gateIssue(call, issue) {
   const result = check(issue, { author, recent, listed });
   if (result.reason) { await reject(call, issue, result); return `rejected: ${result.reason}`; }
   // The label is made once, the first time a prompt passes.
-  await call('POST', '/repos/{repo}/labels', { name: LABEL, color: '000000', description: 'Listed in the Orin prompt library' }).catch(() => {});
+  await call('POST', '/repos/{repo}/labels', { name: LABEL, color: '000000', description: 'Listed in the Orchestaff prompt library' }).catch(() => {});
   await call('POST', `/repos/{repo}/issues/${issue.number}/labels`, { labels: [LABEL] });
   return 'listed';
 }

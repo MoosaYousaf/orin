@@ -68,15 +68,15 @@ export function PromptLibrary({ draft, messages, insert }) {
   // A report is a public 👎 on GitHub. Reported prompts are hidden; the prompt gate removes them for everyone.
   const report = async item => {
     modal.current.close();
-    if (!await askConfirm({ title: 'Report this prompt?', confirmLabel: 'Report', danger: true, message: 'Orin adds a 👎 with your GitHub account (others can see it) and hides the prompt here. Prompts with 3 or more reports, and more reports than likes, are removed from the market.' })) return;
+    if (!await askConfirm({ title: 'Report this prompt?', confirmLabel: 'Report', danger: true, message: 'Orchestaff adds a 👎 with your GitHub account (others can see it) and hides the prompt here. Prompts with 3 or more reports, and more reports than likes, are removed from the market.' })) return;
     try { await call('prompt-market:report', item.number); toast('Reported. The prompt is hidden.'); } catch (error) { toast(error); }
   };
-  // Publishing makes the text public on GitHub, so Orin names the place and asks first.
+  // Publishing makes the text public on GitHub, so Orchestaff names the place and asks first.
   const publish = async body => {
     modal.current.close();
     const title = await askText('Name the prompt for the community', body.replace(/\s+/g, ' ').trim().slice(0, 60));
     if (title === null) return;
-    if (!await askConfirm({ title: 'Publish this prompt on GitHub?', confirmLabel: 'Publish', message: 'Orin opens a public issue in the Orin repository with your GitHub account. Anyone can read it. An automatic check lists it in a minute or two, or closes it with the reason.' })) return;
+    if (!await askConfirm({ title: 'Publish this prompt on GitHub?', confirmLabel: 'Publish', message: 'Orchestaff opens a public issue in the Orchestaff repository with your GitHub account. Anyone can read it. An automatic check lists it in a minute or two, or closes it with the reason.' })) return;
     try { const url = await call('prompt-market:publish', title, body); toast(url ? `Published for review: ${url}` : 'Published for review.'); } catch (error) { toast(error); }
   };
   const choose = async body => {

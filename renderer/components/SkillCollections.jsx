@@ -69,7 +69,7 @@ function VariantEditor({ group, data, onSave, onCancel, busy }) {
     <label>Preferred version
       <Select label="Preferred version" value={preferred} onPick={setPreferred} options={[['', 'Choose automatically'], ...available.filter(skill => members.includes(skill.id)).map(skill => [skill.id, skill.name])]} />
     </label>
-    <p className="muted">Orin uses the preferred version where eligible. Otherwise it favors the most specific model match. Each version keeps its own scope and settings.</p>
+    <p className="muted">Orchestaff uses the preferred version where eligible. Otherwise it favors the most specific model match. Each version keeps its own scope and settings.</p>
     <div className="collection-actions">
       <button type="button" className="btn" onClick={onCancel}>Cancel</button>
       <button className="btn primary" disabled={busy || members.length < 2 || !title.trim()}>Save variants</button>
@@ -184,7 +184,7 @@ export function SkillCollections({ workspaceId }) {
           return <li className="collection-card" key={collection.id}>
             <div className="collection-heading">
               <span className="discover-icon"><Layers size={17} /></span>
-              <div><h2>{collection.title}</h2><span className="muted">{collection.curated ? 'Orin curated' : 'Personal collection'} · {collection.items.length} skills</span></div>
+              <div><h2>{collection.title}</h2><span className="muted">{collection.curated ? 'Orchestaff curated' : 'Personal collection'} · {collection.items.length} skills</span></div>
             </div>
             {collection.description && <p>{collection.description}</p>}
             <details>
@@ -205,7 +205,7 @@ export function SkillCollections({ workspaceId }) {
       <section className="variant-section">
         <div className="skills-head"><h2>Skill variants</h2>
           <button className="btn" onClick={() => { setVariant(empty); setEditor(null); }}><Plus size={15} />Group variants</button></div>
-        <p className="muted">Link installed versions of the same skill. Orin offers one eligible version per model.</p>
+        <p className="muted">Link installed versions of the same skill. Orchestaff offers one eligible version per model.</p>
         {variant && <VariantEditor key={variant.id || 'new'} group={variant} data={data} busy={busy} onCancel={() => setVariant(null)}
           onSave={value => save('skills:variants-save', value)} />}
         {!data.variants.length && <p className="muted">Create a portable copy from My Skills or link versions you already have.</p>}

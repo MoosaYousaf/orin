@@ -164,7 +164,7 @@ test('automation store: export holds settings only; import is all or nothing and
   // A second import passes the Free workflow limit: nothing is added.
   assert.throws(() => target.import(file), /Nothing was imported/);
   assert.equal(target.list('agents').length, 1);
-  assert.throws(() => target.import({ format: 'other' }), /not an Orin automation export/);
+  assert.throws(() => target.import({ format: 'other' }), /not an Orchestaff automation export/);
   assert.throws(() => target.import({ ...file, workflows: [], routines: [{ ...file.routines[0], agentId: 'unknown' }] }), /not in the file/);
   assert.equal(target.list('routines').length, 1);
 });

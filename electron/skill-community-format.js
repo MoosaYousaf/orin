@@ -75,7 +75,7 @@ function bodyOf(input) {
 }
 
 function approvalOf(manifest) {
-  return 'Orin validated the public source and commit for this submission. Review the skill files before installing.\n\n' +
+  return 'Orchestaff validated the public source and commit for this submission. Review the skill files before installing.\n\n' +
     APPROVED_MARKER + '\n' + bodyOf(manifest);
 }
 

@@ -1,6 +1,6 @@
 # Backlog
 
-Work that Orin can build now with no new decision. An agent can work this file in a loop. Plans that need decisions, money, or outside parties are in [ROADMAP.md](ROADMAP.md).
+Work that Orchestaff can build now with no new decision. An agent can work this file in a loop. Plans that need decisions, money, or outside parties are in [ROADMAP.md](ROADMAP.md).
 
 ## Loop protocol
 
@@ -18,7 +18,7 @@ Rules:
 
 - Do not take items with the status `needs-decision`. Ask the user.
 - Do not run live CLI tests. They cost plan quota (see `AGENTS.md`). Use the fake CLIs in `test/fixtures/`.
-- Do not install the app. Installing quits Orin and ends the conversation. Leave the install to the user, or use the launchd handoff only when the user approves it.
+- Do not install the app. Installing quits Orchestaff and ends the conversation. Leave the install to the user, or use the launchd handoff only when the user approves it.
 - Stop the loop after three items with no `done` result. Report why.
 
 Status values: `ready`, `in progress`, `done (<commit>)`, `blocked: <reason>`, `needs-decision`.
@@ -33,18 +33,18 @@ Every known kink, fixed one by one before the next install. Status: `todo`, `don
 | K2 | Planner: deleting a planner conversation, an engineer conversation, or the workspace leaves worktrees and branches, or a running engineer. | Discard the run (stop the engineer, remove worktrees and branches) on delete. | done (46b4265) |
 | K3 | Planner: Claude Code engineers in Auto cannot run shell commands, so they cannot run tests. | Rank Claude Code engineers after other engineers of the same strength unless the access mode is Full; say so in the result. | done (46b4265) |
 | K4 | Global `:focus-visible` sets `border-radius: 6px`, so a focused element changes its corner shape (an odd highlight). | Remove the radius from the global rule; the outline follows each element's own corners. Guard in `styles.test.js`. | done (46b4265) |
-| K5 | Terminal: the tmux status bar uses tmux's default green, against the monochrome theme. | Set a monochrome status style on Orin's own tmux session only. | done (46b4265) |
+| K5 | Terminal: the tmux status bar uses tmux's default green, against the monochrome theme. | Set a monochrome status style on Orchestaff's own tmux session only. | done (46b4265) |
 | K6 | File viewer: the PDF toolbar shows the blob id instead of the file name. | Serve the PDF from a private `orin-file:` URL whose path ends in the file name. | done (46b4265) |
 | K7 | Smoke: one stalled page call (a disposed PDF frame) hung the smoke run for 10 minutes. | A time limit on every page call in the smoke helpers. | done (fd6dee2) |
 | K8 | Smoke: steps time out at random when the Mac is busy (load average above 10). | Scale wait times with the load average. | done (fd6dee2) |
 | K9 | Unit: the background-task tests time out under load (B21). | Same scaling for their event waits. | done (fd6dee2) |
 | K10 | Per-turn token totals are not saved (B20), so the planner budget counts bytes and B13 is blocked. | Save `usage.turn` (input, cached, output, summed over a tool loop) for API and Claude Code replies. | done (a6ea8e4) |
-| K11 | Antigravity Read only: not verified that agy's plan mode blocks edits. | One tiny live agy turn in Read only that asks for a file edit. | done (live 2026-12-07: agy tried a shell command, Orin declined it, no file was made) |
+| K11 | Antigravity Read only: not verified that agy's plan mode blocks edits. | One tiny live agy turn in Read only that asks for a file edit. | done (live 2026-12-07: agy tried a shell command, Orchestaff declined it, no file was made) |
 | K12 | Codex and Antigravity connectors (B8) are tested only with fake CLIs. | One tiny live turn each that calls a stdio test connector. | done (4e235e3; live: Codex, Antigravity Full and Auto, and Claude Code Auto each read the test note, with the secret from the environment or stdin) |
-| K13 | Antigravity signed-out error patterns are guesses. | Only a signed-out agy can show the real text. | done (measured: agy with no sign-in fails with \"Authentication required\"; Orin's pattern matches and shows the `agy` command) |
-| K14 | Attach → Take screenshot is not verified (needs Screen Recording permission for Orin). | Try it after the install. | no fix: removed at the user's request (without Screen Recording permission it captured only the wallpaper) |
+| K13 | Antigravity signed-out error patterns are guesses. | Only a signed-out agy can show the real text. | done (measured: agy with no sign-in fails with \"Authentication required\"; Orchestaff's pattern matches and shows the `agy` command) |
+| K14 | Attach → Take screenshot is not verified (needs Screen Recording permission for Orchestaff). | Try it after the install. | no fix: removed at the user's request (without Screen Recording permission it captured only the wallpaper) |
 | K15 | Full-screen Show in Finder file sheet is not verified. | Try it after the install. | user check |
-| K16 | Found by K12: in Auto, Codex refused connector calls (`approval_policy=never`), and Claude Code and Antigravity ask permission for connector tools, which Orin refuses outside Ask first. | Auto and Full approve the connectors the user turned on in Orin: Codex `default_tools_approval_mode="approve"`, Claude Code `--allowedTools mcp__<name>`, Antigravity trusts only those tools. Read only still refuses. | done (4e235e3) |
+| K16 | Found by K12: in Auto, Codex refused connector calls (`approval_policy=never`), and Claude Code and Antigravity ask permission for connector tools, which Orchestaff refuses outside Ask first. | Auto and Full approve the connectors the user turned on in Orchestaff: Codex `default_tools_approval_mode="approve"`, Claude Code `--allowedTools mcp__<name>`, Antigravity trusts only those tools. Read only still refuses. | done (4e235e3) |
 
 ## Items
 
@@ -59,7 +59,7 @@ Every known kink, fixed one by one before the next install. Status: `todo`, `don
 | B5 | Keyboard shortcut to focus the sidebar search (⌘K). Esc returns focus to the composer. | ⌘K focuses the field. Menu entry in View. | S | done (b6f779b) |
 | B6 | Settings → Models: list connection families removed from the model menu, with Restore for each one. | Restore brings one family back without restoring the others. | S | done (ffa144e) |
 | B7 | Sign in button for Gemini CLI and GitHub Copilot, like Claude Code and Codex, if each CLI has a non-interactive login command. If one has none, show the Terminal command to copy. | Signed-out Gemini or Copilot replies show Sign in or the command. | S | done (fdb7ddc) |
-| B8 | Orin connectors for Codex and Antigravity runs. Today only Claude Code and API models get the user's connectors. Use Codex's MCP config option and the `mcpServers` field of ACP `session/new` for Antigravity. | A Codex run can call an enabled Orin connector. Fake CLI test. | M | done (7209bcb) |
+| B8 | Orchestaff connectors for Codex and Antigravity runs. Today only Claude Code and API models get the user's connectors. Use Codex's MCP config option and the `mcpServers` field of ACP `session/new` for Antigravity. | A Codex run can call an enabled Orchestaff connector. Fake CLI test. | M | done (7209bcb) |
 | B9 | Local models: when `cmake` or the Xcode Command Line Tools are missing, show "Needs developer tools" with the install command, instead of an Install button that fails. | The Install button is replaced on a Mac without `cmake`. Unit test on the status. | S | done (e947dd4) |
 | B10 | Subscriptions page: Codex shows "No plan reading" when no recent Codex session file exists. Show why, and when the next reading can come. | The note names the cause. Codex now reads the account through `account/rateLimits/read`, so a reading shows before the first reply. | S | done (7cbd30a) |
 | B11 | Conversation export and import (JSON and Markdown), from the thread menu. Import makes a new thread that replays the transcript. | Round trip keeps text, tool calls, and files. Unit test. | M | done (b3c007f) |
@@ -70,7 +70,7 @@ Every known kink, fixed one by one before the next install. Status: `todo`, `don
 | B19 | Review the ten remaining moderate advisories in the electron-builder dependency tree and replace or constrain affected build tools without breaking macOS packaging. | `npm audit` has no moderate-or-higher findings, or the remaining findings have documented mitigations and a tracked upstream fix. | M | done (mitigation documented in AUDIT-2026-12-05.md; recheck at electron-builder 27) |
 | B14 | Background tasks: verify Stop on a reply against the real Claude Code `interrupt`. This needs one live Haiku test. | The real CLI sends a `result` after `interrupt`, or the 10 s fallback is confirmed. | S | done (measured: `result` about 30 ms after `interrupt`; tasks keep running) |
 | B15 | Overseer phase 2: a planner (Opus or Fable) that cannot edit files and engineers of any model family in their own git worktrees. Design: `docs/superpowers/specs/2026-12-07-overseer-planner-design.md`. | v1 as in the design: one engineer at a time, budgets, run page, Apply and Discard. | L | done v1 (b944d6a, b1a4f4d; live run passed) |
-| B22 | Planner v2: up to 3 engineers at once, a reviewer from a different model family for each diff, and engineer conversations grouped under their run in the sidebar. | Two tasks run in parallel in a fake-CLI test; the reviewer's verdict appears in the result packet. | L | part done: parallel engineers and the check command before a merge, in Orin Pro (2026-12-22); the reviewer and the sidebar groups are open |
+| B22 | Planner v2: up to 3 engineers at once, a reviewer from a different model family for each diff, and engineer conversations grouped under their run in the sidebar. | Two tasks run in parallel in a fake-CLI test; the reviewer's verdict appears in the result packet. | L | part done: parallel engineers and the check command before a merge, in Orchestaff Pro (2026-12-22); the reviewer and the sidebar groups are open |
 | B16 | Release v0.7.0. A `v*` tag publishes a public DMG. | — | S | waiting: approved by the user for after the open kinks are fixed and the build has a few days of daily use |
 | B23 | Low priority. `/compact` overflow recovery for API and local models. When the history since the last summary exceeds the context window, the summary call also fails, so the thread cannot recover. `/compact` sends only the newest turns that fit in the window, with the same trimming as CLI transcript replays (`replayLimit` and `lastLines` in `electron/providers/transcript.js`). The summary says how many older turns it left out. An automatic compact setting was considered and left out on 2026-12-20: Claude Code and Codex compact by themselves, and the user does not use API or local models now. | A fake-server test: a thread larger than the window compacts, the summary request fits the window, and the next turn succeeds. | S | ready |
 

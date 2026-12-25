@@ -8,7 +8,7 @@ const { pipeline } = require('node:stream/promises');
 // https://antigravity.google/cli/install.sh
 const RELEASES = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app';
 async function installAgy({ prefix, run, env, fetch = globalThis.fetch, platform = process.platform, arch = process.arch }) {
-  if (platform !== 'darwin' || !['x64', 'arm64'].includes(arch)) throw new Error('Antigravity updates in Orin currently support Intel and Apple Silicon Macs.');
+  if (platform !== 'darwin' || !['x64', 'arm64'].includes(arch)) throw new Error('Antigravity updates in Orchestaff currently support Intel and Apple Silicon Macs.');
   const signal = AbortSignal.timeout(5 * 60 * 1000);
   const response = await fetch(`${RELEASES}/manifests/darwin_${arch === 'x64' ? 'amd64' : 'arm64'}.json`, { signal });
   if (!response.ok) throw new Error(`Antigravity release lookup failed (HTTP ${response.status}).`);

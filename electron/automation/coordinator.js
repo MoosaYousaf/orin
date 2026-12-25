@@ -15,17 +15,17 @@ const { checkChains } = require('./store');
 //   at most once, also after a restart.
 // - Order and locks (queue.js): one automated execution per workspace, one per provider, never next to a running
 //   conversation or background task in the same workspace.
-// - Budget before dispatch: an API connection at its monthly spend limit, or a CLI plan that Orin reads as exhausted,
+// - Budget before dispatch: an API connection at its monthly spend limit, or a CLI plan that Orchestaff reads as exhausted,
 //   blocked, or at 90 % or more, pauses the execution. Unknown plan usage does not pause it: the user chose this model,
 //   the same as for a message they send.
 // - Approvals: a request from a scheduled execution waits up to the routine's approvalMinutes ('pause') or is denied at
 //   once ('stop'). Either way, when nobody answered, the run stops and the execution pauses for review.
 // - Restart: work that was in progress is "interrupted" and never started again automatically, because an action
-//   outside Orin may already have happened. Queued work never started, so it still runs (a skipped schedule time
+//   outside Orchestaff may already have happened. Queued work never started, so it still runs (a skipped schedule time
 //   older than the grace period is canceled instead).
 // - Unattended work: a routine with resume 'continue' does not wait for a person after a plan limit or a restart. Its
 //   execution pauses with resumeAt and goes on by itself: after the limit resets, or at the next launch. The agent is
-//   told to check what already happened. This needs the recovery access (Orin Pro), like the manual recovery.
+//   told to check what already happened. This needs the recovery access (Orchestaff Pro), like the manual recovery.
 // - Teams (team.js): a manager's reply can assign tasks to its direct reports. Each task is an execution of the same
 //   routine, and the manager gets one more turn when all of them ended. Any canceled or interrupted part stops the team.
 
@@ -131,7 +131,7 @@ class Coordinator {
 
   // Each explicit recovery has its own record. The original failure and scheduled key stay intact.
   recoverRun(id, mode) {
-    if (!this.recovery()) throw new Error('Routine recovery requires Orin Pro.');
+    if (!this.recovery()) throw new Error('Routine recovery requires Orchestaff Pro.');
     const source = this.log.get(id);
     if (!['failed', 'interrupted'].includes(source?.state) || !['retry', 'continue'].includes(mode)) throw new Error('Invalid recovery request.');
     if (source.delegation) throw new Error('Another agent assigned this run. Run the routine again instead.');
@@ -176,14 +176,14 @@ class Coordinator {
       if (!execution.threadId || !this.runner.runs.has(execution.threadId)) this.set(execution.id, { state: 'queued', reason: '', resumeAt: null, auto: true });
     }
   }
-  // Orin stops during this execution, and its routine is set to go on: it waits for the next launch. Returns false when
+  // Orchestaff stops during this execution, and its routine is set to go on: it waits for the next launch. Returns false when
   // it must be reviewed instead. "starting" is saved before the run begins, so that work starts again from the top.
   park(execution) {
     const routine = this.automation.get('routines', execution.source?.id);
     if (routine?.resume !== 'continue' || (execution.restarts || 0) >= MAX_RESTARTS) return false;
     const began = execution.state !== 'starting';
     const own = !execution.delegation?.reportOf && !execution.trigger.recovery;
-    this.log.update(execution.id, { state: 'paused', reason: 'Orin stopped during this execution. It goes on when Orin is open.', resumeAt: this.now(), restarts: (execution.restarts || 0) + 1,
+    this.log.update(execution.id, { state: 'paused', reason: 'Orchestaff stopped during this execution. It goes on when Orchestaff is open.', resumeAt: this.now(), restarts: (execution.restarts || 0) + 1,
       ...(began ? {} : { attempts: execution.attempts - 1, ...(own ? { threadId: null } : {}) }) });
     return true;
   }
@@ -383,7 +383,7 @@ class Coordinator {
       const continuing = execution.trigger.recovery?.mode === 'continue' && !execution.attempts;
       const reporting = delegation?.reportOf && !execution.attempts;
       const { team, left } = this.team(execution, agent.id);
-      const text = continuing ? this.recovery() : resumed && !reporting ? (execution.auto && this.recovery()) || 'Continue the task. Earlier, Orin paused it for review.'
+      const text = continuing ? this.recovery() : resumed && !reporting ? (execution.auto && this.recovery()) || 'Continue the task. Earlier, Orchestaff paused it for review.'
         : [reporting ? this.results(delegation.reportOf) : agent.instructions, reporting ? '' : delegation?.task || routine.prompt, team.length ? brief(team, left) : ''].filter(Boolean).join('\n\n');
       this.set(id, { state: 'running' });
       this.runner.start(threadId, { text });
@@ -553,11 +553,11 @@ class Coordinator {
     for (const execution of this.log.list({ states: [...LIVE] })) {
       try { this.park(execution); } catch (error) { console.warn('A routine execution could not wait for its next start:', error.message); }
     }
-    const interrupted = this.log.recover(`Orin stopped during this execution. ${REVIEW}`);
+    const interrupted = this.log.recover(`Orchestaff stopped during this execution. ${REVIEW}`);
     for (const execution of this.log.list({ states: ['queued'] })) {
       const routine = this.automation.get('routines', execution.source?.id);
       if (!execution.delegation && execution.trigger.kind === 'schedule' && !execution.trigger.event && routine?.missed !== 'once' && this.now() - execution.trigger.scheduledFor > GRACE_MS) {
-        try { this.log.update(execution.id, { state: 'canceled', reason: 'Orin was closed at the scheduled time.' }); } catch {}
+        try { this.log.update(execution.id, { state: 'canceled', reason: 'Orchestaff was closed at the scheduled time.' }); } catch {}
       }
     }
     // A team with an interrupted part does not go on. A finished team whose manager has no turn yet gets it.
@@ -579,7 +579,7 @@ class Coordinator {
     this.unsubscribe?.();
     // A failed write must not stop the rest of the quit (conversations are saved after this).
     for (const execution of this.log.list({ states: [...LIVE] })) {
-      try { if (!this.park(execution)) this.log.update(execution.id, { state: 'interrupted', reason: `Orin quit during this execution. ${REVIEW}` }); } catch {}
+      try { if (!this.park(execution)) this.log.update(execution.id, { state: 'interrupted', reason: `Orchestaff quit during this execution. ${REVIEW}` }); } catch {}
     }
   }
 }

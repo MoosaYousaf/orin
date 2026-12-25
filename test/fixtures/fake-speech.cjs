@@ -3,7 +3,7 @@
 const mode = process.env.FAKE_SPEECH || 'talk';
 const out = o => process.stdout.write(JSON.stringify(o) + '\n');
 if (mode === 'abort') process.kill(process.pid, 'SIGABRT');
-else if (mode === 'deny') { out({ type: 'error', message: 'Orin cannot use speech recognition.' }); process.exit(1); }
+else if (mode === 'deny') { out({ type: 'error', message: 'Orchestaff cannot use speech recognition.' }); process.exit(1); }
 else {
   out({ type: 'ready', locale: process.argv[2] });
   out({ type: 'level', value: 0.4 });

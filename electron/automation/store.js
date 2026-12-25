@@ -88,7 +88,7 @@ class AutomationStore {
     }
     if (parsed.version > VERSION) {
       this.readOnly.add(kind);
-      this.warnings.push(`Automation ${kind} were saved by a newer version of Orin. They are kept unchanged and are read only here.`);
+      this.warnings.push(`Automation ${kind} were saved by a newer version of Orchestaff. They are kept unchanged and are read only here.`);
       return;
     }
     const seen = new Set();
@@ -104,7 +104,7 @@ class AutomationStore {
     if (this.invalid[kind].length) this.warnings.push(`${this.invalid[kind].length} automation ${kind} record(s) are not valid. They are kept in ${this.file(kind)}.`);
   }
   save(kind, items) {
-    if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orin.`);
+    if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orchestaff.`);
     writeJson(this.file(kind), { format: FORMAT(kind), version: VERSION, items, ...(this.invalid[kind].length ? { invalid: this.invalid[kind] } : {}) });
     // Only persisted records can become runnable.
     this.data[kind] = items;
@@ -137,7 +137,7 @@ class AutomationStore {
     if (kind === 'routines') {
       if (needsScheduler(record.schedule) && (!isDeepStrictEqual(before?.schedule, record.schedule) ||
           (record.enabled && !before?.enabled)) && !this.advancedSchedule()) {
-        throw new Error('Advanced scheduling requires Orin Pro.');
+        throw new Error('Advanced scheduling requires Orchestaff Pro.');
       }
       // An orphan in a hand-edited file must not block unrelated changes.
       const affected = [record];
@@ -185,7 +185,7 @@ class AutomationStore {
     if (kind === 'agents') fs.rmSync(this.memoryFile(id), { force: true });
   }
 
-  // The workspace was removed from Orin. Records keep their settings without the reference; routines turn off.
+  // The workspace was removed from Orchestaff. Records keep their settings without the reference; routines turn off.
   detachWorkspace(workspaceId) {
     let count = 0;
     for (const kind of KINDS) {
@@ -207,8 +207,8 @@ class AutomationStore {
   }
   // Validate before writing and roll back prior collections on a write failure. Imported records get new ids, start turned off, and drop workspaces that do not exist here.
   import(data) {
-    if (data?.format !== EXPORT_FORMAT || !Number.isSafeInteger(data.version) || data.version > VERSION) throw new Error('This is not an Orin automation export this version can read.');
-    for (const kind of KINDS) if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orin.`);
+    if (data?.format !== EXPORT_FORMAT || !Number.isSafeInteger(data.version) || data.version > VERSION) throw new Error('This is not an Orchestaff automation export this version can read.');
+    for (const kind of KINDS) if (this.readOnly.has(kind)) throw new Error(`Automation ${kind} are read only in this version of Orchestaff.`);
     const at = this.now(), ids = new Map();
     const fresh = old => {
       if (typeof old !== 'string' || !old || ids.has(old)) throw new Error('Missing or duplicate record ID in import.');

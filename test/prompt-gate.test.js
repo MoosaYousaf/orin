@@ -13,7 +13,7 @@ test('prompt gate: valid prompts pass; format, links, spam, duplicates, young ac
   assert.equal(ok(issue(good)), '');
   assert.equal(ok(issue('Rename item.link to item.href in app.js and update the tests.')), '');
   assert.match(ok(issue(good, { title: 'Review a diff' })), /title must be/);
-  assert.match(ok(issue(good, { body: good })), /Publish prompts from Orin/);
+  assert.match(ok(issue(good, { body: good })), /Publish prompts from Orchestaff/);
   assert.match(ok(issue('too short')), /20 to 50,000/);
   assert.match(ok(issue(`${good} See https://spam.example`)), /links/);
   assert.match(ok(issue(`${good} Visit cheap-pills.com today`)), /links/);

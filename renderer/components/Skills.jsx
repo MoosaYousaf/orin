@@ -86,7 +86,7 @@ function SkillAccess({ skill, view, close }) {
     {view.workspaces.map(w => <label key={w.id}><input type="checkbox" checked={scope[field].includes(w.id)}
       onChange={e => setScope({ ...scope, [field]: e.target.checked ? [...scope[field], w.id] : scope[field].filter(id => id !== w.id) })} />{w.name}</label>)}
     <ModelAccess {...{ models, setModels, activation, setActivation }} compatibility={skill.compatibility} />
-    <p className="muted">Applies to new requests in Orin. Tools and automatic discovery depend on the model. Separate personal copies may still load.</p>
+    <p className="muted">Applies to new requests in Orchestaff. Tools and automatic discovery depend on the model. Separate personal copies may still load.</p>
     <button className="btn sm" onClick={close}>Cancel</button>
     <button className="btn sm primary" disabled={busy || !models.length} onClick={save}>Save</button>
   </div>;
@@ -96,7 +96,7 @@ function SkillMeter({ meter }) {
   if (!meter) return <p className="muted skill-meter">Run Claude Code once in this workspace to measure its skill list.</p>;
   const over = meter.chars > meter.budget;
   return (
-    <p className={`skill-meter ${over ? 'over' : ''}`} title={`Budget: 1% of a ${meter.window.toLocaleString('en-US')}-token context, about 4 characters a token.${meter.estimated ? ` ${meter.estimated} skills Orin cannot read count as 250 characters each.` : ''}`}>
+    <p className={`skill-meter ${over ? 'over' : ''}`} title={`Budget: 1% of a ${meter.window.toLocaleString('en-US')}-token context, about 4 characters a token.${meter.estimated ? ` ${meter.estimated} skills Orchestaff cannot read count as 250 characters each.` : ''}`}>
       Claude Code lists {meter.count} skills: about {meter.chars.toLocaleString('en-US')} of {meter.budget.toLocaleString('en-US')} characters.
       {over ? ' Over the budget, Claude Code drops descriptions, and those skills rarely trigger. Turn off skills that you do not use here.' : ''}
     </p>
@@ -115,12 +115,12 @@ export function AdvancedSkills({ workspaceId }) {
   if (!view) return <p>Loading…</p>;
   const share = guard(async e => {
     const on = e.target.checked;
-    const message = on ? 'Copy all-workspace skills to ~/.claude/skills and ~/.agents/skills for use outside Orin. Existing folders stay intact. Antigravity loads personal copies even where you turn them off.' : 'Move unchanged shared copies to the Trash. Original and edited folders stay in place.';
+    const message = on ? 'Copy all-workspace skills to ~/.claude/skills and ~/.agents/skills for use outside Orchestaff. Existing folders stay intact. Antigravity loads personal copies even where you turn them off.' : 'Move unchanged shared copies to the Trash. Original and edited folders stay in place.';
     if (await askConfirm({ title: on ? 'Share with terminal CLIs?' : 'Stop sharing?', message, confirmLabel: on ? 'Share' : 'Stop sharing' })) await call('skills:share', on);
   });
   const unused = view.library.filter(s => s.unused).map(s => s.name);
   const prune = guard(async () => {
-    if (!await askConfirm({ title: 'Turn off unused skills here?', message: `Orin has no recorded use here in 30 days for ${unused.join(', ')}. CLI detection can miss uses. You can turn them back on individually.`, confirmLabel: 'Turn off here' })) return;
+    if (!await askConfirm({ title: 'Turn off unused skills here?', message: `Orchestaff has no recorded use here in 30 days for ${unused.join(', ')}. CLI detection can miss uses. You can turn them back on individually.`, confirmLabel: 'Turn off here' })) return;
     const changed = await call('skills:prune', workspaceId, unused);
     toast(`Turned off ${changed.length} in this workspace.`);
   });
@@ -249,7 +249,7 @@ function Library({ workspaceId }) {
     <div className="skill-name">
       <input type="checkbox" aria-label={`${s.source} ${s.name} on in this workspace`} checked={s.active} onChange={guard(e => call('skills:external', workspaceId, s.path, e.target.checked))} />
       <span>{s.source}</span>
-      <button className="btn sm" disabled={loading} onClick={() => startReview('external', s)}>Add to Orin…</button>
+      <button className="btn sm" disabled={loading} onClick={() => startReview('external', s)}>Add to Orchestaff…</button>
       <button className="btn sm" aria-label={`Remove ${s.source} ${s.name}`} disabled={loading} onClick={() => setRemoving({ kind: 'external', copy: s })}>Remove…</button>
     </div>
     <div className="skill-cover">{s.path}</div>
@@ -304,7 +304,7 @@ function Library({ workspaceId }) {
           <MenuItem key={key} danger={key === 'delete'} onClick={() => apply(key)}>{label}</MenuItem>)}
       </Menu>}
       {visible.length > 0 && <div className="library-grid library-labels">
-        <input type="checkbox" aria-label="Select visible Orin skills" ref={el => { if (el) el.indeterminate = !!chosen.length && chosen.length < visible.length; }}
+        <input type="checkbox" aria-label="Select visible Orchestaff skills" ref={el => { if (el) el.indeterminate = !!chosen.length && chosen.length < visible.length; }}
           checked={chosen.length === visible.length} onChange={e => { reset(); if (e.target.checked) select(visible.map(s => s.id)); }} />
         <span>Skill</span><span>Workspaces</span><span>Models</span><span>On here</span>
       </div>}
@@ -329,7 +329,7 @@ function Library({ workspaceId }) {
             <SkillAccess skill={s} view={view} close={() => setEditing(null)} />
           </div>}
           {s.available && <button className="btn sm" disabled={loading} onClick={() => startReview('update', s)}>Review update</button>}
-          {s.changed.length > 0 && <div className="hint warn">Personal copies changed or missing at {s.changed.join(', ')}. Orin keeps edits intact.</div>}
+          {s.changed.length > 0 && <div className="hint warn">Personal copies changed or missing at {s.changed.join(', ')}. Orchestaff keeps edits intact.</div>}
           {s.agy && (!s.active || s.policy.activation === 'manual' || s.policy.models !== 'all') && <p className="hint warn">Antigravity still loads the personal copy.</p>}
           {!!copies.length && <details><summary>{copies.length} external {copies.length === 1 ? 'copy' : 'copies'} with this name</summary>{copies.map(external)}</details>}
         </li> : <li key={copies[0].path}>

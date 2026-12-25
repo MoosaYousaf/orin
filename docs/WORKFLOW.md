@@ -1,10 +1,10 @@
-# Orin workflow and engineering plan
+# Orchestaff workflow and engineering plan
 
 Status of each item: see "Workflow plan queue" in [BACKLOG.md](BACKLOG.md). Measurements there changed the order: draft recovery first; indexed search and storage work wait for real long conversations.
 
 ## 1. Start with a repeatable workflow
 
-Use a fixture with 2,000 messages, two panes, a streaming reply, a large tool log and an unsent draft with a file. Find an earlier decision, jump to the request that produced it, reuse part of that request, switch models, run tests and review the changes. Repeat after restarting Orin. Keep the same workflow usable offline.
+Use a fixture with 2,000 messages, two panes, a streaming reply, a large tool log and an unsent draft with a file. Find an earlier decision, jump to the request that produced it, reuse part of that request, switch models, run tests and review the changes. Repeat after restarting Orchestaff. Keep the same workflow usable offline.
 
 Measure on the same Mac and build over 30 runs. Record median and p95 time to the first highlighted match, input jump, library opening and first visible token. Separate provider latency from renderer latency. Track peak memory, dropped draft edits, unexpected disclosure changes and the number of steps to recover context. Use synthetic content and local timings. Keep text, paths and credentials out of metrics.
 
@@ -46,7 +46,7 @@ For a hosted community, start with browsing and explicit publishing. Use a separ
 
 ## 5. Make model handoffs predictable
 
-Use runner.js and providers/transcript.js as the source of truth. Extract one function that prepares the actual send and a summary for the model picker. Show whether Orin will resume a session, catch up a parked session or replay a transcript. Include omitted turns, attachment support, effective access mode and estimated context usage. Label unknown limits as unknown.
+Use runner.js and providers/transcript.js as the source of truth. Extract one function that prepares the actual send and a summary for the model picker. Show whether Orchestaff will resume a session, catch up a parked session or replay a transcript. Include omitted turns, attachment support, effective access mode and estimated context usage. Label unknown limits as unknown.
 
 Offer a pinned handoff with the goal, decisions, changed files, tests and unresolved questions. Let the user edit it. Generate it on request, disclose any extra model call and invalidate stale file references after rewind. Preserve explicit model choices and paid-provider settings.
 

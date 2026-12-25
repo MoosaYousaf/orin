@@ -7,7 +7,7 @@ const URL = 'https://models.dev/api.json';
 const DAY = 24 * 60 * 60 * 1000;
 const NEW_DAYS = 14;
 
-// Only the fields Orin uses; the full catalog is about 6 MB.
+// Only the fields Orchestaff uses; the full catalog is about 6 MB.
 function shorten(data) {
   const providers = {};
   for (const id of Object.keys(data || {})) {
@@ -83,7 +83,7 @@ class ModelCatalog {
   // Keeps the last good catalog when the download fails.
   async refresh({ force = false } = {}) {
     if (!force && this.fresh()) return this.data;
-    const response = await this.fetch(URL, { headers: { 'User-Agent': 'Orin' }, signal: AbortSignal.timeout(30000) });
+    const response = await this.fetch(URL, { headers: { 'User-Agent': 'Orchestaff' }, signal: AbortSignal.timeout(30000) });
     if (!response.ok) throw new Error(`The model catalog is unavailable (HTTP ${response.status}).`);
     let data;
     if (response.body) {

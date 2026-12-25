@@ -7,6 +7,8 @@ import { useStore, setUi, call, guard, toast, askConfirm, errorText } from '../s
 import { routeIcon } from './ModelPicker.jsx';
 import { LocalModels } from './LocalModels.jsx';
 import { CliUpdate } from './CliUpdate.jsx';
+import { CliForm } from './CliForm.jsx';
+import { ProviderLogo, companyOf } from './ProviderLogo.jsx';
 import { routeLabel } from '../labels.js';
 import { agoText, level, refreshLimits, useLimits, windowText } from '../limits.js';
 import { Select } from './Select.jsx';
@@ -58,8 +60,8 @@ function ConnectionForm({ initial, onDone }) {
           <input type="number" min="0" step="1" value={form.monthlyLimit ?? ''} onChange={field('monthlyLimit')} placeholder="No limit" />
         </label>
       ) : null}
-      {preset.route === 'key' ? <p className="hint">Orin estimates cost from token counts and public prices, and stops new replies at the limit. A reply in progress can go over. Your provider's bill is the real figure.</p> : null}
-      {preset.route === 'local' ? <p className="hint">Start {preset.name} first. Orin lists the models it has downloaded.</p> : null}
+      {preset.route === 'key' ? <p className="hint">Orchestaff estimates cost from token counts and public prices, and stops new replies at the limit. A reply in progress can go over. Your provider's bill is the real figure.</p> : null}
+      {preset.route === 'local' ? <p className="hint">Start {preset.name} first. Orchestaff lists the models it has downloaded.</p> : null}
       <p className="hint">Keys are encrypted with your macOS Keychain and stay on this Mac.</p>
       <div className="form-actions"><button className="btn" onClick={onDone}>Cancel</button><button className="btn primary" onClick={save}>Save and test</button></div>
     </div>
@@ -78,7 +80,7 @@ function ModelsPane() {
   return (
     <>
       <h2>Models</h2>
-      <p className="lede">Use subscriptions through their official CLIs, add API keys, or point Orin at a local model server.</p>
+      <p className="lede">Use subscriptions through their official CLIs, add API keys, or point Orchestaff at a local model server.</p>
       <p className="hint">Subscriptions through official CLIs ({clis.filter(c => c.ready).length} of {clis.length} ready) have their own page: <button className="link" onClick={() => setUi({ settings: 'subscriptions' })}>Subscriptions</button>.</p>
       {removed.length ? <>
         <h3>Removed from the model menu</h3>
@@ -113,7 +115,6 @@ function ModelsPane() {
 }
 
 // Subscription CLIs, grouped by state: ready (with the plan and its usage windows) and not installed.
-const VENDOR = { claude: 'Anthropic', codex: 'OpenAI', copilot: 'GitHub', agy: 'Google' };
 function PlanUsage({ connection, cli }) {
   const reading = useLimits(connection.id, cli);
   if (!reading) return <span className="plan-note">Reading plan usage…</span>;
@@ -133,7 +134,7 @@ function PlanUsage({ connection, cli }) {
   );
 }
 // signedIn comes from the CLI's own status command. It is null when the CLI does not say.
-function SubscriptionCard({ connection, preset }) {
+function SubscriptionCard({ connection, preset, saved, onEdit }) {
   const [account, setAccount] = useState(null);
   const [changing, setChanging] = useState(false);
   const load = () => call('cli:account', connection.id).then(setAccount, toast);
@@ -150,14 +151,16 @@ function SubscriptionCard({ connection, preset }) {
   return (
     <li className="sub-card">
       <div className="sub-head">
-        <routeIcon.subscription size={15} />
-        <div className="row-main"><strong>{connection.name}</strong><span>{VENDOR[preset.cli] || ''}{preset.note ? ` · ${preset.note}` : connection.ready ? ' · Uses your CLI sign-in, with its tools and file access.' : ''}</span></div>
+        <ProviderLogo connection={connection} size={16} />
+        <div className="row-main"><strong>{connection.name}</strong><span>{[companyOf(connection) || (saved ? preset.agent.command : ''), preset.note || (connection.ready ? 'Uses your CLI sign-in, with its tools and file access.' : '')].filter(Boolean).join(' · ')}</span></div>
         <Status ok={!!account && account.signedIn !== false}>{state}</Status>
         {account?.signedIn && account.canSignOut ? <button className="btn sm" disabled={changing} onClick={signOut}><LogOut size={13} /> Sign out</button> : null}
         {account && !account.signedIn && account.canSignIn ? <button className="btn sm" disabled={changing} onClick={change('cli:sign-in', 'signed in')}><LogIn size={13} /> {changing ? 'Finish in your browser…' : 'Sign in'}</button> : null}
+        {saved && !saved.agent ? <button className="icon-btn sm" title="Edit" aria-label={`Edit ${connection.name}`} onClick={onEdit}><Pencil size={13} /></button> : null}
+        {saved ? <button className="icon-btn sm" title="Remove" aria-label={`Remove ${connection.name}`} onClick={guard(async () => { if (await askConfirm({ title: `Remove ${connection.name}?`, message: 'It leaves the model menu. The CLI itself and its sign-in stay on this Mac.', confirmLabel: 'Remove', danger: true })) await call('cli:remove', connection.id); })}><Trash2 size={13} /></button> : null}
       </div>
       {account?.signedIn === false && !account.canSignIn ? <span className="plan-note">Run <code>{preset.cli} login</code> in Terminal to sign in.</span> : null}
-      {connection.ready ? <PlanUsage connection={connection} cli={preset.cli} /> : <span className="plan-note">Install the CLI and sign in from Terminal, then rescan.</span>}
+      {connection.ready ? (saved ? (preset.agent.login ? <span className="plan-note">To sign in, run <code>{preset.agent.login}</code> in Terminal.</span> : null) : <PlanUsage connection={connection} cli={preset.cli} />) : <span className="plan-note">Install the CLI and sign in from Terminal, then rescan.</span>}
       {['codex', 'claude', 'agy'].includes(preset.cli) ? <CliUpdate cli={preset.cli} title={connection.name} /> : null}
     </li>
   );
@@ -165,16 +168,21 @@ function SubscriptionCard({ connection, preset }) {
 function SubscriptionsPane() {
   const connections = useStore(s => s.app.connections);
   const presets = useStore(s => s.app.presets);
+  const saved = useStore(s => s.app.clis);
+  const addCli = useStore(s => s.ui.addCli);
+  const [editing, setEditing] = useState(addCli ? 'new' : null); // 'new' | a saved CLI
+  useEffect(() => { if (addCli) setUi({ addCli: false }); }, [addCli]);
   const clis = connections.filter(c => c.kind === 'cli');
   const groups = [['Ready', clis.filter(c => c.ready)], ['Not installed', clis.filter(c => !c.ready)]];
   return (
     <>
       <h2>Subscriptions</h2>
-      <p className="lede">Plans you already pay for, used through their official CLIs. Orin reads plan usage for free; it never uses a paid request to check. <button className="icon-btn sm" title="Look for installed CLIs again" onClick={guard(() => call('clis:rescan'))}><RefreshCw size={12} /></button></p>
+      <p className="lede">Plans you already pay for, used through their official CLIs. Orchestaff reads plan usage for free; it never uses a paid request to check. <button className="icon-btn sm" title="Look for installed CLIs again" onClick={guard(() => call('clis:rescan'))}><RefreshCw size={12} /></button></p>
+      {editing ? <CliForm key={editing.id || 'new'} initial={editing === 'new' ? null : editing} onDone={() => setEditing(null)} /> : <button className="btn" onClick={() => setEditing('new')}><Plus size={14} /> Add a CLI</button>}
       {groups.map(([title, list]) => list.length ? (
         <section key={title}>
           <h3>{title}</h3>
-          <ul className="rows sub-list">{list.map(c => <SubscriptionCard key={c.id} connection={c} preset={presets[c.preset]} />)}</ul>
+          <ul className="rows sub-list">{list.map(c => <SubscriptionCard key={c.id} connection={c} preset={presets[c.preset]} saved={saved.find(s => s.id === c.id)} onEdit={() => setEditing(saved.find(s => s.id === c.id))} />)}</ul>
         </section>
       ) : null)}
     </>
@@ -311,15 +319,15 @@ function DesktopSection() {
   return (
     <>
       <h3>Desktop</h3>
-      <label className="check"><input type="checkbox" checked={desk.notify} onChange={e => setPref({ notify: e.target.checked })} /> Notify me when a reply finishes or needs approval while Orin is in the background</label>
-      <label className="check"><input type="checkbox" disabled={!desk.packaged} checked={desk.openAtLogin} onChange={e => setPref({ openAtLogin: e.target.checked })} /> Open Orin at login</label>
+      <label className="check"><input type="checkbox" checked={desk.notify} onChange={e => setPref({ notify: e.target.checked })} /> Notify me when a reply finishes or needs approval while Orchestaff is in the background</label>
+      <label className="check"><input type="checkbox" disabled={!desk.packaged} checked={desk.openAtLogin} onChange={e => setPref({ openAtLogin: e.target.checked })} /> Open Orchestaff at login</label>
       <label className="check"><input type="checkbox" checked={desk.keepAwake} onChange={e => setPref({ keepAwake: e.target.checked })} /> Keep this Mac awake while a routine is on or runs</label>
       {desk.keepAwake ? <p className="hint">Keep the Mac connected to power and its lid open. A closed lid still puts it to sleep.</p> : null}
-      {!desk.packaged ? <p className="hint">Open at login works in the installed app. Run <code>npm run install:mac</code> to install Orin in Applications.</p> : null}
+      {!desk.packaged ? <p className="hint">Open at login works in the installed app. Run <code>npm run install:mac</code> to install Orchestaff in Applications.</p> : null}
       <div className="shortcut-row">
-        <span>Show Orin from any app</span>
+        <span>Show Orchestaff from any app</span>
         <button className={`btn sm shortcut ${recording ? 'on' : ''}`} onClick={() => setRecording(true)} onBlur={() => setRecording(false)}
-          aria-label={`Shortcut that shows Orin: ${recording ? 'press keys' : desk.shortcut || 'off'}`}
+          aria-label={`Shortcut that shows Orchestaff: ${recording ? 'press keys' : desk.shortcut || 'off'}`}
           onKeyDown={e => { if (!recording) return; if (e.key === 'Tab') return setRecording(false); e.preventDefault(); if (e.key === 'Escape') return setRecording(false); const a = accelerator(e); if (a) { setRecording(false); setPref({ shortcut: a }); } }}>
           {recording ? 'Press keys…' : desk.shortcut ? shortcutLabel(desk.shortcut) : 'Off'}
         </button>
@@ -328,11 +336,11 @@ function DesktopSection() {
       {desk.shortcutError ? <p className="hint warn">{desk.shortcutError}</p> : null}
       <h3>Updates</h3>
       <div className="shortcut-row">
-        <span>Orin {desk.version}{u?.newer ? <> · <strong>{u.latest}</strong> is available</> : u?.latest ? ' · up to date' : ''}</span>
+        <span>Orchestaff {desk.version}{u?.newer ? <> · <strong>{u.latest}</strong> is available</> : u?.latest ? ' · up to date' : ''}</span>
         {u?.newer ? <button className="btn sm" onClick={guard(() => call('update:open'))}>Get {u.latest}</button> : null}
         <button className="btn sm" disabled={checking} onClick={check}>{checking ? 'Checking…' : 'Check now'}</button>
       </div>
-      <p className="hint">{u?.error ? `${u.error} ` : ''}{prefs.autoConnect !== false ? 'Orin checks GitHub Releases when it starts and once a day.' : 'Automatic checks are off (see Privacy).'} It does not install updates itself, because unsigned apps cannot update in place. From source, run <code>git pull</code> and <code>npm run install:mac</code>.</p>
+      <p className="hint">{u?.error ? `${u.error} ` : ''}{prefs.autoConnect !== false ? 'Orchestaff checks GitHub Releases when it starts and once a day.' : 'Automatic checks are off (see Privacy).'} It does not install updates itself, because unsigned apps cannot update in place. From source, run <code>git pull</code> and <code>npm run install:mac</code>.</p>
     </>
   );
 }
@@ -349,7 +357,7 @@ function VoiceSection() {
     <>
       <h3>Voice input</h3>
       <p className="hint">Click the microphone to start and click again to stop, or hold it to talk and release to stop. <kbd>Fn</kbd> works the same way, and Esc cancels. The words show in the message box while you speak. Apple speech recognition runs on this Mac; audio is not sent anywhere. The first use asks for the Speech Recognition permission.</p>
-      {!voice.available ? <p className="hint warn">The speech helper is missing from this copy of Orin. Install the Xcode Command Line Tools (xcode-select --install), then run npm run build.</p> : null}
+      {!voice.available ? <p className="hint warn">The speech helper is missing from this copy of Orchestaff. Install the Xcode Command Line Tools (xcode-select --install), then run npm run build.</p> : null}
       <label className="field voice-language"><span>Language you speak</span>
         <Select label="Language you speak" value={voice.language} onPick={language => setVoice({ language })} options={LANGUAGES} />
       </label>
@@ -372,11 +380,11 @@ function OverseerSection() {
   return (
     <>
       <h3>Overseer</h3>
-      <p className="hint">Turn on Overseer in the model menu of a code conversation in git, then choose the model that plans. Claude Code, Codex, API, and local models can plan; a strong model plans best. The Overseer writes a plan and gives each task to an engineer, in its own git worktree. For each task, Orin skips plans at 90% usage or higher and prefers a different plan from the Overseer's. You apply or discard the result.</p>
+      <p className="hint">Turn on Overseer in the model menu of a code conversation in git, then choose the model that plans. Claude Code, Codex, API, and local models can plan; a strong model plans best. The Overseer writes a plan and gives each task to an engineer, in its own git worktree. For each task, Orchestaff skips plans at 90% usage or higher and prefers a different plan from the Overseer's. You apply or discard the result.</p>
       <h3>Engineers</h3>
       <p className="hint">The models the Overseer may give tasks to. Engineers edit files and run commands, so only the models of your CLIs can be engineers. A CLI is on after it answered in one of your conversations.</p>
       <label className="check"><input type="checkbox" checked={!!prefs.allowUnknownUsage} onChange={e => setOverseer({ allowUnknownUsage: e.target.checked })} /> Allow CLI engineers when plan usage is unknown</label>
-      <p className="hint">These engineers are a fallback. Orin can only enforce plan budgets for reported windows. You can always select a model yourself.</p>
+      <p className="hint">These engineers are a fallback. Orchestaff can only enforce plan budgets for reported windows. You can always select a model yourself.</p>
       {list?.length ? (
         <div className="overseer-models">
           {list.map(c => (
@@ -409,11 +417,11 @@ function GeneralPane() {
       <VoiceSection />
       <DesktopSection />
       <h3>Privacy</h3>
-      <p className="hint">Orin has no account, no server of its own, and no analytics. Conversations, attached files, and settings stay in this Mac’s Application Support folder. Orin encrypts only keys and sign-ins, so turn on FileVault to protect the rest.</p>
+      <p className="hint">Orchestaff has no account, no server of its own, and no analytics. Conversations, attached files, and settings stay in this Mac’s Application Support folder. Orchestaff encrypts only keys and sign-ins, so turn on FileVault to protect the rest.</p>
       <p className="hint">Your messages, attached files, and tool results go to the model you choose. If you change the model, the new one can get the earlier conversation. The Overseer also sends tasks to its engineers. Connectors that are on get the requests the model makes to them. Each provider, CLI, and connector has its own privacy policy.</p>
       <label className="check"><input type="checkbox" checked={prefs.autoConnect !== false} onChange={e => setPref({ autoConnect: e.target.checked })} /> Connect automatically for updates, skills, and model lists</label>
-      <p className="hint">With this on, Orin asks GitHub for new versions of Orin and for skill listings and updates, and models.dev for the model list. It asks the Codex and Antigravity CLIs for their models. These requests contain no conversations. Skill requests use your GitHub CLI sign-in if you have one. With this off, Orin does not tell you about new versions: use Check now above. Orin still connects when you use a feature that needs it.</p>
-      <p className="hint">If you delete a conversation, Orin deletes its copy and its attached files. CLIs and providers keep their own history. The README lists every connection.</p>
+      <p className="hint">With this on, Orchestaff asks GitHub for new versions of Orchestaff and for skill listings and updates, and models.dev for the model list. It asks the Codex and Antigravity CLIs for their models. These requests contain no conversations. Skill requests use your GitHub CLI sign-in if you have one. With this off, Orchestaff does not tell you about new versions: use Check now above. Orchestaff still connects when you use a feature that needs it.</p>
+      <p className="hint">If you delete a conversation, Orchestaff deletes its copy and its attached files. CLIs and providers keep their own history. The README lists every connection.</p>
     </>
   );
 }

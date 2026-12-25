@@ -1,4 +1,4 @@
-// Original, instruction-only skills shipped with Orin. Catalog metadata stays
+// Original, instruction-only skills shipped with Orchestaff. Catalog metadata stays
 // separate from the instructions that enter the installation review.
 const starter = [
   ['code-review', 'Code Review', 'Development', 'Review a change for bugs, regressions and missing coverage.', 'pull request PR code audit', [
@@ -66,7 +66,7 @@ const starter = [
 module.exports = starter.map(([name, title, category, description, keywords, steps]) => ({
   id: 'orin:' + name,
   name, title, category, description, keywords,
-  publisher: 'Orin',
+  publisher: 'Orchestaff',
   version: '1',
   compatibility: 'all',
   requirements: 'Instructions only. Some checks may need access to the material being reviewed.',

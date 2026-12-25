@@ -1,4 +1,4 @@
-// Monitors the macOS Fn / Globe key (kVK_Function, keyCode 63) for Orin's focused windows.
+// Monitors the macOS Fn / Globe key (kVK_Function, keyCode 63) for Orchestaff's focused windows.
 // Chromium drops Fn flagsChanged events, so DOM keydown/keyup never sees Fn on macOS.
 // A local NSEvent monitor needs no Accessibility or Input Monitoring permission because it
 // only observes events already delivered to this app. Events are always returned untouched.

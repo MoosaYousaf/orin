@@ -7,12 +7,12 @@ const git = async (cwd, args, options = {}) => rawGit(cwd, args, { ...options, e
 
 // Git work for planner runs. Each run has an integration branch in its own worktree; each engineer task has its own
 // branch and worktree from it. The user's checkout changes only at apply. Commits use the user's git identity, or
-// "Orin" when the repository has none.
+// "Orchestaff" when the repository has none.
 const DIFF_MAX = 60000;
 const named = async (top, env = {}) => {
   const name = (await git(top, ['config', 'user.name']).catch(() => '')).trim();
   const email = (await git(top, ['config', 'user.email']).catch(() => '')).trim();
-  return { ...env, ...(name ? {} : { GIT_AUTHOR_NAME: 'Orin', GIT_COMMITTER_NAME: 'Orin' }), ...(email ? {} : { GIT_AUTHOR_EMAIL: 'orin@localhost', GIT_COMMITTER_EMAIL: 'orin@localhost' }) };
+  return { ...env, ...(name ? {} : { GIT_AUTHOR_NAME: 'Orchestaff', GIT_COMMITTER_NAME: 'Orchestaff' }), ...(email ? {} : { GIT_AUTHOR_EMAIL: 'orin@localhost', GIT_COMMITTER_EMAIL: 'orin@localhost' }) };
 };
 // Merges and commits must not run filters or external merge drivers from the repository's own config.
 const SAFE = ['-c', 'merge.renormalize=false', '-c', 'commit.gpgsign=false'];

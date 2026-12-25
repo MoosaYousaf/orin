@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 // Skills in the Agent Skills format (agentskills.io): a folder with a SKILL.md that starts with YAML frontmatter.
-// Orin reads the top-level scalar fields; nested maps and lists (metadata, hooks) only count as present.
+// Orchestaff reads the top-level scalar fields; nested maps and lists (metadata, hooks) only count as present.
 const NAME = /^(?!-)(?!.*--)[a-z0-9-]{1,64}(?<!-)$/;
 
 function frontmatter(text) {
@@ -86,7 +86,7 @@ async function scan(base, place, kind) {
   return found.filter(Boolean);
 }
 
-// Skill folders on disk that Orin does not manage: the personal folders of each CLI, then the workspace's own.
+// Skill folders on disk that Orchestaff does not manage: the personal folders of each CLI, then the workspace's own.
 async function discover(cwd, home = process.env.HOME || '') {
   const lists = await Promise.all([
     ...PERSONAL.map(place => home ? scan(home, place, 'personal') : []),

@@ -4,9 +4,9 @@ const { writeJson } = require('./atomic');
 // API keys and MCP credentials, encrypted with the OS keychain through Electron safeStorage.
 // The file holds only ciphertext; values never go to the renderer.
 // The key for the file is the "Orin Safe Storage" Keychain item. macOS can ask again for access to it after an update
-// that changes how Orin is signed (for example, from a local build to a signed release). A denied or failed unlock
+// that changes how Orchestaff is signed (for example, from a local build to a signed release). A denied or failed unlock
 // leaves the file unchanged and shows LOCKED once, so the user knows why a saved key seems missing.
-const LOCKED = 'Orin cannot unlock its saved API keys and connector sign-ins. This can occur after an update changes how Orin is signed. Quit and open Orin again, and choose Always Allow when macOS asks about "Orin Safe Storage". If macOS does not ask, enter the keys again in Settings.';
+const LOCKED = 'Orchestaff cannot unlock its saved API keys and connector sign-ins. This can occur after an update changes how Orchestaff is signed. Quit and open Orchestaff again, and choose Always Allow when macOS asks about "Orin Safe Storage". If macOS does not ask, enter the keys again in Settings.';
 class Secrets {
   constructor(file, safeStorage) {
     this.file = file;
@@ -34,7 +34,7 @@ class Secrets {
   set(key, value) {
     if (value === null || value === undefined || value === '') delete this.data[key];
     else {
-      if (!this.available()) throw new Error('macOS Keychain encryption is unavailable, so Orin cannot store secrets.');
+      if (!this.available()) throw new Error('macOS Keychain encryption is unavailable, so Orchestaff cannot store secrets.');
       this.data[key] = this.safe.encryptString(JSON.stringify(value)).toString('base64');
     }
     writeJson(this.file, this.data);

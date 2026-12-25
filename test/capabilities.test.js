@@ -16,7 +16,7 @@ test('community always uses Free allowances and never reads grants', () => {
   state.limits.activeAgents = null;
   assert.equal(policy.snapshot().limits.activeAgents, 1);
   for (const key of Object.keys(state.capabilities)) {
-    assert.throws(() => policy.execute(key, () => true), /requires Orin Pro/);
+    assert.throws(() => policy.execute(key, () => true), /requires Orchestaff Pro/);
   }
   assert.equal(policy.execute('free', () => 'ok'), 'ok');
   assert.equal(reads, 0);
@@ -36,7 +36,7 @@ test('official access rechecks the local grant for every action and selects only
   now = 110;
   assert.equal(policy.snapshot().status, 'expired');
   assert.equal(policy.snapshot().plan, 'free');
-  assert.throws(() => policy.execute('workflowRecovery', () => 42), /requires Orin Pro/);
+  assert.throws(() => policy.execute('workflowRecovery', () => 42), /requires Orchestaff Pro/);
   assert.equal(policy.execute('free', () => 1), 1);
 });
 

@@ -67,7 +67,7 @@ function scopedFetch(server) {
 class OAuthProvider {
   constructor(secrets, id) { this.secrets = secrets; this.key = `mcp-oauth:${id}`; this.interactive = false; this.pendingUrl = null; }
   get redirectUrl() { return REDIRECT; }
-  get clientMetadata() { return { client_name: 'Orin', redirect_uris: [REDIRECT], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }; }
+  get clientMetadata() { return { client_name: 'Orchestaff', redirect_uris: [REDIRECT], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }; }
   read() { return this.secrets.get(this.key) || {}; }
   write(patch) { this.secrets.set(this.key, { ...this.read(), ...patch }); }
   clientInformation() { return this.read().client; }
@@ -105,7 +105,7 @@ class Mcp {
   }
   enabledConfigs() { return this.store.data.mcpServers.filter(s => s.enabled).map(s => this.config(s.id)); }
   // CLIs run headlessly, so they cannot complete their own MCP sign-in prompts. Reuse the sign-in the user approved
-  // in Orin. Credentials go only to the CLI (a private temporary file, the environment, or stdin), never to argv or the renderer.
+  // in Orchestaff. Credentials go only to the CLI (a private temporary file, the environment, or stdin), never to argv or the renderer.
   // signIn(server) asks the user and resolves true to open the browser sign-in; onSkip(server, reason) reports a connector left out.
   async cliConfigs({ signIn, onSkip } = {}) {
     const configs = [];
@@ -195,7 +195,7 @@ class Mcp {
         if (!expected || state.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(state), Buffer.from(expected))) { res.writeHead(400, CALLBACK_HEADERS).end(); return; }
         provider.expectedState = null;
         const value = url.searchParams.get('code');
-        res.writeHead(200, CALLBACK_HEADERS).end(`<body style="font:15px -apple-system;padding:40px">${value ? 'Orin is connected. You can close this tab.' : 'Sign-in failed. Return to Orin and try again.'}</body>`);
+        res.writeHead(200, CALLBACK_HEADERS).end(`<body style="font:15px -apple-system;padding:40px">${value ? 'Orchestaff is connected. You can close this tab.' : 'Sign-in failed. Return to Orchestaff and try again.'}</body>`);
         listener.close();
         value ? resolve(value) : reject(new Error(url.searchParams.get('error_description') || 'Sign-in was cancelled.'));
       });

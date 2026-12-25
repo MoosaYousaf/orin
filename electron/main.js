@@ -11,6 +11,7 @@ const { Mcp, serverUrl, revision, checkTransport } = require('./mcp');
 const { appendLine } = require('./atomic');
 const { Runner, mapMode } = require('./runner');
 const { presets, modes } = require('./providers/catalog');
+const agents = require('./providers/agents');
 const projects = require('./projects');
 
 const { cliPath, searchPath: cliSearchPath, login: cliLogin, logout: cliLogout, signedIn, LOGIN, LOGOUT } = require('./providers/cli');
@@ -59,7 +60,10 @@ const { CliUpdates, configure: configureClis } = require('./cli-updates');
 // From package.json, not from Electron: a script started with `electron <file>` reports Electron's version.
 const VERSION = require('../package.json').version;
 
-// `npm start` runs as Orin Dev with its own data folder and instance lock, so it opens next to the installed app.
+// The app was called Orin. The internal name stays: it names the data folder and the Keychain item, so a change would
+// lose the saved conversations and keys. DISPLAY_NAME is the name people see.
+// `npm start` runs as "Orin Dev" with its own data folder and instance lock, so it opens next to the installed app.
+const DISPLAY_NAME = 'Orchestaff';
 app.setName(app.isPackaged ? 'Orin' : 'Orin Dev');
 // The installed app refuses debugging switches: a debug port gives full control of its windows and IPC.
 if (app.isPackaged && process.argv.some(arg => /^--(remote-debugging-(port|pipe)|inspect(-brk|-port)?|js-flags)(=|$)/.test(arg))) app.exit(1);
@@ -71,7 +75,7 @@ configureClis(cliDirectory);
 const cliUpdates = new CliUpdates({ directory: cliDirectory, which: cliPath, searchPath: cliSearchPath });
 // Data saved under the old name moves to the new folder once, before anything reads it.
 if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'), app.isPackaged ? 'Hanobi' : 'Hanobi Dev', app.getName()); } catch (error) { console.error('Could not move the Hanobi data folder:', error); }
-// One Orin at a time: a second launch shows the open window.
+// One Orchestaff at a time: a second launch shows the open window.
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
 let extensions, decisions, automation, executions, coordinator;
@@ -99,18 +103,18 @@ function accountCli(connectionId) {
   if (preset.kind !== 'cli') throw new Error('Only CLI connections have a sign-in here.');
   return preset.cli;
 }
-// The CLI of a connection when Orin can read its plan limits, else null.
+// The CLI of a connection when Orchestaff can read its plan limits, else null.
 function cliOf(connectionId) {
   const preset = presets[connectionId] || presets[store.data.connections.find(c => c.id === connectionId)?.preset];
   return preset?.kind === 'cli' && limits.supports(preset.cli) ? preset.cli : null;
 }
-// A reply that ends, or a request that waits, while Orin is in the background gets a notification.
+// A reply that ends, or a request that waits, while Orchestaff is in the background gets a notification.
 function noticeFor(channel, value) {
   const thread = value?.threadId && store.data.threads.find(t => t.id === value.threadId);
   if (!thread) return;
   // Fixed text, not the reply or the error: a notification can show on the lock screen and in Notification Center.
   if (channel === 'run-state' && !value.running) {
-    attention.notify({ threadId: thread.id, title: thread.title, body: value.error ? 'The reply failed. Open Orin to see why.' : 'The reply is ready.' });
+    attention.notify({ threadId: thread.id, title: thread.title, body: value.error ? 'The reply failed. Open Orchestaff to see why.' : 'The reply is ready.' });
   } else if (channel === 'approval' || channel === 'question') {
     attention.notify({ threadId: thread.id, title: thread.title, body: channel === 'approval' ? `${value.server || 'The agent'} asks to run ${value.tool || value.name || 'a tool'}.` : 'The model has a question for you.', urgent: true });
   }
@@ -123,7 +127,7 @@ function showWindow(threadId) {
   if (threadId) { const open = () => win.webContents.send('open-thread', threadId); win.webContents.isLoading() ? win.webContents.once('did-finish-load', open) : open(); }
   return win;
 }
-// The global shortcut shows Orin from any app, and hides it when it is already in front.
+// The global shortcut shows Orchestaff from any app, and hides it when it is already in front.
 function registerShortcut() {
   globalShortcut.unregisterAll();
   shortcutError = '';
@@ -195,7 +199,8 @@ function state() {
     access: extensions.snapshot(),
     mcpServers: summary.mcpServers.map(s => { const secret = secrets.get(`mcp:${s.id}`) || {}; return { ...s, envKeys: Object.keys(secret.env || {}), headerKeys: Object.keys(secret.headers || {}) }; }),
     connections: runner.connections(),
-    presets: Object.fromEntries(Object.entries(presets).map(([id, p]) => [id, { name: p.name, kind: p.kind, route: p.route, needsKey: !!p.needsKey, baseURL: p.baseURL || '', efforts: p.efforts, keyUrl: p.keyUrl || '', note: p.note || '', customModels: !!p.customModels, asks: !!p.asks, ...(p.kind === 'cli' ? { models: p.models, cli: p.cli } : {}) }])),
+    presets: Object.fromEntries(Object.entries(presets).map(([id, p]) => [id, { name: p.name, kind: p.kind, route: p.route, needsKey: !!p.needsKey, baseURL: p.baseURL || '', efforts: p.efforts, keyUrl: p.keyUrl || '', note: p.note || '', customModels: !!p.customModels, asks: !!p.asks, ...(p.access ? { access: p.access } : {}), ...(p.kind === 'cli' ? { models: p.models, cli: p.cli } : {}),
+      ...(p.agent ? { agent: { protocol: p.agent.protocol, command: [p.agent.command, ...p.agent.args].join(' '), login: p.agent.login } } : {}) }])),
     voice: { language: store.data.preferences.voice?.language || 'en', available: speech.available() },
     local: { engine: engine.status(), downloads: downloads.list(), models: library.list() },
     desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, keepAwake: !!store.data.preferences.keepAwake, update, screenReader: app.accessibilitySupportEnabled },
@@ -305,8 +310,8 @@ async function thumbnail(full, size) {
   return preview.isEmpty() ? null : preview.toPNG();
 }
 
-// In full screen, Finder opens in another Space and the screen leaves Orin. A file sheet on Orin's window shows the
-// folder instead; Open opens the chosen files. Outside full screen, Finder opens on top of Orin.
+// In full screen, Finder opens in another Space and the screen leaves Orchestaff. A file sheet on Orchestaff's window shows the
+// folder instead; Open opens the chosen files. Outside full screen, Finder opens on top of Orchestaff.
 async function reveal(target, { file = false } = {}) {
   const win = BrowserWindow.getFocusedWindow();
   if (!win?.isFullScreen()) {
@@ -404,7 +409,7 @@ const handlers = {
     skillLibrary.forgetWorkspace(id);
     fs.rmSync(path.join(app.getPath('userData'), 'Skills', 'delivery', id), { recursive: true, force: true });
     drafts.prune(store.data.threads.map(t => t.id));
-    // A project folder belongs to Orin, so it goes with the project. A code folder stays on disk.
+    // A project folder belongs to Orchestaff, so it goes with the project. A code folder stays on disk.
     if (workspace.kind === 'project' && fs.existsSync(projectsRoot()) && workspace.path.startsWith(fs.realpathSync(projectsRoot()) + path.sep)) fs.rmSync(workspace.path, { recursive: true, force: true });
     changed();
   },
@@ -456,7 +461,7 @@ const handlers = {
   },
   // Import makes a new conversation in the workspace. No provider session exists for it, so the next turn replays the transcript.
   'thread:import': async workspaceId => {
-    const picked = await dialog.showOpenDialog(activeWindow(), { properties: ['openFile'], filters: [{ name: 'Orin conversation', extensions: ['json'] }] });
+    const picked = await dialog.showOpenDialog(activeWindow(), { properties: ['openFile'], filters: [{ name: 'Orchestaff conversation', extensions: ['json'] }] });
     if (picked.canceled || !picked.filePaths[0]) return null;
     if (fs.statSync(picked.filePaths[0]).size > 200 * 1024 * 1024) throw new Error('The export is larger than 200 MB.');
     const { title, messages } = transfer.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
@@ -616,6 +621,28 @@ const handlers = {
     changed(); return record.id;
   },
   'connection:remove': id => { audit('connection-removed', { connection: id }); store.remove('connections', id); secrets.set(`key:${id}`, null); delete store.data.modelCache[id]; if (store.data.spend) delete store.data.spend[id]; changed(); },
+  // CLIs that the user adds: a known one by its id, or any command.
+  'cli:known': () => agents.known().map(k => ({ ...k, installed: !!cliPath(agents.PREFIX + k.command, true) })),
+  'cli:save': input => {
+    const existing = store.data.clis.find(c => c.id === input?.id && !c.agent);
+    const saved = agents.record(input || {}, existing?.id);
+    store.upsert('clis', saved);
+    agents.register(store.data.clis);
+    cliPath(presets[saved.id].cli, true);
+    // A family that the user removed from the menu earlier shows again.
+    runner.hideFamily(saved.id, false);
+    audit('cli-saved', { cli: saved.id, command: presets[saved.id].agent.command });
+    changed(); return saved.id;
+  },
+  'cli:remove': id => {
+    if (!store.data.clis.some(c => c.id === id)) throw new Error('Only a CLI that you added can be removed.');
+    runner.hideFamily(id, false);
+    store.remove('clis', id);
+    delete store.data.modelCache[id];
+    agents.register(store.data.clis);
+    audit('cli-removed', { cli: id });
+    changed();
+  },
   'mcp:save': async input => {
     const existing = store.data.mcpServers.find(s => s.id === input.id) || {};
     const record = mcpRecord(input, existing);
@@ -680,7 +707,7 @@ const handlers = {
       store.data.preferences.voice = { language: /^[a-z]{2,3}$/.test(voice.language || '') ? voice.language : 'en' };
     }
     if ('shortcut' in patch) { store.data.preferences.shortcut = String(patch.shortcut || '').slice(0, 60); registerShortcut(); }
-    // A login item for the development Electron binary would start Electron, not Orin.
+    // A login item for the development Electron binary would start Electron, not Orchestaff.
     if ('openAtLogin' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!patch.openAtLogin });
     store.save(); if ('theme' in patch) nativeTheme.themeSource = ['light', 'dark'].includes(patch.theme) ? patch.theme : 'system'; changed(); },
   'clis:rescan': async () => {
@@ -697,7 +724,7 @@ const handlers = {
     changed();
     return { ...result, modelError };
   },
-  // Skills: the library (Orin's own copies, with a scope per skill) and the skill folders found on disk.
+  // Skills: the library (Orchestaff's own copies, with a scope per skill) and the skill folders found on disk.
   skills: id => skillView(id),
   'skills:list': id => skillView(id),
   'skill-community:list': refresh => communityView(refresh === true),
@@ -1008,10 +1035,10 @@ const handlers = {
   'snippet:run': (html, title) => { runHtml(html, title); },
   'files:run': async (threadId, file) => { const full = await threadFile(threadId, file); if (!/\.html?$/i.test(full)) throw new Error('Only HTML files can run.'); runHtml(fs.readFileSync(full, 'utf8'), path.basename(full)); },
   // macOS asks once for the microphone. Returns false when the user said no.
-  // The helper asks macOS for speech permission itself; the microphone permission belongs to Orin.
+  // The helper asks macOS for speech permission itself; the microphone permission belongs to Orchestaff.
   'voice:start': async () => {
     const mic = process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted' || await systemPreferences.askForMediaAccess('microphone');
-    if (!mic) throw new Error('Orin cannot use the microphone. Allow it in System Settings → Privacy & Security → Microphone.');
+    if (!mic) throw new Error('Orchestaff cannot use the microphone. Allow it in System Settings → Privacy & Security → Microphone.');
     await speech.start(localeFor(store.data.preferences.voice?.language || 'en', app.getSystemLocale()));
   },
   'voice:stop': () => speech.stop(),
@@ -1056,6 +1083,7 @@ app.whenReady().then(() => {
   });
   sweepTemp(app.getPath('temp'));
   store = new Store(dataFile());
+  agents.register(store.data.clis);
   secrets = new Secrets(path.join(app.getPath('userData'), 'orin-secrets.json'), safeStorage);
   mcp = new Mcp({ store, secrets, openExternal: url => shell.openExternal(url), onChange: changed });
   files = new Files(path.join(app.getPath('userData'), 'Files'), { printPdf, thumbnail });
@@ -1105,7 +1133,7 @@ app.whenReady().then(() => {
   skillCatalog = new SkillCatalog(path.join(app.getPath('userData'), 'orin-skill-catalog.json'), undefined, skillMarket);
   skillInstaller = new SkillInstaller(skillLibrary, { gh: args => github.gh(os.homedir(), args, { timeout: 15000 }) });
   skillTrials = new SkillTrials(skillInstaller);
-  // Skills stay current while Orin is open. Every 5 minutes, and when a window gets focus (at most once a minute):
+  // Skills stay current while Orchestaff is open. Every 5 minutes, and when a window gets focus (at most once a minute):
   // GitHub skills are checked for updates (each one at most every 30 minutes) and the official listings are read again
   // when they are older than an hour. The Skills views reload only when something changed. An update is only marked
   // as available: installing it still needs the review.
@@ -1122,7 +1150,7 @@ app.whenReady().then(() => {
   };
   const autoCheckSkills = backgroundChecks.add(checkSkills, { every: 5 * 60 * 1000 });
   app.on('browser-window-focus', () => { if (Date.now() - lastSkillTick > 60 * 1000) autoCheckSkills(); });
-  // Edits to the skill files on disk (in Orin's library folder) reload the Skills views at once.
+  // Edits to the skill files on disk (in Orchestaff's library folder) reload the Skills views at once.
   let skillWatchTimer = null;
   try {
     fs.mkdirSync(skillLibrary.root, { recursive: true });
@@ -1130,7 +1158,7 @@ app.whenReady().then(() => {
       clearTimeout(skillWatchTimer);
       skillWatchTimer = setTimeout(skillsChanged, 400);
     }).on('error', () => {});
-  } catch { /* No watcher: the views still reload after each change made in Orin. */ }
+  } catch { /* No watcher: the views still reload after each change made in Orchestaff. */ }
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
   decisions = new PendingDecisions({ send });
   runner = new Runner({ store, secrets, mcp, send, audit, files, limits, decisions, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
@@ -1269,8 +1297,9 @@ app.whenReady().then(() => {
   // Scheduled routines start after the edition's limits are known.
   coordinator.start({ powerMonitor });
   keepAwake();
+  app.setAboutPanelOptions({ applicationName: DISPLAY_NAME });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: 'Orin', submenu: [{ role: 'about' }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: DISPLAY_NAME, submenu: [{ role: 'about', label: `About ${DISPLAY_NAME}` }, { type: 'separator' }, { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('menu', 'settings') }, { type: 'separator' }, { role: 'hide', label: `Hide ${DISPLAY_NAME}` }, { role: 'hideOthers' }, { type: 'separator' }, { role: 'quit', label: `Quit ${DISPLAY_NAME}` }] },
     { label: 'File', submenu: [{ label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new-thread') }, { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: createWindow }, { type: 'separator' }, { label: 'Attach Files…', accelerator: 'CmdOrCtrl+U', click: () => focused('attach') }, { label: 'Import Conversation…', click: () => focused('import') }, { type: 'separator' }, { role: 'close' }] },
     // The standard Edit menu plus Find, which searches the conversation in the active pane.
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }, { type: 'separator' },
@@ -1302,14 +1331,14 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('will-quit', () => { fnKey?.stop(); globalShortcut.unregisterAll(); });
-// Quitting ends the Claude Code processes that wait for background tasks, and the tasks with them, so Orin asks first.
+// Quitting ends the Claude Code processes that wait for background tasks, and the tasks with them, so Orchestaff asks first.
 let quitConfirmed = false;
 app.on('before-quit', event => {
   const waiting = runner ? Object.values(runner.backgroundTasks()) : [];
   if (waiting.length && !quitConfirmed) {
     const count = waiting.reduce((n, list) => n + list.length, 0);
     const options = { type: 'warning', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1, message: `${count === 1 ? 'A background task is' : `${count} background tasks are`} still running.`,
-      detail: 'Quitting Orin stops them, and their results do not reach the conversation.' };
+      detail: 'Quitting Orchestaff stops them, and their results do not reach the conversation.' };
     const win = BrowserWindow.getFocusedWindow();
     if ((win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) !== 0) { event.preventDefault(); return; }
     quitConfirmed = true;

@@ -28,11 +28,11 @@ export function CliUpdate({ cli, title }) {
   });
   return <div className="plan-note">
     <div className="shortcut-row">
-      <span title={status?.executable || ''}>{status?.version || `${title} CLI`}{status?.managed ? ' · Managed by Orin' : ''}</span>
+      <span title={status?.executable || ''}>{status?.version || `${title} CLI`}{status?.managed ? ' · Managed by Orchestaff' : ''}</span>
       <button className="btn sm" disabled={busy || status?.updating} onClick={update}><RefreshCw size={12} className={busy ? 'spinning' : ''} />{busy ? 'Updating…' : 'Update to latest'}</button>
     </div>
     {busy ? <p className="hint" role="status">Installing and checking the new CLI. macOS may take up to two minutes to verify its first launch.</p> : null}
-    <p className="hint">Installs the latest official {title} CLI for Orin {cli === 'agy' ? 'from Google’s verified release' : 'using npm'}. New CLI processes use it immediately; active sessions continue. Your sign-in is shared. Models depend on your account.</p>
+    <p className="hint">Installs the latest official {title} CLI for Orchestaff {cli === 'agy' ? 'from Google’s verified release' : 'using npm'}. New CLI processes use it immediately; active sessions continue. Your sign-in is shared. Models depend on your account.</p>
     {error ? <p className="hint warn" role="alert">{error}</p> : null}
   </div>;
 }

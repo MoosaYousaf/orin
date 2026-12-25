@@ -48,7 +48,7 @@ function Submission({ close, published }) {
         <p>Post a public issue to <strong>{preview.repository}</strong> as <strong>@{preview.login}</strong>. The listing appears after moderation.</p>
         <div className="community-preview"><strong>{preview.title}</strong><pre>{preview.body}</pre></div>
       </> : <>
-        <p>Share a public GitHub skill folder. Orin pins its commit and previews the issue before posting.</p>
+        <p>Share a public GitHub skill folder. Orchestaff pins its commit and previews the issue before posting.</p>
         <label>GitHub repository or skill folder URL
           <input required type="url" aria-label="Community skill URL" value={fields.url} maxLength={1100} onChange={event => change('url', event.target.value)} /></label>
         <label>Title<input required value={fields.title} minLength={3} maxLength={120} onChange={event => change('title', event.target.value)} /></label>

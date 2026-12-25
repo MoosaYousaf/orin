@@ -7,6 +7,9 @@ const { replayPrompt, catchUpPrompt } = require('./transcript');
 const codexServer = require('./codex-server');
 const copilotAcp = require('./copilot-acp');
 const agyAcp = require('./agy-acp');
+const acpAgent = require('./acp-agent');
+const agents = require('./agents');
+const textAgent = require('./text-agent');
 const usage = require('./usage');
 const { Draft } = require('../draft');
 const { ClaudeSession } = require('./claude-session');
@@ -20,16 +23,26 @@ function searchPath() {
 }
 
 const located = new Map();
+const runnable = file => { try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; } };
 function cliPath(name, refresh = false) {
+  // A CLI that the user added: a command name, or a full path.
+  if (name.startsWith(agents.PREFIX)) {
+    const command = name.slice(agents.PREFIX.length);
+    if (!command.includes('/')) return locate(command, refresh);
+    const file = command.startsWith('~/') ? path.join(os.homedir(), command.slice(2)) : command;
+    return runnable(file) ? file : null;
+  }
   const managed = managedPath(name);
-  if (managed) return managed;
+  return managed || locate(name, refresh);
+}
+function locate(name, refresh) {
   if (!refresh && located.has(name)) return located.get(name);
-  const found = searchPath().map(d => path.join(d, name)).find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } }) || null;
+  const found = searchPath().map(d => path.join(d, name)).find(runnable) || null;
   located.set(name, found);
   return found;
 }
 
-// OAuth configs are resolved by Mcp.cliConfigs after the user's Orin sign-in. Unresolved ones stay out.
+// OAuth configs are resolved by Mcp.cliConfigs after the user's Orchestaff sign-in. Unresolved ones stay out.
 function claudeMcpConfig(servers) {
   const mcpServers = {};
   for (const s of servers) {
@@ -42,7 +55,7 @@ function claudeMcpConfig(servers) {
   return { mcpServers };
 }
 
-// Orin connectors for Codex: `-c mcp_servers.<name>.…` overrides. Secret values never enter argv: they go in the
+// Orchestaff connectors for Codex: `-c mcp_servers.<name>.…` overrides. Secret values never enter argv: they go in the
 // environment under ORIN_MCP_SECRET_* names, and argv names only the variables. The model's own shell commands may still
 // see them, unless Codex's shell_environment_policy default excludes (names with KEY, SECRET, or TOKEN) apply. The model
 // can call the connector anyway. A stdio server gets its own variable names through a /bin/sh wrapper,
@@ -57,8 +70,8 @@ function codexMcp(servers = [], mode = 'auto') {
     while (used.has(key)) key += '_';
     used.add(key);
     const set = (field, value) => args.push('-c', `mcp_servers.${key}.${field}=${value}`);
-    // A connector the user turned on in Orin runs without asking in Auto and Full, as Codex runs its own tools there.
-    // The planner connector (approve: true) runs without asking in every mode: its tools are Orin's own.
+    // A connector the user turned on in Orchestaff runs without asking in Auto and Full, as Codex runs its own tools there.
+    // The planner connector (approve: true) runs without asking in every mode: its tools are Orchestaff's own.
     if (s.approve || mode === 'auto' || mode === 'full') set('default_tools_approval_mode', toml('approve'));
     if (Number.isFinite(s.toolTimeout)) set('tool_timeout_sec', String(s.toolTimeout));
     const secret = (part, value) => { const name = `ORIN_MCP_SECRET_${i}_${part}`; env[name] = String(value); return name; };
@@ -83,8 +96,8 @@ function codexMcp(servers = [], mode = 'auto') {
   return { args, env };
 }
 
-// Tools Claude Code may use without a permission prompt. In Auto, Orin refuses prompts, so the connectors the user turned on
-// in Orin are allowed by name (Claude names their tools mcp__<server>__<tool>); the planner adds its own server.
+// Tools Claude Code may use without a permission prompt. In Auto, Orchestaff refuses prompts, so the connectors the user turned on
+// in Orchestaff are allowed by name (Claude names their tools mcp__<server>__<tool>); the planner adds its own server.
 const mcpName = name => String(name).replace(/[^A-Za-z0-9_-]/g, '_');
 const claudeAllowed = (thread, servers = []) => [...new Set([...(thread.allowed || []), ...(thread.mode === 'auto' ? servers.map(s => `mcp__${mcpName(s.name)}`) : [])])];
 
@@ -93,7 +106,7 @@ function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpCo
   const modelArgs = model ? ['--model', model] : [];
   if (cli === 'claude') {
     // The prompt goes to stdin as a stream-json message, and permission prompts and questions come back as control requests.
-    // In "ask" Orin shows the permission prompts; in the other modes it denies them, as the CLI does without a person.
+    // In "ask" Orchestaff shows the permission prompts; in the other modes it denies them, as the CLI does without a person.
     const permission = { ask: ['--permission-mode', 'default'], default: ['--permission-mode', 'default'], read: ['--permission-mode', 'plan'], auto: ['--permission-mode', 'acceptEdits'], full: ['--permission-mode', 'bypassPermissions'] }[mode];
     return ['-p', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...permission, ...modelArgs, ...(ephemeral ? ['--no-session-persistence'] : []), ...(pluginDir ? ['--plugin-dir', pluginDir] : []), ...(disabledSkills.length ? ['--settings', JSON.stringify({ skillOverrides: Object.fromEntries(disabledSkills.map(name => [name, 'off'])) })] : []), ...addDirs.flatMap(dir => ['--add-dir', dir]), ...(effort ? ['--effort', effort] : []), ...(sessionId ? ['--resume', sessionId] : []), ...(mcpConfig ? ['--mcp-config', mcpConfig] : []), ...(system ? ['--append-system-prompt', system] : []), ...(tools.length ? ['--tools', tools.join(',')] : []), ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []), ...(allowed.length ? ['--allowedTools', allowed.join(',')] : [])];
   }
@@ -186,18 +199,19 @@ const SIGNED_OUT = {
 const PRESET_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 const signedOut = (cli, text) => !!SIGNED_OUT[cli]?.test(String(text || ''));
 function signInError(name) {
-  return Object.assign(new Error(`${name} is signed out or its sign-in expired. Select Sign in and finish the page in your browser. Orin then sends your message again.`), { signIn: true });
+  return Object.assign(new Error(`${name} is signed out or its sign-in expired. Select Sign in and finish the page in your browser. Orchestaff then sends your message again.`), { signIn: true });
 }
 // The CLI's own browser sign-in. Only CLIs with a non-interactive login command are listed.
 const LOGIN = { claude: ['auth', 'login', '--claudeai'], codex: ['login'], copilot: ['login', '--web-flow'] };
 function signInHint(name, error, connectionId) {
+  if (error?.signInCommand) return { signInCommand: error.signInCommand };
   if (!error?.signIn && !signedOut(name, error?.message)) return {};
   if (LOGIN[name]) return { signIn: connectionId };
   return name === 'agy' ? { signInCommand: name } : {};
 }
 const LOGOUT = { claude: ['auth', 'logout'], codex: ['logout'], agy: ['logout'] };
 const STATUS = { claude: ['auth', 'status', '--json'], codex: ['login', 'status'], agy: ['login', '--status'] };
-// Runs one of the CLI's own account commands. Orin reads no credential, and the output can name the account, so only
+// Runs one of the CLI's own account commands. Orchestaff reads no credential, and the output can name the account, so only
 // the caller sees it.
 function account(cli, args, { signal } = {}) {
   const executable = cliPath(cli);
@@ -215,11 +229,11 @@ async function changeSignIn(cli, args, options) {
   if (code !== 0) throw new Error(output.trim().split('\n').at(-1) || `${cli} ${args.join(' ')} exited with code ${code}.`);
 }
 async function login(cli, options) {
-  if (!cliPath(cli) || !LOGIN[cli]) throw new Error('This CLI has no sign-in command Orin can run. Sign in from Terminal.');
+  if (!cliPath(cli) || !LOGIN[cli]) throw new Error('This CLI has no sign-in command Orchestaff can run. Sign in from Terminal.');
   await changeSignIn(cli, LOGIN[cli], options);
 }
 async function logout(cli) {
-  if (!cliPath(cli) || !LOGOUT[cli]) throw new Error('This CLI has no sign-out command Orin can run. Sign out from Terminal.');
+  if (!cliPath(cli) || !LOGOUT[cli]) throw new Error('This CLI has no sign-out command Orchestaff can run. Sign out from Terminal.');
   await changeSignIn(cli, LOGOUT[cli], { signal: AbortSignal.timeout(30000) });
 }
 // true, false, or null when the CLI does not say (no status command, or an older version without one).
@@ -290,7 +304,7 @@ function background(threadId) {
   return session?.alive ? { tasks: session.tasks, busy: session.busy, stopTask: id => session.stopTask(id), end: () => { session.closeInput(); session.kill(); } } : null;
 }
 
-// A CLI gets the user's environment, as in Terminal (proxies, CA files, provider settings), minus Electron's and Orin's
+// A CLI gets the user's environment, as in Terminal (proxies, CA files, provider settings), minus Electron's and Orchestaff's
 // own switches: ELECTRON_RUN_AS_NODE would change how a Node-based CLI starts.
 function childEnv() {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ELECTRON_|ORIN_)/.test(key))), PATH: searchPath().join(path.delimiter), NO_COLOR: '1' };
@@ -314,6 +328,7 @@ function runTurn({ preset, thread, history, prompt, images = [], imageFallback, 
     ] : input;
     return claudeTurn({ preset, thread, input: content, resume, system, cwd, env, executable, mcpServers, addDirs, pluginDir, disabledSkills, draft, signal, onSession, approve, question, background: hooks });
   }
+  if (preset.agent) return addedTurn({ preset, executable, env, cwd, input, images, imageFallback, resume, thread, draft, signal, onSession, approve, mcpServers, freshInput: history.length ? replayPrompt(history, prompt, replayLimit) : prompt });
   if (preset.cli === 'agy') return agyAcp.run({ executable, env, cwd, input, images, imageFallback, resume, thread, draft, signal, onSession, approve, mcpServers, addDirs });
   const codexConfig = preset.cli === 'codex' ? codexMcp(mcpServers, thread.mode) : { args: [], env: {} };
   Object.assign(env, codexConfig.env);
@@ -347,7 +362,7 @@ function runTurn({ preset, thread, history, prompt, images = [], imageFallback, 
   signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
   // 'close' waits for every holder of the output pipes. A background process that the agent started (a dev server,
-  // `npm start`) inherits them, so the turn also ends shortly after the CLI exits. Orin leaves such processes running.
+  // `npm start`) inherits them, so the turn also ends shortly after the CLI exits. Orchestaff leaves such processes running.
   return new Promise((resolve, reject) => {
     let done = false, timer = null;
     const finish = (code, killedBy) => {
@@ -368,6 +383,24 @@ function runTurn({ preset, thread, history, prompt, images = [], imageFallback, 
     child.on('exit', (code, killedBy) => { timer = setTimeout(() => finish(code, killedBy), EXIT_GRACE_MS); });
     child.on('close', finish);
   });
+}
+
+// A turn of a CLI that the user added. Its sign-in runs in Terminal, because each CLI has its own steps.
+async function addedTurn({ preset, ...options }) {
+  try { return await (preset.agent.protocol === 'text' ? textAgent : acpAgent).run({ preset, ...options }); }
+  catch (error) { throw addedError(preset, error); }
+}
+function addedError(preset, error) {
+  if (error?.code !== acpAgent.AUTH_REQUIRED) return error;
+  const command = preset.agent.login;
+  return Object.assign(new Error(`${preset.name} is signed out. Sign in from Terminal, then send your message again.`), { signIn: true, ...(command ? { signInCommand: command } : {}) });
+}
+async function listAddedModels(preset) {
+  const executable = cliPath(preset.cli, true);
+  if (!executable) throw new Error(`${preset.name} is not installed or not on PATH.`);
+  if (preset.agent.protocol === 'text') return { models: [], efforts: [] };
+  try { return await acpAgent.listModels({ executable, preset, env: childEnv() }); }
+  catch (error) { throw addedError(preset, error); }
 }
 
 // One short request without a session, tools, or files, for helper text such as suggested replies.
@@ -409,4 +442,4 @@ const children = new Set();
 function track(child) { children.add(child); child.once('exit', () => children.delete(child)); child.once('error', () => children.delete(child)); return child; }
 function closeAll() { for (const child of children) child.kill('SIGKILL'); children.clear(); sessions.clear(); }
 
-module.exports = { childEnv, closeAll, background, claudeMcpConfig, codexMcp, claudeAllowed, searchPath, cliPath, command, apply, run, complete, completeArgs, login, logout, signedIn, signedOut, signInHint, LOGIN, LOGOUT };
+module.exports = { listAddedModels, childEnv, closeAll, background, claudeMcpConfig, codexMcp, claudeAllowed, searchPath, cliPath, command, apply, run, complete, completeArgs, login, logout, signedIn, signedOut, signInHint, LOGIN, LOGOUT };

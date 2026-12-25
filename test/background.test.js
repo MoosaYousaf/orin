@@ -51,7 +51,7 @@ test('background tasks: a finished task wakes the session, and its reply is save
     assert.match(textOf(first), /^started pid=\d+$/);
     assert.equal((await tasks).tasks[0].description, 'sleep 1');
     assert.equal(Object.keys(t.runner.backgroundTasks()).length, 1);
-    // The CLI starts the wake-up turn by itself; Orin shows it as a live run and saves it as a new reply.
+    // The CLI starts the wake-up turn by itself; Orchestaff shows it as a live run and saves it as a new reply.
     await wakeStart;
     await wakeEnd;
     const woke = t.store.thread(t.thread.id).messages.at(-1);
@@ -112,7 +112,7 @@ test('background tasks: Stop of a reply keeps the process and its tasks; quiet p
     await end2;
     assert.equal(textOf(await t.turn('pid')), `pid=${pid}`);
     assert.ok(!t.store.thread(t.thread.id).messages.some(m => textOf(m).includes('late text')));
-    // After each quiet period the model gets a check-in turn and the task keeps running; after the last check-in, Orin
+    // After each quiet period the model gets a check-in turn and the task keeps running; after the last check-in, Orchestaff
     // sends no more check-ins, keeps the task running, and notes it under the last reply.
     Object.assign(TIMING, { checkIn: 300, maxCheckIns: 2 });
     t.runner.endBackground(t.thread.id);
@@ -120,7 +120,7 @@ test('background tasks: Stop of a reply keeps the process and its tasks; quiet p
     const before = t.store.thread(t.thread.id).messages.length;
     const noted = () => t.store.thread(t.thread.id).messages.at(-1).notes?.[0] || '';
     for (let i = 0; i < 120 && !noted(); i++) await new Promise(r => setTimeout(r, 50));
-    assert.match(noted(), /^Orin stopped check-ins after 2 check-ins \(about \d+ h\) with no message from you\. The background task keeps running; stop it above the message box, or send a message to start check-ins again\.$/);
+    assert.match(noted(), /^Orchestaff stopped check-ins after 2 check-ins \(about \d+ h\) with no message from you\. The background task keeps running; stop it above the message box, or send a message to start check-ins again\.$/);
     await new Promise(r => setTimeout(r, 900));
     const checks = t.store.thread(t.thread.id).messages.slice(before).filter(m => m.woke?.checkIn);
     assert.equal(checks.length, 2, 'two check-in replies, then no more');

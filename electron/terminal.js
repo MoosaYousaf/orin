@@ -8,7 +8,7 @@ const { searchPath } = require('./providers/cli');
 
 const runFile = promisify(execFile);
 
-// The Terminal page: a tmux client in a pseudo terminal. The tmux session outlives the page and Orin, so leaving the
+// The Terminal page: a tmux client in a pseudo terminal. The tmux session outlives the page and Orchestaff, so leaving the
 // page detaches and opening it again attaches to the same windows. Each code workspace has its own session, named after
 // its folder; everything else uses `orin`. Other terminals reach them with `tmux ls` and `tmux attach -t <name>`.
 // Tests and smoke runs set ORIN_TMUX_SOCKET, so they use their own tmux server.
@@ -155,7 +155,7 @@ class Terminal {
     const socket = process.env.ORIN_TMUX_SOCKET ? ['-L', process.env.ORIN_TMUX_SOCKET] : [];
     const env = terminalEnv();
     const id = crypto.randomUUID();
-    // tmux's default status bar is green. Orin's own session gets a monochrome one, only while the user has not set a
+    // tmux's default status bar is green. Orchestaff's own session gets a monochrome one, only while the user has not set a
     // status style of their own, and never for their other sessions.
     const theme = ['if', '-F', '-t', target, DEFAULT_BAR, `set -t ${target} status-style bg=default,fg=colour244 ; set -t ${target} window-status-current-style fg=default,bold`];
     // tmux shows 10 characters of the session name by default, which hides the workspace.

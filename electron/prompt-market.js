@@ -1,8 +1,8 @@
-// The community prompt market on GitHub, with no server of Orin's own. A prompt is an open issue in the Orin
+// The community prompt market on GitHub, with no server of Orchestaff's own. A prompt is an open issue in the Orchestaff
 // repository with the label "prompt". Only the prompt gate (scripts/prompt-gate.cjs, a GitHub Actions workflow) and
 // maintainers can add the label, so a published prompt shows only after the automatic check. Likes are 👍 reactions,
 // reports are 👎. Reading uses the public GitHub API (no sign-in); like and publish go through the
-// GitHub CLI (gh) with the user's own sign-in, so Orin stores no GitHub token.
+// GitHub CLI (gh) with the user's own sign-in, so Orchestaff stores no GitHub token.
 const REPO = 'MoosaYousaf/orin';
 const LABEL = 'prompt';
 const MARKER = '<!-- orin-prompt -->';
@@ -27,7 +27,7 @@ function promptOf(body) {
 function bodyOf(prompt) {
   const longest = Math.max(0, ...(String(prompt).match(/`+/g) || []).map(run => run.length));
   const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${MARKER}\n${fence}text\n${prompt}\n${fence}\n\nPublished from Orin. An automatic check adds the "${LABEL}" label when the prompt passes; then it shows in every Orin prompt library.`;
+  return `${MARKER}\n${fence}text\n${prompt}\n${fence}\n\nPublished from Orchestaff. An automatic check adds the "${LABEL}" label when the prompt passes; then it shows in every Orchestaff prompt library.`;
 }
 
 class PromptMarket {
@@ -43,7 +43,7 @@ class PromptMarket {
     if (!refresh && this.cache && Date.now() - this.cache.at < CACHE_MS) return { items: this.cache.items };
     try {
       const base = typeof this.base === 'function' ? this.base() : this.base;
-      const response = await this.fetch(`${base}/repos/${this.repo}/issues?labels=${LABEL}&state=open&per_page=100`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Orin' }, signal: AbortSignal.timeout(15000) });
+      const response = await this.fetch(`${base}/repos/${this.repo}/issues?labels=${LABEL}&state=open&per_page=100`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Orchestaff' }, signal: AbortSignal.timeout(15000) });
       if (!response.ok) throw new Error(response.status === 403 || response.status === 429 ? 'GitHub limits reads without sign-in to 60 an hour. Try again later.' : `GitHub answered ${response.status}.`);
       const issues = await response.json();
       const items = (Array.isArray(issues) ? issues : []).filter(i => !i.pull_request).map(i => ({

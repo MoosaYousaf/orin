@@ -24,12 +24,12 @@ const THUMB = 480; // pixels: the long side of a tile thumbnail, twice the large
 const VIEW_THUMB = 1600; // the viewer's picture of files it cannot show itself (HEIC, Excel, PowerPoint)
 const VIEW_TEXT = 2 * 1024 * 1024;
 const TEXTUTIL_IN = /\.(docx?|rtf|odt)$/i; // documents the viewer shows as HTML through textutil
-// Files that macOS runs, installs, or uses as a pointer to something else. Orin shows them in Finder and never opens them:
+// Files that macOS runs, installs, or uses as a pointer to something else. Orchestaff shows them in Finder and never opens them:
 // a model or a repository can make one, and a click in a conversation must not start a program.
 const RUNS = /\.(command|tool|terminal|app|workflow|action|scptd?|applescript|osax|jxa|sh|bash|zsh|csh|tcsh|ksh|fish|py[cw]?|rb|pl|php|js|mjs|cjs|jse|jar|jnlp|pkg|mpkg|dmg|iso|sparseimage|sparsebundle|prefpane|saver|kext|plugin|bundle|qlgenerator|mobileconfig|configprofile|provisionprofile|shortcut|fileloc|inetloc|webloc|afploc|ftploc|url|desktop|exe|msi|bat|cmd|ps1|vbs|scr)$/i;
 const runs = full => RUNS.test(full) || (require('node:fs').statSync(full).mode & 0o111) !== 0;
 
-// Temporary items that a crash left behind; some hold connector tokens. Only Orin's own names, this user's, over a day old.
+// Temporary items that a crash left behind; some hold connector tokens. Only Orchestaff's own names, this user's, over a day old.
 const TEMP = /^orin-((mcp|engine|draft)-[A-Za-z0-9]{6}|index-[0-9a-f-]{36}(\.lock)?|print-[0-9a-f-]{36}\.html)$/;
 function sweepTemp(dir, now = Date.now()) {
   const sync = require('node:fs');
@@ -196,7 +196,7 @@ class Files {
   // Writes a file in the format its extension names. Rich formats take HTML (or simple Markdown).
   async render(target, content, { raw = false } = {}) {
     const name = path.basename(target);
-    if (BINARY_OUT.test(name)) throw new Error(`Orin cannot make ${path.extname(name)} from text. Use a text format, .html, .docx, .rtf, .odt, or .pdf.`);
+    if (BINARY_OUT.test(name)) throw new Error(`Orchestaff cannot make ${path.extname(name)} from text. Use a text format, .html, .docx, .rtf, .odt, or .pdf.`);
     if (raw) {
       if (/\.(docx|pdf|rtf|odt)$/i.test(name)) throw new Error('Source code needs a text file extension.');
       return fs.writeFile(target, String(content));
@@ -225,7 +225,7 @@ class Files {
     if (typeof file !== 'string' || !file) throw new Error('File required.');
     const full = await fs.realpath(path.resolve(workspacePath, file)).catch(() => { throw new Error(`${path.basename(file)} no longer exists.`); });
     const roots = await Promise.all([this.dir(threadId, ''), workspacePath].map(r => fs.realpath(r).catch(() => null)));
-    if (!roots.some(r => r && (full === r || full.startsWith(r + path.sep)))) throw new Error('Orin only opens files from this conversation and its workspace.');
+    if (!roots.some(r => r && (full === r || full.startsWith(r + path.sep)))) throw new Error('Orchestaff only opens files from this conversation and its workspace.');
     const stat = await fs.stat(full);
     if (!stat.isFile()) throw new Error('Not a file.');
     return full;

@@ -56,7 +56,7 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   const done = new Promise(resolve => { finished = resolve; });
   const fail = error => { failure ||= error; finished(); };
 
-  // A server request waits for the user; anything Orin does not handle gets an error so the turn does not hang.
+  // A server request waits for the user; anything Orchestaff does not handle gets an error so the turn does not hang.
   const serve = message => {
     // A user input request: answers are keyed by question id. An empty answer set means the user skipped.
     if (message.method === 'item/tool/requestUserInput' && question) {
@@ -74,7 +74,7 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     }
     const name = NAMES[message.method];
     if (name && mode !== 'ask') { write({ id: message.id, result: { decision: 'decline' } }); return; }
-    if (!name || !approve) { write({ id: message.id, error: { code: -32601, message: `Orin does not handle ${message.method}.` } }); return; }
+    if (!name || !approve) { write({ id: message.id, error: { code: -32601, message: `Orchestaff does not handle ${message.method}.` } }); return; }
     const p = message.params || {};
     const callId = p.itemId;
     const shown = draft.parts.find(part => part.type === 'tool' && part.id === callId);
@@ -130,7 +130,7 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   if (signal.aborted) stop();
 
   const turn = (async () => {
-    await request('initialize', { clientInfo: { name: 'orin', title: 'Orin', version: '1' }, capabilities: { experimentalApi: false, requestAttestation: false } });
+    await request('initialize', { clientInfo: { name: 'orin', title: 'Orchestaff', version: '1' }, capabilities: { experimentalApi: false, requestAttestation: false } });
     write({ method: 'initialized' });
     if (addDirs.length) await request('skills/extraRoots/set', { extraRoots: addDirs });
     const settings = { cwd, ...(policies[mode] || POLICY), ...(model ? { model } : {}) };
@@ -193,7 +193,7 @@ function request({ executable, env, method, params = {}, timeout = 20000, what =
         }
       }
     });
-    write({ id: 1, method: 'initialize', params: { clientInfo: { name: 'orin', title: 'Orin', version: '1' }, capabilities: { experimentalApi: false } } });
+    write({ id: 1, method: 'initialize', params: { clientInfo: { name: 'orin', title: 'Orchestaff', version: '1' }, capabilities: { experimentalApi: false } } });
   });
 }
 

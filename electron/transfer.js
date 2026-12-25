@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { safeName, mediaType } = require('./files');
 
-// Conversation export and import. JSON keeps everything Orin needs to continue the conversation: text, thinking,
+// Conversation export and import. JSON keeps everything Orchestaff needs to continue the conversation: text, thinking,
 // tool calls, images, and attached or made files (their bytes, up to MAX_FILES in total). Provider-native request
 // messages are left out, because they belong to one provider session. Markdown is a readable copy only.
 const FORMAT = 'orin-conversation';
@@ -63,8 +63,8 @@ const decoded = data => Math.floor((data?.length || 0) * 3 / 4);
 // Checks an export and returns { title, messages }. File parts keep their data until writeFiles places them.
 function parse(text) {
   let data;
-  try { data = JSON.parse(text); } catch { throw new Error('This file is not an Orin conversation export.'); }
-  if (data?.format !== FORMAT || data.version !== 1 || !Array.isArray(data.messages)) throw new Error('This file is not an Orin conversation export.');
+  try { data = JSON.parse(text); } catch { throw new Error('This file is not an Orchestaff conversation export.'); }
+  if (data?.format !== FORMAT || data.version !== 1 || !Array.isArray(data.messages)) throw new Error('This file is not an Orchestaff conversation export.');
   let bytes = 0;
   const messages = data.messages.filter(m => (m?.role === 'user' || m?.role === 'assistant') && Array.isArray(m.parts)).map((m, i) => {
     for (const [key, check] of Object.entries(MESSAGE_TYPES)) if (!check(m[key])) throw new Error(`Message ${i + 1} of the export has an invalid ${key}.`);

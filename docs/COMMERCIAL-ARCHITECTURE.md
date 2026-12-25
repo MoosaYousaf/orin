@@ -1,6 +1,6 @@
 # Edition and extension contracts
 
-Orin starts from the same public application in all editions. The [Free baseline](FREE-FEATURE-BASELINE.md) includes the existing Runner, Compare and Planner paths. These paths have no dependency on commercial state.
+Orchestaff starts from the same public application in all editions. The [Free baseline](FREE-FEATURE-BASELINE.md) includes the existing Runner, Compare and Planner paths. These paths have no dependency on commercial state.
 
 ## Build boundary
 

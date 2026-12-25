@@ -512,12 +512,12 @@ test('planner: the end of the reply stops the engineer, saves its work, and refu
   stop.abort();
   assert.match((await waiting).output, /Task 2 \(Fast\): stopped/);
   await api.close();
-  // Orin quit while an engineer worked: the task is not shown as running after the restart.
+  // Orchestaff quit while an engineer worked: the task is not shown as running after the restart.
   fs.writeFileSync(path.join(run.dir, 'run.json'), JSON.stringify({ ...run, tasks: [{ ...run.tasks[0], status: 'running' }] }));
   assert.equal(new Planner({ dir }).runs.get('held').tasks[0].status, 'stopped');
 });
 
-// A bundled policy decides what may run side by side; Orin's own limits and guards stay in the planner.
+// A bundled policy decides what may run side by side; Orchestaff's own limits and guards stay in the planner.
 const lanes = max => () => ({ prompt: 'Independent tasks can run at the same time.', admit: ({ working }) => (working.length >= max ? `All ${max} lanes are busy.` : '') });
 const PARALLEL = n => ({ title: `Part ${n}`, task: 'x', strength: 'fast', files: [`part${n}/`], parallel: true });
 const write = (task, file) => { fs.mkdirSync(path.dirname(path.join(task.worktree, file)), { recursive: true }); fs.writeFileSync(path.join(task.worktree, file), `${file}\n`); };
@@ -622,7 +622,7 @@ test('planner: losing the policy keeps running engineers and refuses another one
   assert.equal(planner.working(run).length, 2);
 });
 
-// A policy with a check: Orin runs it on the merged work in a separate worktree, before the run branch moves.
+// A policy with a check: Orchestaff runs it on the merged work in a separate worktree, before the run branch moves.
 async function checkedRun(t, run, waitMs = 20000) {
   const seen = [], policy = () => ({ prompt: '', admit: () => '', check: id => (id === 'w' ? { command: 'npm test', run: async job => { seen.push(job); return run(job, seen.length); } } : null) });
   const held = await heldEngineer(t, { cli: 'codex', policy });
@@ -661,7 +661,7 @@ test('planner: a merge reaches the run branch only after the check passed on tha
 });
 
 test('planner: a check that cannot start stops the merge', async t => {
-  const { call, work, head } = await checkedRun(t, async () => { throw new Error('Orin cannot read the saved checks'); });
+  const { call, work, head } = await checkedRun(t, async () => { throw new Error('Orchestaff cannot read the saved checks'); });
   const base = head(), task = await work(1, 'a', 'x');
   const refused = await call('merge', { task: 1 });
   assert.equal(refused.isError, true);

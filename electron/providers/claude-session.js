@@ -11,15 +11,15 @@ const SKIPPED = 'The user skipped the questions.';
 
 const EXIT_GRACE_MS = 400; // how long a turn waits for the output pipes after the CLI exits
 // close: after the last task ends, how long stdin stays open for a wake-up turn or the next message.
-// checkIn: after this long with tasks running and no turn, Orin asks the model to check its tasks (a check-in turn). The
-// tasks keep running. maxCheckIns: after this many check-ins in a row with no message from the user (4 hours), Orin
+// checkIn: after this long with tasks running and no turn, Orchestaff asks the model to check its tasks (a check-in turn). The
+// tasks keep running. maxCheckIns: after this many check-ins in a row with no message from the user (4 hours), Orchestaff
 // sends no more check-ins, so a forgotten task does not use plan quota all night. The tasks keep running: a long build
-// is not lost, and a task that ends still starts a wake-up turn (the CLI starts it, not Orin).
+// is not lost, and a task that ends still starts a wake-up turn (the CLI starts it, not Orchestaff).
 // discard: after a stop, events of the interrupted turn are dropped until its result, for at most this long. Claude Code
 // 2.1.314 sends that result about 30 ms after `interrupt` (measured), so this is only a fallback.
 // Tests make them shorter.
 const TIMING = { close: 5000, checkIn: 30 * 60 * 1000, maxCheckIns: 8, discard: 10000 };
-const checkInPrompt = (tasks, minutes) => `[Orin check-in] Your background tasks still run, ${minutes} minutes after the last turn:\n${tasks.map(t => `- ${t.id}: ${t.description || t.type}`).join('\n')}\nCheck each task's output. Stop a task that is stuck, failed, or no longer needed. If they work, reply in one line and keep waiting. Do not start new work.`;
+const checkInPrompt = (tasks, minutes) => `[Orchestaff check-in] Your background tasks still run, ${minutes} minutes after the last turn:\n${tasks.map(t => `- ${t.id}: ${t.description || t.type}`).join('\n')}\nCheck each task's output. Stop a task that is stuck, failed, or no longer needed. If they work, reply in one line and keep waiting. Do not start new work.`;
 const TURN_START = new Set(['stream_event', 'assistant', 'user']);
 
 class ClaudeSession {
@@ -183,7 +183,7 @@ class ClaudeSession {
     this.closeTimer = setTimeout(() => { if (!this.turn && !this.tasks.length) this.closeInput(); }, this.timing.close);
   }
   // The model checks its own tasks and decides; the tasks are not interrupted. The CLI answers the message with a turn
-  // that Orin reads as a wake-up turn, marked as a check-in.
+  // that Orchestaff reads as a wake-up turn, marked as a check-in.
   checkInNow() {
     this.waitTimer = null;
     if (this.turn || !this.tasks.length || !this.open) return;
@@ -210,7 +210,7 @@ class ClaudeSession {
     if (event.type === 'control_cancel_request') { this.asking.get(event.request_id)?.(); this.asking.delete(event.request_id); return; }
     const { request_id, request = {} } = event;
     const reply = response => this.write({ type: 'control_response', response: { request_id, ...response } });
-    if (request.subtype !== 'can_use_tool') { reply({ subtype: 'error', error: `Orin does not handle ${request.subtype} requests.` }); return; }
+    if (request.subtype !== 'can_use_tool') { reply({ subtype: 'error', error: `Orchestaff does not handle ${request.subtype} requests.` }); return; }
     const turn = this.turn;
     const allow = updatedInput => reply({ subtype: 'success', response: { behavior: 'allow', updatedInput } });
     const deny = message => reply({ subtype: 'success', response: { behavior: 'deny', message } });

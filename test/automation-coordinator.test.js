@@ -286,10 +286,10 @@ test('coordinator: a restart interrupts live work and never starts it again; que
   await flush();
   assert.deepEqual([live, queued, manual].map(e => s.log.get(e.id).state), ['running', 'queued', 'queued']);
 
-  // Orin quits.
+  // Orchestaff quits.
   s.coordinator.close();
   assert.equal(s.log.get(live.id).state, 'interrupted');
-  assert.match(s.log.get(live.id).reason, /Orin quit/);
+  assert.match(s.log.get(live.id).reason, /Orchestaff quit/);
 
   // Next launch, an hour later: nothing that started runs again. The scheduled time is past its grace period.
   t += 60 * MIN;
@@ -313,7 +313,7 @@ test('coordinator: a crash between steps is found at the next launch', () => {
   const next = setup({ dir: s.dir });
   const [interrupted] = next.coordinator.recover();
   assert.equal(interrupted.id, record.id);
-  assert.match(interrupted.reason, /Orin stopped during this execution/);
+  assert.match(interrupted.reason, /Orchestaff stopped during this execution/);
 });
 
 test('startup drains existing queued work even when no schedule is due', async t => {
@@ -623,7 +623,7 @@ test('teams: a failed task goes back to the manager; a canceled task stops the w
   assert.deepEqual(s.log.list({ states: ['queued', 'running', 'paused'] }), []);
 });
 
-test('teams: a block that Orin cannot use fails the run, and the limits hold', async () => {
+test('teams: a block that Orchestaff cannot use fails the run, and the limits hold', async () => {
   const bad = [
     s => 'Go.\n```orin-delegate\n[{"agent":',
     s => s.block('nothing'), s => s.block([]),
@@ -664,7 +664,7 @@ test('teams: a restart stops a team with an interrupted part, and gives a finish
   t.coordinator.runNow(t.routine.id);
   await flush(8);
   await t.reply(t.block([{ agent: t.legal.id, task: 'One.' }]));
-  t.coordinator.report = () => {}; // Orin stops between the result and the manager's turn.
+  t.coordinator.report = () => {}; // Orchestaff stops between the result and the manager's turn.
   await t.reply('Done.');
   const next = setup({ dir: t.dir });
   next.coordinator.recover();

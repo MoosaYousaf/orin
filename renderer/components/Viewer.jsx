@@ -92,7 +92,7 @@ function Content({ view, file, threadId }) {
     </div>
   );
   if (view.kind === 'pdf') return view.url ? <div className="viewer-page pdf"><iframe src={view.url} title={file.name} /></div> : <PdfFrame data={view.data} name={file.name} />;
-  // Scripts stay off in documents. The page inherits Orin's policy, so it cannot load anything from outside.
+  // Scripts stay off in documents. The page inherits Orchestaff's policy, so it cannot load anything from outside.
   if (view.kind === 'html') return <div className="viewer-page"><iframe sandbox="" srcDoc={PAGE_MARGIN + view.html} title={file.name} /></div>;
   if (view.kind === 'text') {
     if (file.line) return <div className="viewer-page text"><Highlight text={view.text} line={file.line} /></div>;
@@ -105,7 +105,7 @@ function Content({ view, file, threadId }) {
   return (
     <div className="viewer-note">
       {view.kind === 'picture' ? <img className="viewer-picture" src={view.data} alt={`First page of ${file.name}`} /> : <Icon size={40} strokeWidth={1.4} />}
-      <p className="muted">{view.kind === 'picture' ? 'This is a picture of the first page. Quick Look shows the whole file.' : 'Orin cannot show this file.'}</p>
+      <p className="muted">{view.kind === 'picture' ? 'This is a picture of the first page. Quick Look shows the whole file.' : 'Orchestaff cannot show this file.'}</p>
       <button className="btn" onClick={quickLook}><Eye size={14} /> Open in Quick Look</button>
     </div>
   );

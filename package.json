@@ -33,7 +33,7 @@
   },
   "build": {
     "appId": "dev.orin.app",
-    "productName": "Orin",
+    "productName": "Orchestaff",
     "files": [
       "electron/**/*",
       "dist/renderer/**/*",
@@ -65,11 +65,11 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSDownloadsFolderUsageDescription": "Orin accesses project folders you choose in Downloads so your coding agent can read and edit their files.",
-        "NSDocumentsFolderUsageDescription": "Orin accesses project folders you choose in Documents so your coding agent can read and edit their files.",
-        "NSDesktopFolderUsageDescription": "Orin accesses project folders you choose on Desktop so your coding agent can read and edit their files.",
-        "NSMicrophoneUsageDescription": "Orin uses the microphone for voice input. Speech is turned into text on this Mac and is not sent anywhere.",
-        "NSSpeechRecognitionUsageDescription": "Orin turns your speech into text on this Mac for voice input. Audio is not sent anywhere."
+        "NSDownloadsFolderUsageDescription": "Orchestaff accesses project folders you choose in Downloads so your coding agent can read and edit their files.",
+        "NSDocumentsFolderUsageDescription": "Orchestaff accesses project folders you choose in Documents so your coding agent can read and edit their files.",
+        "NSDesktopFolderUsageDescription": "Orchestaff accesses project folders you choose on Desktop so your coding agent can read and edit their files.",
+        "NSMicrophoneUsageDescription": "Orchestaff uses the microphone for voice input. Speech is turned into text on this Mac and is not sent anywhere.",
+        "NSSpeechRecognitionUsageDescription": "Orchestaff turns your speech into text on this Mac for voice input. Audio is not sent anywhere."
       },
       "icon": "build/icon.icns"
     },

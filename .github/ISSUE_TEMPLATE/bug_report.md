@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Describe a problem you can reproduce in Orin
+about: Describe a problem you can reproduce in Orchestaff
 title: "[Bug] "
 ---
 
@@ -16,4 +16,4 @@ Use a small example with sample data. Include any relevant settings.
 
 ## Environment
 
-List your Orin version, macOS version, Intel or Apple Silicon, and installation method. Include the provider and CLI version if relevant.
+List your Orchestaff version, macOS version, Intel or Apple Silicon, and installation method. Include the provider and CLI version if relevant.

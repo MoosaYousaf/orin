@@ -6,7 +6,7 @@ const { portableVariant, removeMember, pickVariants } = require('./skill-groups'
 const { writeJson } = require('./atomic');
 const { frontmatter, problems, NAME, PERSONAL } = require('./skills');
 
-// The skills library: one copy of each skill that Orin manages, in <userData>/Skills/library/<name>/, and the records in
+// The skills library: one copy of each skill that Orchestaff manages, in <userData>/Skills/library/<name>/, and the records in
 // orin-skills.json (source, tree hash, scope, usage). Design: docs/superpowers/specs/2026-12-17-skills-design.md.
 const LIMITS = { files: 1000, bytes: 20 * 1024 * 1024, file: 5 * 1024 * 1024 };
 const ROUTES = ['claude', 'codex', 'agy', 'api', 'local'];
@@ -129,7 +129,7 @@ class SkillLibrary {
     let real;
     try { real = fs.realpathSync(String(source)); } catch { throw new Error('The folder no longer exists.'); }
     if (!fs.statSync(real).isDirectory()) throw new Error('Choose a skill folder.');
-    if (real === this.dir || real.startsWith(this.dir + path.sep)) throw new Error('This folder is already in the Orin skills folder.');
+    if (real === this.dir || real.startsWith(this.dir + path.sep)) throw new Error('This folder is already in the Orchestaff skills folder.');
     let raw;
     try { raw = fs.readFileSync(path.join(real, 'SKILL.md'), 'utf8'); } catch { throw new Error('The folder has no SKILL.md. Choose the folder that holds it.'); }
     const { fields } = frontmatter(raw);
@@ -300,7 +300,7 @@ class SkillLibrary {
     const managed = path.resolve(this.dir);
     const target = path.resolve(skill.path);
     if (target === managed || target.startsWith(managed + path.sep)) {
-      throw new Error('Orin manages this folder. Remove the skill from My Skills instead.');
+      throw new Error('Orchestaff manages this folder. Remove the skill from My Skills instead.');
     }
     const stat = fs.lstatSync(target, { throwIfNoEntry: false });
     if (!stat) throw new Error('This skill folder is already gone.');
@@ -319,7 +319,7 @@ class SkillLibrary {
       if (stat && !stat.isDirectory()) throw new Error(`Cannot manage a linked or non-directory path: ${dir}`);
     }
   }
-  // Only identical folders transfer to Orin. Show file-level differences before the user picks a version.
+  // Only identical folders transfer to Orchestaff. Show file-level differences before the user picks a version.
   preview(name, source) {
     this.checkPath(name, source);
     const hash = treeHash(source);
@@ -370,7 +370,7 @@ class SkillLibrary {
     const conflicts = [];
     const grouped = new Set(this.data.variants.flatMap(group => group.members));
     for (const record of Object.values(this.data.skills)) {
-      // The terminal has no Orin workspace or model picker to enforce exceptions.
+      // The terminal has no Orchestaff workspace or model picker to enforce exceptions.
       const global = record.scope.all && !record.scope.off.length && !record.policy.paused.length;
       const universal = record.policy.models === 'all' && !record.routes?.off?.length && !Array.isArray(record.source?.compatibility);
       if (!this.data.share || grouped.has(record.id) || !global || !universal || !record.policy.enabled || record.policy.activation !== 'automatic') { await this.unplace(record, false); continue; }
@@ -397,7 +397,7 @@ class SkillLibrary {
     }
     return conflicts;
   }
-  // Only descend through real directories in Orin's generated layouts.
+  // Only descend through real directories in Orchestaff's generated layouts.
   async clearDelivery(name) {
     const base = path.join(this.dir, 'delivery');
     const dirs = parent => fs.lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()

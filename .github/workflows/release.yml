@@ -28,10 +28,10 @@ jobs:
       # with an ad-hoc signature it blocks Electron's own libraries, and it only matters for notarization.
       - run: npm run build && npx electron-builder --mac dmg zip --x64 --arm64 --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false
       - name: Verify signatures
-        run: for app in dist/release/mac*/Orin.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
+        run: for app in dist/release/mac*/Orchestaff.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
       - name: Inspect community contents
         run: |
-          for app in dist/release/mac*/Orin.app; do
+          for app in dist/release/mac*/Orchestaff.app; do
             node scripts/inventory.cjs community "$app" "$(dirname "$app")-inventory.json"
           done
       - name: Checksum release files
@@ -74,16 +74,16 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = "$ARCH"
           shasum -a 256 -c SHA256SUMS.txt
-          ditto -x -k "Orin-$VERSION$SUFFIX-mac.zip" .
-          codesign --verify --deep --strict Orin.app
-          version=$(plutil -extract CFBundleShortVersionString raw Orin.app/Contents/Info.plist)
+          ditto -x -k "Orchestaff-$VERSION$SUFFIX-mac.zip" .
+          codesign --verify --deep --strict Orchestaff.app
+          version=$(plutil -extract CFBundleShortVersionString raw Orchestaff.app/Contents/Info.plist)
           test "$version" = "$VERSION"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
-          hdiutil verify "Orin-$version$SUFFIX.dmg"
-          for file in MacOS/Orin Resources/orin-speech Resources/app.asar.unpacked/dist/native/orin-fn.node; do
-            lipo "Orin.app/Contents/$file" -verify_arch "$ARCH"
+          hdiutil verify "Orchestaff-$version$SUFFIX.dmg"
+          for file in MacOS/Orchestaff Resources/orin-speech Resources/app.asar.unpacked/dist/native/orin-fn.node; do
+            lipo "Orchestaff.app/Contents/$file" -verify_arch "$ARCH"
           done
-          ORIN_USER_DATA="$(mktemp -d)" Orin.app/Contents/MacOS/Orin &
+          ORIN_USER_DATA="$(mktemp -d)" Orchestaff.app/Contents/MacOS/Orchestaff &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do

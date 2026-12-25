@@ -62,7 +62,7 @@ class CliUpdates {
   async install(name) {
     const entry = provider(name);
     const npm = entry.package ? this.which('npm', true) : null;
-    if (entry.package && !npm) throw new Error(`Install Node.js and npm to update ${entry.title} from Orin, then try again.`);
+    if (entry.package && !npm) throw new Error(`Install Node.js and npm to update ${entry.title} from Orchestaff, then try again.`);
     const folder = `${name}-${crypto.randomUUID()}`;
     const prefix = path.join(this.directory, folder);
     fs.mkdirSync(prefix, { recursive: true });

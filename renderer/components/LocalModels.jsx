@@ -15,7 +15,7 @@ function Engine({ engine }) {
         <strong>Local engine</strong>
         {install && !install.error ? <><span>{install.step}</span><Bar label="Local engine install" value={install.progress ?? 0} /></>
           : installed ? <span>llama.cpp {tag}{server ? ` · ${server.ready ? 'running' : 'loading'} ${server.model.split('/').pop()}` : ' · stopped'}</span>
-          : <span>Runs the models on this Mac. Orin builds it once from source (10 to 40 minutes).</span>}
+          : <span>Runs the models on this Mac. Orchestaff builds it once from source (10 to 40 minutes).</span>}
         {install?.error ? <span className="hint warn">{install.error}</span> : null}
         {!installed && !install && !ready ? <span className="hint warn">Needs developer tools: {[!tools.compiler && 'the Xcode Command Line Tools', !tools.cmake && 'CMake'].filter(Boolean).join(' and ')}. Run <code>{tools.command}</code> in Terminal, then select <button className="link" onClick={guard(refresh)}>Check again</button>.</span> : null}
       </div>

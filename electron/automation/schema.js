@@ -75,7 +75,7 @@ const validators = {
       id: id(raw.id), name: text(raw.name, 100, 'name', true), agentId: id(raw.agentId, 'agent'),
       workspaceId: optionalId(raw.workspaceId, 'workspace'), prompt: text(raw.prompt, 20000, 'prompt', true),
       schedule: schedule(raw.schedule), enabled: flag(raw.enabled),
-      // missed: what a schedule does after the Mac slept or Orin was closed. skip: wait for the next time. once: run the
+      // missed: what a schedule does after the Mac slept or Orchestaff was closed. skip: wait for the next time. once: run the
       // latest missed time once. approvals: pause (wait for the user, up to approvalMinutes) or stop (deny at once).
       // resume: what an unfinished run does after a plan limit or a restart. review: wait for the user. continue: go on.
       missed: ['skip', 'once'].includes(raw.missed) ? raw.missed : 'skip',

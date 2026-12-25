@@ -49,7 +49,7 @@ function createPolicy(edition, readGrant, now = Date.now) {
       queues.set(key, job.catch(() => {}));
       return job;
     }
-    if (kind === 'feature' && !snapshot().capabilities[key]) throw new Error('This action requires Orin Pro.');
+    if (kind === 'feature' && !snapshot().capabilities[key]) throw new Error('This action requires Orchestaff Pro.');
     return operation();
   }
   return { snapshot, execute };

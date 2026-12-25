@@ -27,7 +27,7 @@ class SkillInstaller {
     if (source.kind === 'folder') {
       const src = fs.realpathSync(source.path);
       const dest = this.library.dir;
-      if (src === dest || src === path.parse(src).root || dest.startsWith(src + path.sep) || src.startsWith(dest + path.sep)) throw new Error('Choose a folder outside Orin’s skill storage.');
+      if (src === dest || src === path.parse(src).root || dest.startsWith(src + path.sep) || src.startsWith(dest + path.sep)) throw new Error('Choose a folder outside Orchestaff’s skill storage.');
     }
     const stageId = randomUUID();
     const dir = path.join(this.library.dir, 'staging', stageId);

@@ -157,18 +157,18 @@ function ReviewDetails({ trial, cancelLabel, edit, item, share, busy, cancel, su
         <strong>{source.repo}</strong> / {source.subdir || 'repository root'} · {source.ref}
         <div>Commit <code>{source.commit}</code></div>
         {item.previousCommit && <div>Installed <code>{item.previousCommit}</code></div>}
-      </> : source.kind === 'bundled' ? 'Orin starter catalog' : source.path || (source.original ? `Portable copy of ${source.original}` : 'Conversation draft')}{source.folder && source.folder !== '.' && <div>{source.folder}</div>}</div>
+      </> : source.kind === 'bundled' ? 'Orchestaff starter catalog' : source.path || (source.original ? `Portable copy of ${source.original}` : 'Conversation draft')}{source.folder && source.folder !== '.' && <div>{source.folder}</div>}</div>
       {source.communityIssue && <p className="muted">Community submission #{source.communityIssue} by {source.publisher}. Review the instructions and file permissions before installing.</p>}
       {Array.isArray(source.compatibility) && <div className="hint warn">Works with {source.compatibility.map(id => ({ 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', copilot: 'GitHub Copilot' })[id]).join(', ')}. Model choices can narrow this list.</div>}
       {source.kind === 'portable' && <p>Installing links this copy to {source.original} as a variant. Set each version’s workspace and model rules in My Skills.</p>}
-      {item.independent && <p>Orin installs an independent copy. The original stays in place and may still load separately. Choose a different name if this one is taken.</p>}
+      {item.independent && <p>Orchestaff installs an independent copy. The original stays in place and may still load separately. Choose a different name if this one is taken.</p>}
       <label className="skill-rename">Skill name<input aria-label="Skill name" value={name} disabled={!!update} onChange={e => setName(e.target.value)} /></label>
       {!validName.test(name) && <div className="hint warn">Use 1–64 lowercase letters, digits or single hyphens between words.</div>}
       {item.folderName && item.folderName !== name && <div className="muted">The folder “{item.folderName}” will be installed as “{name}”.</div>}
       {issues.map(issue => <div className="hint warn" key={issue}>{issue}</div>)}
       <div className="muted">Use /{name} on allowed models. Automatic discovery depends on model support and catalog settings.{item.code.length > 0 && ' API models can read scripts but cannot run them.'}</div>
       {trial ? <p>{ineligible ? 'Try once supports instruction-only skills without supporting files or runtime settings. Use the install review for this skill.'
-        : 'Add this skill to the next message in your conversation. Orin keeps the reviewed copy for up to an hour so you can install it after trying it.'}</p> :
+        : 'Add this skill to the next message in your conversation. Orchestaff keeps the reviewed copy for up to an hour so you can install it after trying it.'}</p> :
       update ? <div>Keep current model and activation settings · {item.priorScope.all ? 'All workspaces with existing exceptions' : item.priorScope.workspaces.length + ' workspaces'}</div> :
         <div className="skill-settings"><label>Install in<Select label="Install in" value={scope} onPick={setScope} options={[['here', 'This workspace'], ['all', 'All workspaces'], ['none', 'Install only']]} /></label>
         <ModelAccess {...{ models, setModels, activation, setActivation }} compatibility={source.compatibility} /></div>}

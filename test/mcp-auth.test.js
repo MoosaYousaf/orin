@@ -122,7 +122,7 @@ test('Claude gets approved OAuth connectors and refreshed tokens through its pri
   } finally { await mcp.closeAll(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
-test('Claude gets Orin instructions as a system prompt, and Codex gets its web search tool', () => {
+test('Claude gets Orchestaff instructions as a system prompt, and Codex gets its web search tool', () => {
   const claude = command('claude', { mode: 'full', system: 'Return files as fenced blocks.' });
   assert.equal(claude[claude.indexOf('--append-system-prompt') + 1], 'Return files as fenced blocks.');
   assert.ok(!command('claude', { mode: 'full' }).includes('--append-system-prompt'));
@@ -138,7 +138,7 @@ test('a signed-out Claude turn offers Sign in; after the CLI sign-in the same me
   const cli = require('../electron/providers/cli');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-signin-')), bin = path.join(home, '.local/bin'), saved = process.env.HOME;
   fs.mkdirSync(bin, { recursive: true });
-  // Signed out until `claude auth login --claudeai` runs. The reply reports whether Orin's instructions came as a system prompt.
+  // Signed out until `claude auth login --claudeai` runs. The reply reports whether Orchestaff's instructions came as a system prompt.
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node
 const fs = require('node:fs'), path = require('node:path'), marker = path.join(process.env.HOME, 'signed-in');
 const args = process.argv.slice(2);

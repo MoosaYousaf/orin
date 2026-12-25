@@ -7,7 +7,7 @@ const { migrateFromHanobi } = require('../electron/rename');
 
 const appData = () => fs.mkdtempSync(path.join(os.tmpdir(), 'orin-rename-'));
 
-test('the Hanobi data folder moves to Orin with new file names, paths, and tool names', () => {
+test('the Hanobi data folder moves to Orchestaff with new file names, paths, and tool names', () => {
   const root = appData(), old = path.join(root, 'Hanobi');
   fs.mkdirSync(path.join(old, 'Files', 't1', 'in'), { recursive: true });
   fs.writeFileSync(path.join(old, 'Files', 't1', 'in', 'a.txt'), 'x');
@@ -24,7 +24,7 @@ test('the Hanobi data folder moves to Orin with new file names, paths, and tool 
   assert.ok(fs.existsSync(data.threads[0].parts[0].path));
 });
 
-test('nothing moves when Orin data exists, when there is no Hanobi data, or when Hanobi still runs', () => {
+test('nothing moves when Orchestaff data exists, when there is no Hanobi data, or when Hanobi still runs', () => {
   const root = appData();
   assert.equal(migrateFromHanobi(root, 'Hanobi', 'Orin'), 'none');
   fs.mkdirSync(path.join(root, 'Hanobi'));

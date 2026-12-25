@@ -9,7 +9,7 @@ function client(baseURL, apiKey) {
   // Also covers connections saved before plain http to the internet was refused.
   checkTransport(baseURL);
   // Local servers ignore the key, but the SDK requires a value.
-  return new OpenAI({ baseURL, apiKey: apiKey || 'not-needed', maxRetries: 2, defaultHeaders: baseURL.includes('openrouter.ai') ? { 'HTTP-Referer': 'https://github.com/MoosaYousaf/orin', 'X-Title': 'Orin' } : {} });
+  return new OpenAI({ baseURL, apiKey: apiKey || 'not-needed', maxRetries: 2, defaultHeaders: baseURL.includes('openrouter.ai') ? { 'HTTP-Referer': 'https://github.com/MoosaYousaf/orin', 'X-Title': 'Orchestaff' } : {} });
 }
 
 // Some servers (GitHub Models) list models at a separate catalog URL instead of {baseURL}/models.

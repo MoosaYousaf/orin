@@ -105,6 +105,7 @@ Open Settings with ⌘, or the last button in the sidebar. The page buttons are 
 | Feature | Open it | Selector | UI | Main | Test |
 | --- | --- | --- | --- | --- | --- |
 | CLI sign-in, plan usage, updates | Settings → Subscriptions | `.settings-nav button` text "Subscriptions", `.sub-card` | `renderer/components/Settings.jsx`, `renderer/components/CliUpdate.jsx` | `electron/cli-updates.js` | `test/cli-account.test.js`, `test/cli-updates.test.js` |
+| Added CLIs (OpenCode, Grok, Muse, any command) | Model menu → terminal icon, or Settings → Subscriptions → Add a CLI | `[aria-label="Add a CLI"]`, `.cli-form`, `.cli-choice` | `renderer/components/CliForm.jsx`, `renderer/components/ProviderLogo.jsx` | `electron/providers/agents.js`, `electron/providers/acp-agent.js`, `electron/providers/text-agent.js` | `test/agents.test.js` |
 | API keys, spend limit | Settings → Models | `.settings-nav button` text "Models" | `renderer/components/Settings.jsx` | `electron/secrets.js`, `electron/spend.js` | `test/spend.test.js` |
 | Local models and engine | Settings → Models → On this Mac | `.local-engine` | `renderer/components/LocalModels.jsx` | `electron/llama.js` | `test/llama.test.js` |
 | MCP connectors | Settings → Connectors | `.settings-nav button` text "Connectors" | `renderer/components/Settings.jsx` | `electron/mcp.js` | `test/mcp-auth.test.js` |
@@ -117,7 +118,7 @@ Open Settings with ⌘, or the last button in the sidebar. The page buttons are 
 | Dialogs (name, confirm) | Any rename or delete | `.dialog`, `.dialog-title` | `renderer/components/Dialog.jsx` | none | `scripts/smoke.cjs` |
 | Focus and modal keys | Tab, Escape, arrow keys | `.overlay` | `renderer/components/useTopLayer.js`, `renderer/focus.js` | none | `scripts/smoke.cjs` |
 | VoiceOver announcements | Automatic | `.announcer` | `renderer/components/Announcer.jsx` | none | `scripts/smoke.cjs` |
-| Orin mark | Home and empty states | `.empty-mark` | `renderer/components/Mark.jsx` | none | `scripts/smoke.cjs` |
+| Orchestaff mark | Home and empty states | `.empty-mark` | `renderer/components/Mark.jsx` | none | `scripts/smoke.cjs` |
 
 ## Menu shortcuts
 

@@ -280,7 +280,7 @@ function EditBox({ message, onSave, onCancel }) {
 }
 
 // How the Overseer chose the model of a reply.
-const ROUTE_BY = { same: 'Same kind of task, so the model stayed the same (no router call).', router: 'The router model chose this model.', rules: 'Orin\'s fixed rules chose this model.' };
+const ROUTE_BY = { same: 'Same kind of task, so the model stayed the same (no router call).', router: 'The router model chose this model.', rules: 'Orchestaff\'s fixed rules chose this model.' };
 
 function SkillTrialResult({ trial, threadId, busy }) {
   const [status, setStatus] = useState(null);

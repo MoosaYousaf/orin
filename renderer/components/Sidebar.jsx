@@ -129,7 +129,7 @@ function Workspace({ workspace, threads, groups }) {
   // The rows shown are the first ones of ids, so a row's place in the section is its place in ids.
   useSortable(section, { items: rowsOf, filter: notMenu, onDrop: (from, to) => reorder(ids, ids[from], to) });
   const groupIndex = groups.indexOf(workspace.id);
-  const remove = guard(async () => { if (await askConfirm({ title: `Remove “${workspace.name}”?`, message: `Its ${threads.length} conversations are removed from Orin. The files on disk stay.`, confirmLabel: 'Remove', danger: true })) await call('workspace:remove', workspace.id); });
+  const remove = guard(async () => { if (await askConfirm({ title: `Remove “${workspace.name}”?`, message: `Its ${threads.length} conversations are removed from Orchestaff. The files on disk stay.`, confirmLabel: 'Remove', danger: true })) await call('workspace:remove', workspace.id); });
   return (
     <section className="ws" ref={section} data-ws={workspace.id}>
       <div className="ws-head" role="group" aria-label={workspace.name} tabIndex={0} title="Drag to move this group. Alt+Up or Alt+Down moves it from the keyboard." aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
@@ -266,7 +266,7 @@ export function Sidebar() {
         <button className="foot-btn" onClick={() => setUi({ settings: 'models' })}>
           <SettingsIcon size={15} /> Settings
         </button>
-        {update?.newer ? <button className="foot-btn update" onClick={() => setUi({ settings: 'general' })}>Orin {update.latest} is available</button> : null}
+        {update?.newer ? <button className="foot-btn update" onClick={() => setUi({ settings: 'general' })}>Orchestaff {update.latest} is available</button> : null}
       </div>
     </aside>
   );

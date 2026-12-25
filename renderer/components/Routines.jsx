@@ -85,12 +85,12 @@ function RoutineForm({ initial, canContinue, advancedSchedule, canSchedule, rout
       Advanced scheduling is unavailable. {invalid ? 'Choose a basic schedule to save these changes or cancel to discard them.' : 'Keep this schedule paused or choose a basic schedule.'}
     </p>}
     {!manual && <>
-      {form.kind !== 'event' && <label className="field"><span>If Orin was closed or the Mac slept</span><Select label="Missed time" value={form.missed} onPick={set('missed')} options={[['skip', 'Skip the missed time'], ['once', 'Run once when Orin is back']]} /></label>}
+      {form.kind !== 'event' && <label className="field"><span>If Orchestaff was closed or the Mac slept</span><Select label="Missed time" value={form.missed} onPick={set('missed')} options={[['skip', 'Skip the missed time'], ['once', 'Run once when Orchestaff is back']]} /></label>}
       <label className="field"><span>If a scheduled run needs your approval or answer</span><Select label="Approvals" value={form.approvals} onPick={set('approvals')} options={[['pause', 'Wait for me'], ['stop', 'Deny it and pause the run']]} /></label>
     </>}
     {(manual || form.approvals === 'pause') && <label className="field"><span>Wait for an answer for at most</span><Select label="Longest wait" value={Number(form.approvalMinutes)} onPick={set('approvalMinutes')} options={WAITS.some(([m]) => m === Number(form.approvalMinutes)) ? WAITS : [[Number(form.approvalMinutes), count(form.approvalMinutes, 'minute')], ...WAITS]} /></label>}
-    {(canContinue || form.resume === 'continue') && <label className="field"><span>If a plan limit or a restart stops a run</span><Select label="Unfinished run" value={form.resume} onPick={set('resume')} options={[['review', 'Wait for me'], { id: 'continue', label: 'Continue by itself', detail: 'After the limit resets or Orin opens again. The agent first checks what it already did.' }]} /></label>}
-    {!canContinue && form.resume === 'continue' && <p className="hint warn">Continuing by itself needs Orin Pro. Until then, the run waits for you.</p>}
+    {(canContinue || form.resume === 'continue') && <label className="field"><span>If a plan limit or a restart stops a run</span><Select label="Unfinished run" value={form.resume} onPick={set('resume')} options={[['review', 'Wait for me'], { id: 'continue', label: 'Continue by itself', detail: 'After the limit resets or Orchestaff opens again. The agent first checks what it already did.' }]} /></label>}
+    {!canContinue && form.resume === 'continue' && <p className="hint warn">Continuing by itself needs Orchestaff Pro. Until then, the run waits for you.</p>}
     {!manual && <label className="check"><input type="checkbox" disabled={locked && !initial?.enabled && !form.enabled} checked={form.enabled} onChange={field('enabled')} /> {locked ? 'On when advanced scheduling is available' : 'On (runs on its schedule)'}</label>}
     {error && <p className="hint warn" role="alert">{error}</p>}
     <div className="form-actions"><button className="btn" disabled={saving} onClick={onCancel}>Cancel</button><button className="btn primary" disabled={saving || !!invalid || !form.name.trim() || !form.prompt.trim() || !agent || !workspace} onClick={save}>Save routine</button></div>
@@ -148,9 +148,9 @@ export function Routines() {
   };
   return <>
     <h2>Routines</h2>
-    <p className="lede">A routine gives an agent the same task on a schedule. Orin must be open and the Mac awake. Each run is a conversation and uses your plan or API credit.</p>
+    <p className="lede">A routine gives an agent the same task on a schedule. Orchestaff must be open and the Mac awake. Each run is a conversation and uses your plan or API credit.</p>
     {state.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
-    {readOnly && <p className="hint warn">Routines are read only in this version of Orin.</p>}
+    {readOnly && <p className="hint warn">Routines are read only in this version of Orchestaff.</p>}
     {error && <p className="hint warn" role="alert">{error}</p>}
     {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agents={state.agents} canContinue={state.workflowRecovery} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); await refresh().catch(e => setError(errorText(e))); }} />}
     <ul className="rows agent-rows routine-rows">{state.routines.map(routine => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Acts as Claude Code in planner mode: checks that its own file and shell tools are off, then drives Orin's planner
+// Acts as Claude Code in planner mode: checks that its own file and shell tools are off, then drives Orchestaff's planner
 // tools over the --mcp-config server: plan, dispatch a fast task, merge it, read until the budget stops it, finish.
 const fs = require('node:fs'), path = require('node:path'), readline = require('node:readline');
 const root = process.env.FAKE_ORIN_ROOT;

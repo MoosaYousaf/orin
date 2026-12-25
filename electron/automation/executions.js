@@ -8,8 +8,8 @@ const { VERSION } = require('./schema');
 // effect (state "starting" before the run begins), so a restart always finds what was in progress.
 //
 // States: queued, starting, running, waiting (for an approval or answer), paused (needs the user), completed,
-// failed, canceled, interrupted (Orin stopped during the run). A restart marks starting, running, and waiting
-// executions interrupted and never starts them again: an action outside Orin may already have happened.
+// failed, canceled, interrupted (Orchestaff stopped during the run). A restart marks starting, running, and waiting
+// executions interrupted and never starts them again: an action outside Orchestaff may already have happened.
 
 const FORMAT = 'orin-automation-execution';
 const NEXT = {
@@ -43,7 +43,7 @@ class ExecutionLog {
         const record = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (record?.format !== FORMAT || !Number.isSafeInteger(record.version) || `${record.id}.json` !== name || typeof record.key !== 'string') throw new Error('shape');
         // A newer record stays unchanged, but its key still blocks a second run of the same scheduled time.
-        if (record.version > VERSION) { this.keys.set(record.key, record.id); this.warnings.push(`Execution ${record.id} was saved by a newer version of Orin and is left unchanged.`); continue; }
+        if (record.version > VERSION) { this.keys.set(record.key, record.id); this.warnings.push(`Execution ${record.id} was saved by a newer version of Orchestaff and is left unchanged.`); continue; }
         if (record.version !== VERSION || !STATES.includes(record.state) || !Array.isArray(record.decisions) ||
             record.source?.kind !== 'routine' || typeof record.source.id !== 'string' ||
             !['manual', 'schedule'].includes(record.trigger?.kind) ||
@@ -106,8 +106,8 @@ class ExecutionLog {
     return this.update(id, { decisions: [...record.decisions, decision].slice(-DECISIONS) });
   }
 
-  // At startup: work that was in progress when Orin stopped is interrupted. Queued work never started; it stays queued.
-  recover(reason = 'Orin stopped during this execution. Review its conversation before you run it again.') {
+  // At startup: work that was in progress when Orchestaff stopped is interrupted. Queued work never started; it stays queued.
+  recover(reason = 'Orchestaff stopped during this execution. Review its conversation before you run it again.') {
     const interrupted = [];
     for (const record of [...this.records.values()]) {
       if (!LIVE.has(record.state)) continue;

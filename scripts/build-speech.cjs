@@ -13,7 +13,7 @@ const out = path.join(root, 'dist/native/orin-speech');
 const quiet = (cmd, args) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }).toString();
 const works = (cmd, args) => { try { quiet(cmd, args); return true; } catch { return false; } };
 
-const SPEECH_TEXT = 'Orin turns your speech into text on this Mac for voice input. Audio is not sent anywhere.';
+const SPEECH_TEXT = 'Orchestaff turns your speech into text on this Mac for voice input. Audio is not sent anywhere.';
 function patchDevElectron() {
   let binary;
   try { binary = require('electron'); } catch { return; }

@@ -1,6 +1,6 @@
-# Contributing to Orin
+# Contributing to Orchestaff
 
-Thank you for your help. This file tells you how to set up, change, and test Orin.
+Thank you for your help. This file tells you how to set up, change, and test Orchestaff.
 
 ## Set up
 
@@ -15,7 +15,7 @@ Thank you for your help. This file tells you how to set up, change, and test Ori
 
 3. Start the app with `npm start`.
 
-Orin runs on macOS 12 and later. Electron is pinned to 43.10.1 within the 43.x series for macOS 12 support. Security patches within 43.x are allowed after testing on macOS 12; do not move to a newer major version without changing the supported OS policy.
+Orchestaff runs on macOS 12 and later. Electron is pinned to 43.10.1 within the 43.x series for macOS 12 support. Security patches within 43.x are allowed after testing on macOS 12; do not move to a newer major version without changing the supported OS policy.
 
 ## Read first
 
@@ -54,10 +54,10 @@ The tests use fake CLIs in `test/fixtures/`. They do not use your accounts. A li
 
 ## Report a problem
 
-Open an issue on GitHub. Include the macOS version, the Orin version, the provider, and the steps to see the problem. Remove keys, tokens, and private text from logs before you attach them.
+Open an issue on GitHub. Include the macOS version, the Orchestaff version, the provider, and the steps to see the problem. Remove keys, tokens, and private text from logs before you attach them.
 
 Report a security problem privately through GitHub's **Report a vulnerability** form on the Security tab. Do not open a public issue for it.
 
 ## License
 
-You agree that your contributions are licensed under the same terms as Orin: the [Functional Source License 1.1, MIT Future License (FSL-1.1-MIT)](LICENSE).
+You agree that your contributions are licensed under the same terms as Orchestaff: the [Functional Source License 1.1, MIT Future License (FSL-1.1-MIT)](LICENSE).

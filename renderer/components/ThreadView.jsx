@@ -231,7 +231,7 @@ export function Home() {
       <header className="topbar drag">{!sidebar ? <button className="icon-btn no-drag" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}</header>
       <div className="home">
         <Mark size={44} className="empty-mark" />
-        <h1>Orin</h1>
+        <h1>Orchestaff</h1>
         <p>One window for every model you use</p>
         {ready
           ? <button className="btn primary lg" onClick={guard(() => newThread())}>New conversation</button>

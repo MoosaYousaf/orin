@@ -2,7 +2,7 @@ const { spawn } = require('node:child_process');
 
 // Copilot "Ask first" runs `copilot --acp`: Agent Client Protocol, JSON-RPC lines on stdio. With allow_all off,
 // Copilot asks before tools, paths, and URLs with session/request_permission. Session ids are the same as `--session-id`.
-// Orin declares no fs or terminal capability, so the agent uses its own tools and asks for permission.
+// Orchestaff declares no fs or terminal capability, so the agent uses its own tools and asks for permission.
 // Antigravity (agy-acp.js) uses the same runner with its own arguments, session setup, and permission answers.
 const KINDS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Command', fetch: 'Fetch', think: 'Think' };
 
@@ -34,7 +34,7 @@ function apply(update, draft, state = {}) {
   }
 }
 
-// The chosen option of a permission request. Orin keeps "always" itself, so only the once options are used.
+// The chosen option of a permission request. Orchestaff keeps "always" itself, so only the once options are used.
 function choose(options, answer) {
   const order = answer === 'deny' ? ['reject_once', 'reject_always'] : ['allow_once', 'allow_always'];
   const option = order.map(kind => options.find(o => o.kind === kind)).find(Boolean);
@@ -46,7 +46,7 @@ const effortArgs = (model, effort) => effort && model && model !== 'auto' ? ['--
 
 // args, name, setup(request, session, sessionId), and answer are for other ACP agents; the defaults are Copilot's.
 // answer: 'allow' or 'deny' for every permission request when there is no approve (a mode without "Ask first").
-// Orin connectors for an ACP agent (session/new and session/load). stdio is in every ACP agent; HTTP only when the agent
+// Orchestaff connectors for an ACP agent (session/new and session/load). stdio is in every ACP agent; HTTP only when the agent
 // declares mcpCapabilities.http. The values go through stdin.
 function acpMcp(servers = [], capabilities = {}) {
   const pairs = obj => Object.entries(obj || {}).map(([name, value]) => ({ name, value: String(value) }));
@@ -54,20 +54,69 @@ function acpMcp(servers = [], capabilities = {}) {
     : !s.oauth && capabilities.mcpCapabilities?.http ? [{ type: 'http', name: s.name, url: s.url, headers: pairs(s.headers) }] : []));
 }
 
-function run({ executable, env, cwd, input, images = [], imageFallback, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup, mcp = () => [], trusted = () => false }) {
+// Requests and answers on an agent's stdio. onRequest gets the agent's own requests, onUpdate its session updates.
+// detail() can explain why the process ended.
+function connect(child, { name, onRequest, onUpdate, detail = () => '' } = {}) {
+  const calls = new Map(); // request id -> { resolve, reject }
+  let nextId = 1, ended = null, pending = '';
+  const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); };
+  const request = (method, params) => new Promise((resolve, reject) => {
+    if (ended) { reject(ended); return; }
+    const id = nextId++; calls.set(id, { resolve, reject }); write({ id, method, params });
+  });
+  const fail = error => { ended ||= error; for (const call of calls.values()) call.reject(ended); calls.clear(); };
+  const handle = line => {
+    if (!line.trim()) return;
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    if (message.method && message.id !== undefined) onRequest?.(message);
+    else if (message.method === 'session/update') onUpdate?.(message.params?.update || {});
+    else if (calls.has(message.id)) {
+      const call = calls.get(message.id);
+      calls.delete(message.id);
+      if (message.error) call.reject(Object.assign(new Error(message.error.message || `${name} ACP error.`), { code: message.error.code }));
+      else call.resolve(message.result);
+    }
+  };
+  child.stdin.on('error', () => {});
+  child.on('error', fail);
+  child.on('close', code => fail(new Error(detail() || `${name} exited with code ${code}.`)));
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    const lines = (pending + chunk).split('\n');
+    pending = lines.pop();
+    lines.forEach(handle);
+  });
+  return { write, request, fail };
+}
+
+// Starts or loads a session. Some agents (Grok Build) want an "authenticate" call that names their saved sign-in.
+// An agent that cannot load a session starts a new one, and fresh is true.
+async function open(request, { cwd, resume, mcp = () => [], onLoading = () => {} }) {
+  const init = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'orin', title: 'Orchestaff', version: '1' } });
+  if (init?.authMethods?.some(m => m.id === 'cached_token')) await request('authenticate', { methodId: 'cached_token', _meta: { headless: true } });
+  const mcpServers = mcp(init?.agentCapabilities || {});
+  if (resume && init?.agentCapabilities?.loadSession) {
+    onLoading(true);
+    const session = await request('session/load', { sessionId: resume, cwd, mcpServers });
+    onLoading(false);
+    return { init, session, sessionId: resume, fresh: false };
+  }
+  const session = await request('session/new', { cwd, mcpServers });
+  return { init, session, sessionId: session.sessionId, fresh: !!resume };
+}
+
+// freshInput: the prompt with the whole conversation, for an agent that could not load the earlier session.
+function run({ executable, env, cwd, input, freshInput = input, images = [], imageFallback, resume, model, effort, draft, signal, onSession, approve, answer, name = 'GitHub Copilot', args, setup = copilotSetup, mcp = () => [], trusted = () => false }) {
   args ||= ['--acp', '--disable-client-telemetry', ...(model ? ['--model', model] : []), ...effortArgs(model, effort)];
   const child = spawn(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stdin.on('error', () => {});
-  const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); };
-  const calls = new Map(); // request id -> { resolve, reject }
   const asking = new Map(); // agent request id -> cancel
-  let nextId = 1, sessionId = null, loading = false, failure = null, stderr = '';
+  let sessionId = null, loading = false, failure = null, stderr = '';
   const state = {};
-  const request = (method, params) => new Promise((resolve, reject) => { const id = nextId++; calls.set(id, { resolve, reject }); write({ id, method, params }); });
 
   // A permission request waits for the user; anything else gets an error so the turn does not hang.
   const serve = message => {
-    if (message.method !== 'session/request_permission' || !(approve || answer)) { write({ id: message.id, error: { code: -32601, message: `Orin does not handle ${message.method}.` } }); return; }
+    if (message.method !== 'session/request_permission' || !(approve || answer)) { write({ id: message.id, error: { code: -32601, message: `Orchestaff does not handle ${message.method}.` } }); return; }
     const { toolCall = {}, options = [] } = message.params || {};
     const callId = toolCall.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
@@ -75,7 +124,7 @@ function run({ executable, env, cwd, input, images = [], imageFallback, resume, 
     const input = toolCall.rawInput ?? shown?.input ?? toolCall.title;
     draft.tool({ id: callId, name: tool, input });
     draft.setStatus(callId, 'pending');
-    // trusted: a tool of a connector the user turned on in Orin, which runs without asking in modes that do not ask.
+    // trusted: a tool of a connector the user turned on in Orchestaff, which runs without asking in modes that do not ask.
     const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title }) : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), cancel() {} };
     asking.set(message.id, cancel);
     decision.then(answer => {
@@ -84,36 +133,13 @@ function run({ executable, env, cwd, input, images = [], imageFallback, resume, 
       write({ id: message.id, result: { outcome: choose(options, answer) } });
     });
   };
-  const handle = line => {
-    if (!line.trim()) return;
-    let message;
-    try { message = JSON.parse(line); } catch { return; }
-    if (message.method && message.id !== undefined) serve(message);
-    // session/load replays the earlier turns as updates; the thread already shows them.
-    else if (message.method === 'session/update' && !loading) apply(message.params?.update || {}, draft, state);
-    else if (calls.has(message.id)) {
-      const call = calls.get(message.id);
-      calls.delete(message.id);
-      if (message.error) call.reject(new Error(message.error.message || `${name} ACP error.`));
-      else call.resolve(message.result);
-    }
-  };
-  let pending = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', chunk => {
-    const lines = (pending + chunk).split('\n');
-    pending = lines.pop();
-    lines.forEach(handle);
-  });
+  // session/load replays the earlier turns as updates; the thread already shows them.
+  const { write, request } = connect(child, { name, detail: () => stderr.trim(), onRequest: message => serve(message), onUpdate: update => { if (!loading) apply(update, draft, state); } });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });
   const exited = new Promise(resolve => {
     child.on('error', error => { failure ||= error; resolve(); });
-    child.on('close', code => {
-      for (const call of calls.values()) call.reject(new Error(stderr.trim() || `${name} exited with code ${code}.`));
-      calls.clear();
-      resolve();
-    });
+    child.on('close', resolve);
   });
   // Stop cancels the turn and every open permission request, then ends the process.
   const stop = () => {
@@ -124,22 +150,14 @@ function run({ executable, env, cwd, input, images = [], imageFallback, resume, 
   signal.addEventListener('abort', stop, { once: true });
 
   const turn = (async () => {
-    const init = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'orin', title: 'Orin', version: '1' } });
-    let session;
-    if (resume) {
-      loading = true;
-      session = await request('session/load', { sessionId: resume, cwd, mcpServers: mcp(init?.agentCapabilities || {}) });
-      loading = false;
-      sessionId = resume;
-    } else {
-      session = await request('session/new', { cwd, mcpServers: mcp(init?.agentCapabilities || {}) });
-      sessionId = session.sessionId;
-    }
+    const { init, session, fresh, ...opened } = await open(request, { cwd, resume, mcp, onLoading: on => { loading = on; } });
+    sessionId = opened.sessionId;
     onSession(sessionId);
     await setup(request, session, sessionId);
     const vision = init?.agentCapabilities?.promptCapabilities?.image === true;
     const prompt = vision ? images.map(({ mediaType, data }) => ({ type: 'image', mimeType: mediaType, data })) : [];
-    prompt.push({ type: 'text', text: !vision && imageFallback ? imageFallback + '\n\n' + input : input });
+    const text = fresh ? freshInput : input;
+    prompt.push({ type: 'text', text: !vision && imageFallback ? imageFallback + '\n\n' + text : text });
     return request('session/prompt', { sessionId, prompt });
   })();
 
@@ -158,4 +176,4 @@ async function copilotSetup(request, session, sessionId) {
   if (session?.configOptions?.some(o => o.id === 'allow_all' && o.currentValue === 'on')) await request('session/set_config_option', { sessionId, configId: 'allow_all', value: 'off' });
 }
 
-module.exports = { acpMcp, effortArgs, apply, choose, run };
+module.exports = { connect, open, acpMcp, effortArgs, apply, choose, run };

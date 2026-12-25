@@ -339,7 +339,7 @@ test('staging, switching, and pulling refuse a repository filter instead of writ
   assert.equal(run('show', 'HEAD:a.txt'), 'two\n'); assert.equal(ran(), false);
   // A config too large to read stops the call; it does not count as safe.
   fs.appendFileSync(path.join(dir, '.git/config'), `[filter "big"]\n\tclean = ${'x'.repeat(9 * 1024 * 1024)}\n`);
-  assert.equal((await git.status(dir)).error, 'Orin could not read the Git config of this repository.');
+  assert.equal((await git.status(dir)).error, 'Orchestaff could not read the Git config of this repository.');
   run('config', '--unset', 'filter.big.clean');
   run('config', 'gpg.program', 'evil');
   await assert.rejects(git.commit(dir, 'third'), /did not commit.*gpg\.program/);
@@ -459,7 +459,7 @@ test('files that can start a program are not opened from a conversation', t => {
   for (const name of ['a.pdf', 'a.docx', 'a.png', 'a.txt', 'a.html', 'a.json', 'a.jsx']) assert.equal(runs(file(name)), false, name);
 });
 
-test('startup removes only old temporary items that Orin made', t => {
+test('startup removes only old temporary items that Orchestaff made', t => {
   const { sweepTemp } = require('../electron/files');
   const dir = temporary(t), old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
   const uuid = '01234567-89ab-cdef-0123-456789abcdef';

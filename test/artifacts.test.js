@@ -182,7 +182,7 @@ test('generation guidance matches the fence parser, pinned scripts and available
     assert.equal(prompt.includes('orin__write_file'), !!options.writeFile);
     assert.match(prompt, /KeyLevels\.pine/);
     assert.match(prompt, /same slug/);
-    assert.match(prompt, /Orin assigns versions/);
+    assert.match(prompt, /Orchestaff assigns versions/);
   }
   assert.equal(outputInstructions({ planner: true, cli: 'codex' }), PLANNER_PROMPT + '\n\n' + CODEX_PLANNER_RULE);
   for (const cli of ['claude', undefined]) assert.equal(outputInstructions({ planner: true, cli }), PLANNER_PROMPT);

@@ -17,7 +17,7 @@ fs.mkdirSync(process.env.ORIN_USER_DATA, { recursive: true });
 const now = Date.now();
 const text = value => ({ type: 'text', text: value });
 fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.stringify({
-  version: 2, workspaces: [{ id: 'demo', name: 'Orin', path: workspace }], connections: [], mcpServers: [],
+  version: 2, workspaces: [{ id: 'demo', name: 'Orchestaff', path: workspace }], connections: [], mcpServers: [],
   modelCache: { codex: { at: now, models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }] } },
   preferences: { theme: 'dark', systemPrompt: '', suggestReplies: false, notify: false, shortcut: '' },
   threads: [{ id: 'handoff', workspaceId: 'demo', title: 'Continue across models', connectionId: 'codex', model: 'gpt-6.2-sol', effort: 'high', mode: 'auto', createdAt: now, updatedAt: now, messages: [

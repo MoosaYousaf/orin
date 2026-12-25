@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { call, guard, toast, useStore } from '../store.js';
 
 const READER_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' };
-const NOTE = 'You can put files back from the Trash in Finder. Orin does not restore the skill\'s settings.';
+const NOTE = 'You can put files back from the Trash in Finder. Orchestaff does not restore the skill\'s settings.';
 
 const shortHome = filePath => String(filePath || '').replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
 const relWorkspace = (filePath, wsPath) => {
@@ -112,7 +112,7 @@ export function RemoveSkillDialog({ target, workspaceId, onClose }) {
       {missingLibrary && <p className="muted">This skill is no longer in My Skills.</p>}
 
       {target.kind === 'library' && skill && <>
-        <p>Orin stops using it in every workspace and moves its files to the Trash.</p>
+        <p>Orchestaff stops using it in every workspace and moves its files to the Trash.</p>
         {skill.adopted.length > 0 && (
           <label className="remove-skill-check">
             <input type="checkbox" checked={includeAdopted} onChange={e => setIncludeAdopted(e.target.checked)} />
@@ -154,7 +154,7 @@ export function RemoveSkillDialog({ target, workspaceId, onClose }) {
       </>}
 
       {target.kind === 'bulk' && <>
-        <p>Orin stops using {bulk.map(s => s.name).join(', ')} in every workspace and moves their files to the Trash.</p>
+        <p>Orchestaff stops using {bulk.map(s => s.name).join(', ')} in every workspace and moves their files to the Trash.</p>
         <details className="remove-skill-details">
           <summary>What changes</summary>
           <ul>

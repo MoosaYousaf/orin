@@ -38,7 +38,7 @@ test('a saved NEW flag expires: the menu computes it again from the catalog on e
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the Claude Code menu comes from the current catalog, not a list saved by an older Orin', () => {
+test('the Claude Code menu comes from the current catalog, not a list saved by an older Orchestaff', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-claude-menu-'));
   try {
     const store = new Store(path.join(root, 'data.json'));
