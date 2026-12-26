@@ -3,7 +3,7 @@ import { WorkspacePicker } from './EmptyPane.jsx';
 import { Menu, MenuItem } from './Menu.jsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileCode, MoreHorizontal, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
-import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closeSlot, setLayout, toggleFocus, openSkills, openTerminal, MAX_PANES } from '../store.js';
+import { useStore, setUi, loadThread, loadRuns, openThread, newThread, call, guard, toast, askText, askConfirm, closeSlot, setLayout, toggleFocus, openSkills, openTerminal, MAX_PANES } from '../store.js';
 import { LayoutPicker } from './LayoutPicker.jsx';
 import { modelLabel } from '../labels.js';
 import { Message, LiveMessage } from './Message.jsx';
@@ -83,6 +83,7 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
     if (bubble) bubble.animate([{ background: 'color-mix(in srgb, var(--accent) 22%, var(--user))' }, { background: 'var(--user)' }], { duration: 950, easing: 'ease-out' });
   }, [target]);
   useEffect(() => { if (!thread) loadThread(threadId); }, [threadId, thread]);
+  useEffect(() => { if (thread?.runId) loadRuns(threadId).catch(toast); }, [threadId, thread?.runId]);
   // A sidebar text result may be older than the visible message page. Render it, open matching disclosures,
   // scroll to it, and paint its matching words without changing the saved message text.
   useLayoutEffect(() => {
@@ -128,6 +129,13 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
     observer.observe(wrap); observer.observe(el);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [!!thread]);
+  // A live reply and the row of its agents grow without a render of this view.
+  useLayoutEffect(() => {
+    if (!running || !column.current) return;
+    const observer = new ResizeObserver(() => { const el = scroller.current; if (el && pinned.current) el.scrollTop = el.scrollHeight; });
+    observer.observe(column.current);
+    return () => observer.disconnect();
+  }, [running, !!thread]);
   if (!thread) return <div className="thread-loading" />;
   const workspace = app.workspaces.find(w => w.id === thread.workspaceId) || { name: 'Workspace', path: '' };
   const currentLabel = modelLabel(app, thread.connectionId, thread.model);
@@ -188,6 +196,15 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
     jumpInput(e.key === 'ArrowUp' ? -1 : 1);
   };
   const messages = thread.messages.slice(-count);
+  // The last reply to an input shows the agents that worked on it. A turn can have more than one reply.
+  const turns = new Map();
+  if (thread.runId) {
+    let input = null, reply = null;
+    for (const m of thread.messages) {
+      if (m.role === 'user') { if (reply) turns.set(reply, input); input = m.id; reply = null; } else if (input) reply = m.id;
+    }
+    if (reply && !running) turns.set(reply, input);
+  }
   return (
     <ThreadContext.Provider value={thread.id}>
     <div className="thread" ref={view} onKeyDown={onArrows}>
@@ -210,10 +227,10 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
           ) : null}
           {messages.map((m, i) => (
             <DetailsQuery.Provider key={m.id} value={details || (searchTarget?.threadId === threadId && searchTarget.messageId === m.id ? searchTarget.query.toLowerCase() : '')}>
-              <Message thread={thread} message={m} messageIndex={thread.messages.length - messages.length + i} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
+              <Message thread={thread} message={m} turn={turns.get(m.id)} messageIndex={thread.messages.length - messages.length + i} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
             </DetailsQuery.Provider>
           ))}
-          {running ? <LiveMessage threadId={threadId} modelLabel={currentLabel} /> : null}
+          {running ? <LiveMessage threadId={threadId} turn={inputs.at(-1)?.id} modelLabel={currentLabel} /> : null}
         </div>
         <div className="composer-space" aria-hidden="true" />
       </div>

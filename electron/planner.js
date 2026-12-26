@@ -9,6 +9,7 @@ const { z } = require('zod');
 const worktree = require('./worktree');
 const git = require('./git');
 const overseer = require('./overseer');
+const { brief, least } = require('./named');
 const { limited } = require('./automation/check');
 const { textOf } = require('./providers/transcript');
 const { writeJson } = require('./atomic');
@@ -126,8 +127,8 @@ class Planner {
   }
 
   view(run) {
-    const { token, ...rest } = run;
-    return rest;
+    const { token, named, ...rest } = run;
+    return { ...rest, tasks: (rest.tasks || []).map(({ instructions, ...t }) => t) };
   }
   // Merges and the end of a run use one integration worktree, so they go one after the other.
   integrate(run, job) {
@@ -135,12 +136,27 @@ class Planner {
     this.merges.set(run.id, next);
     return next;
   }
+  // True while a run still has work to do, so its conversation stays with the Overseer.
+  unfinished(id) { const run = this.runs.get(id); return !!run && ['running', 'paused'].includes(run.state); }
   working(run) { return [...this.live.values()].filter(work => work.run === run.id); }
   list(threadId) { return [...this.runs.values()].filter(r => !threadId || r.threadId === threadId).map(r => this.view(r)); }
   changed(run) { save(run); this.send('planner', this.view(run)); }
 
   // The run of a planner conversation: the open one, or a new one from the workspace's current commit.
-  async ensure(threadId) {
+  // turn: the id of the user's message. named: the engineers that it names (electron/named.js). A message without names
+  // keeps the last ones while the Overseer is on only for them (thread.plannerTurn).
+  async ensure(threadId, { turn = null, named = [] } = {}) {
+    const run = await this.openRun(threadId);
+    run.turn = turn;
+    if (named.length || !this.store.thread(threadId).plannerTurn) run.named = named;
+    save(run);
+    return run;
+  }
+  async brief(named, cwd) {
+    const dirty = !!(await git.git(cwd, ['status', '--porcelain']).catch(() => '')).trim();
+    return brief(named, { dirty, parallel: !!this.policy() });
+  }
+  async openRun(threadId) {
     const thread = this.store.thread(threadId);
     const open = thread.runId && this.runs.get(thread.runId);
     if (open && ['running', 'paused'].includes(open.state)) { open.state = 'running'; open.token = newToken(); this.changed(open); return open; }
@@ -233,7 +249,8 @@ class Planner {
       return candidates.find(c => c.connectionId === engineer.connectionId && c.model === engineer.model)?.tier
         || overseer.tierOf(engineer.model, engineer.connectionId === 'local' ? 'local' : '');
     };
-    const actual = run.tasks.filter(t => t.strength === 'top' || tierOfTask(t) === 'top').length;
+    // An engineer that the user named is the user's own choice, so it does not use the ration.
+    const actual = run.tasks.filter(t => !t.agent).filter(t => t.strength === 'top' || tierOfTask(t) === 'top').length;
     run.used.top = Math.max(run.used.top || 0, actual);
   }
   ledger(run) {
@@ -262,7 +279,7 @@ class Planner {
   fail(run, message) { return { isError: true, content: [{ type: 'text', text: `${message}\n\n${this.ledger(run)}` }] }; }
 
   tools(run) {
-    const policy = this.policy();
+    const policy = this.policy(), names = (run.named || []).map(t => t.ref);
     const server = new McpServer({ name: 'orin', version: '1' });
     const guard = fn => async args => {
       if (run.state !== 'running') return this.fail(run, `The run is ${run.state}.`);
@@ -271,8 +288,9 @@ class Planner {
     server.registerTool('write_plan', { description: 'Save the plan: goal, steps, decisions. The user sees it.', inputSchema: { plan: z.string() } },
       guard(async ({ plan }) => { run.plan = plan.slice(0, 50000); fs.writeFileSync(path.join(run.dir, 'plan.md'), run.plan); this.changed(run); return this.text(run, 'Plan saved.'); }));
     server.registerTool('dispatch', {
-      description: 'Send one task to one engineer and wait up to 4 minutes for it. If it still runs then, call wait. For an explicit Claude Code or Gemini engineer request set engineerCli to claude or agy (Antigravity Gemini); codex and copilot are also selectable. The requested route must be eligible; follow-ups keep their original engineer. Otherwise Orchestaff ranks eligible models by strength and plan room. Returns the summary, diff, and ledger.' + (policy ? ' Set parallel for an independent task: the call then returns at once, so you can dispatch the next one. List its files; tasks that share files cannot work at the same time.' : ''),
-      inputSchema: { title: z.string(), task: z.string(), checks: z.string().optional(), files: z.array(z.string()).optional(), strength: z.enum(['fast', 'mid', 'top']), reason: z.string().optional(), engineerCli: z.enum(['claude', 'agy', 'codex', 'copilot']).optional(), followup_of: z.number().int().optional(), ...(policy ? { parallel: z.boolean().optional() } : {}) }
+      description: 'Send one task to one engineer and wait up to 4 minutes for it. If it still runs then, call wait. For an explicit Claude Code or Gemini engineer request set engineerCli to claude or agy (Antigravity Gemini); codex and copilot are also selectable. The requested route must be eligible; follow-ups keep their original engineer. Otherwise Orchestaff ranks eligible models by strength and plan room. Returns the summary, diff, and ledger.' + (policy ? ' Set parallel for an independent task: the call then returns at once, so you can dispatch the next one. List its files; tasks that share files cannot work at the same time.' : '')
+        + ' Set review for a task that only reads and answers; review_of names a task whose change it reviews.' + (names.length ? ' The user named the engineers of this request: set agent for each new task.' : ''),
+      inputSchema: { title: z.string(), task: z.string(), checks: z.string().optional(), files: z.array(z.string()).optional(), strength: z.enum(['fast', 'mid', 'top']), reason: z.string().optional(), engineerCli: z.enum(['claude', 'agy', 'codex', 'copilot']).optional(), followup_of: z.number().int().optional(), review: z.boolean().optional(), review_of: z.number().int().optional(), ...(names.length ? { agent: z.enum(names).optional() } : {}), ...(policy ? { parallel: z.boolean().optional() } : {}) }
     }, guard(args => this.dispatch(run, args)));
     server.registerTool('wait', { description: 'Wait up to 4 minutes for a task and return its full result: summary, diff, and the check for files outside its list. Call it again while the task still runs. For a finished task it returns the saved result at once. Without a task number: ' + (policy ? 'the next result you have not read, from the first engineer to end.' : 'the latest task.'), inputSchema: { task: z.number().int().optional() } },
       guard(async ({ task }) => {
@@ -325,7 +343,7 @@ class Planner {
   async mergeTask(run, n) {
     const t = run.tasks.find(x => x.n === n);
     if (t && this.live.has(t.threadId)) throw new Error(`Task ${n} still runs. Call wait, then review its result.`);
-    if (!t?.commit) throw new Error(`Task ${n} has no change to merge.`);
+    if (!t?.commit) throw new Error(`Task ${n} ${t?.review ? 'is a review, so it' : ''} has no change to merge.`.replace('  ', ' '));
     if (t.outside?.length) throw new Error(`Task ${n} changed files outside its allowed list: ${t.outside.join(', ')}. Dispatch a follow-up that undoes them.`);
     const check = this.policy()?.check?.(run.workspaceId);
     const result = await (check ? worktree.candidate : worktree.merge)(run, t.branch);
@@ -403,6 +421,16 @@ class Planner {
     return eligible[0]?.c ?? null;
   }
 
+  // The engineer that the user named. The user chose it, so strength and exclusions do not count; plan room does.
+  async chosen(target) {
+    const { connection, preset } = this.runner.resolve(target.connectionId);
+    if (!connection?.ready) throw new Error(`${target.label} is not ready${connection?.detail ? `: ${connection.detail}` : ''}. Tell the user.`);
+    const reading = this.limits?.supports(preset.cli) ? await this.limits.get(preset.cli).catch(() => null) : null;
+    const use = overseer.planUse(reading, target.model);
+    if (reading?.blocked || use >= 90) throw new Error(`${target.label} has no plan room${use == null ? '' : ` (${use}% used)`}. Tell the user, or give its part to another named engineer.`);
+    return target;
+  }
+
   // The starts of a run go one after the other: each one sees the engineers before it, and task numbers stay unique.
   // The place in line is taken before the first await, so two calls at once cannot both start without a policy.
   async dispatch(run, args) {
@@ -417,14 +445,14 @@ class Planner {
   }
 
   // Throws when one more engineer may not start now.
-  admit(run, args, follow) {
+  admit(run, args, follow, review) {
     const policy = this.policy(), working = this.working(run);
     if (follow && this.live.has(follow.threadId)) throw new Error(policy ? `Task ${follow.n} still runs. Call wait for its result.` : BUSY);
     if (!policy) { if (working.length) throw new Error(BUSY); return; }
     const filesOf = task => task?.files || [];
     const refusal = policy.admit({
-      files: (follow ? filesOf(follow) : args.files || []).map(String),
-      working: working.map(w => run.tasks.find(t => t.n === w.task)).map(t => ({ n: t.n, title: t.title, files: filesOf(t) })),
+      files: (follow ? filesOf(follow) : args.files || []).map(String), review,
+      working: working.map(w => run.tasks.find(t => t.n === w.task)).map(t => ({ n: t.n, title: t.title, files: filesOf(t), review: !!t.review })),
       total: this.live.size + [...this.starting.keys()].filter(id => id !== run.id).length
     });
     if (refusal) throw new Error(refusal);
@@ -447,43 +475,65 @@ class Planner {
     if (ended()) throw new Error('The Overseer stopped before the engineer started.');
     const follow = args.followup_of != null ? run.tasks.find(t => t.n === args.followup_of) : null;
     if (args.followup_of != null && !follow) throw new Error(`Task ${args.followup_of} does not exist.`);
-    this.admit(run, args, follow);
+    const names = run.named || [], target = follow ? null : names.find(t => t.ref === args.agent);
+    if (names.length && !follow && !target) throw new Error(`The user named the engineers of this request. Set agent to one of: ${names.map(t => t.ref).join(', ')}.`);
+    if (follow && args.agent && args.agent !== follow.agent) throw new Error(`Task ${follow.n} belongs to ${follow.agent || follow.engineer.label}. Omit agent, or start a new task.`);
+    const reviewed = args.review_of == null || follow ? null : run.tasks.find(t => t.n === args.review_of);
+    if (args.review_of != null && !follow && !reviewed) throw new Error(`Task ${args.review_of} does not exist.`);
+    if (reviewed && this.live.has(reviewed.threadId)) throw new Error(`Task ${reviewed.n} still runs. Call wait, then ask for its review.`);
+    const review = follow ? !!follow.review : !!(args.review || reviewed || target?.mode === 'read');
+    this.admit(run, args, follow, review);
     if (!follow && run.tasks.length >= run.limits.dispatches) throw new Error('The run reached its dispatch limit. Finish, or ask the user to raise it.');
     if (this.runGrowth(run) >= run.limits.week) throw new Error(`The run used ${run.limits.week}% of a weekly plan. Finish now.`);
     this.accountTop(run);
-    if (args.strength === 'top' && !follow) {
+    if (args.strength === 'top' && !follow && !target) {
       if (!args.reason?.trim()) throw new Error('A top task needs a reason.');
       if (run.used.top >= run.limits.top) throw new Error(`The run used its ${run.limits.top} top tasks. Use "mid", or split the task.`);
     }
     const planner = this.store.thread(run.threadId);
     const plannerCli = this.runner.resolve(planner.connectionId).preset.cli;
-    const engineer = await this.pick(follow?.strength || args.strength, plannerCli, run, follow?.engineer, planner, args.engineerCli);
+    const engineer = target || follow?.agent ? await this.chosen(target || follow.engineer)
+      : await this.pick(follow?.strength || args.strength, plannerCli, run, follow?.engineer, planner, args.engineerCli);
     if (!engineer) throw new Error(args.engineerCli ? `No eligible ${args.engineerCli === 'agy' ? 'Antigravity Gemini' : args.engineerCli} engineer has confirmed plan room. Check the route, model access, exclusions, tier, and plan usage or unknown-usage setting in Overseer settings.` : 'No eligible engineer has confirmed plan room. Check model access and plan usage in Overseer settings.');
     if (ended()) throw new Error('The Overseer stopped before the engineer started.');
     let task = follow;
     if (!task) {
       const n = run.tasks.length + 1;
-      const branch = await worktree.startTask(run, n);
+      // A review sees the reviewed task, or the files of the user as they are now while nothing is merged yet.
+      const seen = reviewed ? { base: reviewed.from, commit: reviewed.commit || reviewed.from }
+        : review && !run.tasks.some(t => t.merged) ? await worktree.currentFiles(run).catch(() => null) : null;
+      const branch = await worktree.startTask(run, n, seen?.commit);
       if (ended()) { await worktree.removeTask(run, branch); throw new Error('The Overseer stopped before the engineer started.'); }
-      const mode = planner.baseMode ?? planner.mode;
+      const own = planner.baseMode ?? planner.mode, mode = review ? 'read' : least(target?.mode, own);
       const thread = this.store.addThread(run.workspaceId, { title: `Task ${n}: ${args.title}`.slice(0, 64), connectionId: engineer.connectionId, model: '', effort: '', mode, worktree: branch.worktree, runId: run.id, task: n });
       // The engineer gets the planner's access mode or does not start: a failed setting must not leave other access.
-      try { this.runner.setThreadSettings(thread.id, { connectionId: engineer.connectionId, model: engineer.model, mode }); }
+      try {
+        this.runner.setThreadSettings(thread.id, { connectionId: engineer.connectionId, model: engineer.model, ...(target?.effort ? { effort: target.effort } : {}), mode });
+        if (review && this.store.thread(thread.id).mode !== 'read') throw new Error(`${engineer.label} has no read-only mode, so it cannot review.`);
+      }
       catch (error) { this.removeThread(thread.id); await worktree.removeTask(run, branch).catch(() => {}); throw new Error(`The engineer could not get the planner's access mode: ${error.message}`); }
-      task = { n, title: args.title, strength: args.strength, reason: args.reason || '', checks: args.checks || '', files: (args.files || []).map(String), engineer: { connectionId: engineer.connectionId, model: engineer.model, label: engineer.label, tier: engineer.tier }, threadId: thread.id, ...branch, status: 'queued', rounds: 0 };
+      task = { n, title: args.title, strength: args.strength, reason: args.reason || '', checks: args.checks || '', files: (args.files || []).map(String), engineer: { connectionId: engineer.connectionId, model: engineer.model, label: engineer.label, tier: engineer.tier }, threadId: thread.id, ...branch, status: 'queued', rounds: 0,
+        ...(target ? { agent: target.ref, agentId: target.agentId || null, name: target.name, instructions: target.instructions } : {}), ...(review ? { review: true, reviewOf: reviewed?.n ?? null, seen: seen?.base ?? null } : {}) };
       run.tasks.push(task);
-      if (args.strength === 'top') run.used.top++;
+      if (args.strength === 'top' && !target) run.used.top++;
     }
+    // The change under review goes with the task: a read-only engineer cannot always run git.
+    const change = task.review && !follow && task.seen && task.seen !== task.from ? await worktree.diff(task.worktree, task.seen, task.from) : null;
+    if (ended()) { task.status = 'stopped'; this.changed(run); throw new Error('The Overseer stopped before the engineer started.'); }
     const packet = [
-      `You are an engineer on a planned project. Work in the current git worktree. Inspect first, implement the narrow change, and verify the specified checks. Report exact commands and outcomes, skipped or blocked checks, and residual risks.`,
+      task.review ? 'You review a project. The current folder is a copy of its files. You are read-only: change nothing. Read the code that the task needs, then answer with findings, each with its file and line. Say what you did not check.'
+        : `You are an engineer on a planned project. Work in the current git worktree. Inspect first, implement the narrow change, and verify the specified checks. Report exact commands and outcomes, skipped or blocked checks, and residual risks.`,
+      task.instructions ? `Your own instructions:\n${task.instructions}` : '',
       follow ? `Review notes:\n${args.task}` : `Task: ${args.title}\n${args.task}`,
       task.checks ? `Original acceptance checks:\n${task.checks}` : '',
       follow && args.checks ? `Additional review checks:\n${args.checks}` : '',
       task.files?.length ? `Files you may change: ${task.files.join(', ')}` : '',
       !follow && run.plan ? `Plan (context only):\n${run.plan.slice(0, 8000)}` : '',
-      `The main checkout, read-only, is at ${run.top}. Do not change files there. Do not commit; Orchestaff commits your work.`
+      change?.stat ? `The change under review (${task.reviewOf ? `task ${task.reviewOf}` : 'not committed yet'}):\n${change.stat}\n\n${change.patch}` : '',
+      task.review ? '' : `The main checkout, read-only, is at ${run.top}. Do not change files there. Do not commit; Orchestaff commits your work.`
     ].filter(Boolean).join('\n\n');
-    task.status = 'running'; task.rounds++;
+    Object.assign(task, { status: 'running', turn: run.turn ?? null, startedAt: Date.now(), endedAt: null });
+    task.rounds++;
     const work = { run: run.id, task: task.n, threadId: task.threadId, parallel: !!args.parallel && !!this.policy() };
     this.live.set(task.threadId, work);
     this.unread.delete(task.threadId);
@@ -503,7 +553,7 @@ class Planner {
       error = reply?.error || '';
     } catch (e) { error = `The engineer could not start: ${e.message}`; } finally { clearTimeout(timer); }
     try {
-      const commit = await worktree.commitTask(task.worktree, `orin: task ${task.n} ${task.title}`);
+      const commit = task.review ? null : await worktree.commitTask(task.worktree, `orin: task ${task.n} ${task.title}`);
       if (commit) task.commit = commit;
       const head = task.commit || task.from;
       // The file list is checked here, not only asked for: a task that changed other files cannot be merged as it is.
@@ -511,6 +561,7 @@ class Planner {
       task.stat = (await worktree.diff(task.worktree, task.from, head)).stat;
     } catch (e) { error = [error, `Orchestaff could not save the engineer's changes: ${e.message.split('\n')[0]}`].filter(Boolean).join(' '); }
     task.status = error ? 'failed' : reply?.stopped || !reply ? 'stopped' : 'done';
+    task.endedAt = Date.now();
     task.replyId = reply?.id || null;
     task.error = error;
     task.summary = reply ? textOf(reply.parts || []).slice(0, SUMMARY_MAX) : '';
@@ -553,10 +604,10 @@ class Planner {
     return [
       `Task ${task.n} (${task.engineer.label}): ${task.status}${task.merged ? ', merged' : ''}${task.error ? ` — ${task.error}` : ''}`,
       `Engineer summary:\n${task.summary || '(none)'}`,
-      change.stat ? `Diff stat:\n${change.stat}\n\nDiff:\n${change.patch}` : 'No file changes.',
+      task.review ? 'A review: nothing to merge.' : change.stat ? `Diff stat:\n${change.stat}\n\nDiff:\n${change.patch}` : 'No file changes.',
       task.outside?.length ? `Outside the allowed files: ${task.outside.join(', ')}. This task cannot be merged until a follow-up undoes those changes.` : '',
       // Claude Code refuses shell commands without approval outside Full access, so its "tests pass" is not checked.
-      task.engineer.connectionId === 'claude-code' && thread && thread.mode !== 'full'
+      !task.review && task.engineer.connectionId === 'claude-code' && thread && thread.mode !== 'full'
         ? 'Note: this Claude Code engineer could not run shell commands in this access mode, so it could not run tests. Check its claims, or send verification to a Codex engineer.' : ''
     ].filter(Boolean).join('\n\n');
   }

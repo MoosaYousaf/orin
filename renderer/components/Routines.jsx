@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import '../agents.css';
+import { useEffect, useState } from 'react';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm, openThread, openAgents, errorText } from '../store.js';
-import { OPEN, STATES } from './Agents.jsx';
+import { useStore, call, askConfirm, openThread, errorText } from '../store.js';
+import { agentOf, isOpen, stateText, when } from './useAutomation.js';
 import { Select } from './Select.jsx';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -10,7 +9,6 @@ const UNITS = [['day', 1440], ['hour', 60], ['minute', 1]];
 const WAITS = [[60, '1 hour'], [240, '4 hours'], [480, '8 hours'], [1440, '1 day'], [4320, '3 days'], [10080, '7 days']];
 const RECENT = 20;
 
-const when = at => new Date(at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const unitOf = minutes => UNITS.find(([, size]) => minutes % size === 0);
 const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 const extended = kind => kind === 'advanced' || kind === 'event';
@@ -21,10 +19,10 @@ function scheduleText(s, routines, advancedSchedule) {
 }
 
 const NEW = { name: '', agentId: '', workspaceId: '', prompt: '', enabled: true, missed: 'skip', approvals: 'pause', approvalMinutes: 1440, resume: 'review' };
-function toForm(routine) {
+function toForm(routine, agent) {
   const s = routine?.schedule || { kind: 'daily' };
   const [, size] = s.kind === 'interval' ? unitOf(s.minutes) : [null, 60];
-  return { ...NEW, ...routine, workspaceId: routine?.workspaceId || '', kind: s.kind, every: s.kind === 'interval' ? s.minutes / size : 1, size, at: s.at || '09:00', day: s.day ?? 1 };
+  return { ...NEW, ...(agent ? { agentId: agent.id } : {}), ...routine, workspaceId: (routine || agent)?.workspaceId || '', kind: s.kind, every: s.kind === 'interval' ? s.minutes / size : 1, size, at: s.at || '09:00', day: s.day ?? 1 };
 }
 function toRecord(f, advanced) {
   const schedule = extended(f.kind) ? advanced : f.kind === 'interval' ? { kind: f.kind, minutes: Math.round(Number(f.every) * f.size) } : f.kind === 'daily' ? { kind: f.kind, at: f.at } : f.kind === 'weekly' ? { kind: f.kind, day: Number(f.day), at: f.at } : { kind: 'manual' };
@@ -32,8 +30,8 @@ function toRecord(f, advanced) {
   return { name: f.name, agentId: f.agentId, workspaceId: f.workspaceId || null, prompt: f.prompt, schedule, enabled: f.kind !== 'manual' && f.enabled, missed: f.missed, approvals: f.approvals, approvalMinutes: Number(f.approvalMinutes), resume: f.resume };
 }
 
-function RoutineForm({ initial, canContinue, advancedSchedule, canSchedule, routines, agents, workspaces, modes, connections, onCancel, onSave }) {
-  const [form, setForm] = useState(() => toForm(initial));
+function RoutineForm({ initial, agent: owner, canContinue, advancedSchedule, canSchedule, routines, agents, workspaces, modes, connections, onCancel, onSave }) {
+  const [form, setForm] = useState(() => toForm(initial, owner));
   const saved = extended(initial?.schedule.kind) ? initial.schedule : null;
   const [drafts, setDrafts] = useState(() => saved ? { [saved.kind]: saved } : {});
   const draft = drafts[form.kind];
@@ -68,7 +66,7 @@ function RoutineForm({ initial, canContinue, advancedSchedule, canSchedule, rout
       const next = agents.find(a => a.id === agentId);
       setForm(f => ({ ...f, agentId, workspaceId: f.workspaceId || (workspaces.some(w => w.id === next?.workspaceId) ? next.workspaceId : '') }));
     }} /></label>
-    {agent && !agent.active && <p className="hint warn">This agent is inactive. Activate it on the Agents page, or the routine cannot run.</p>}
+    {agent && !agent.active && <p className="hint warn">This agent is inactive. Activate it, or the routine cannot run.</p>}
     {danger && <p className="hint warn">This agent has full access. Its runs change files and run commands without asking you.</p>}
     <label className="field"><span>Workspace</span><Select label="Workspace" value={form.workspaceId} placeholder="Choose a workspace" options={workspaces.map(w => [w.id, w.name])} onPick={set('workspaceId')} /></label>
     <label className="field"><span>Task</span><textarea aria-label="Task" rows={5} maxLength={20000} value={form.prompt} onChange={field('prompt')} placeholder="What the agent does in each run" /></label>
@@ -97,38 +95,57 @@ function RoutineForm({ initial, canContinue, advancedSchedule, canSchedule, rout
   </div>;
 }
 
-export function Routines() {
-  const { workspaces, threads, connections, modes } = useStore(s => s.app);
-  const [state, setState] = useState(null);
+function useAdvancedSchedule() {
   const [advancedSchedule, setAdvancedSchedule] = useState(null);
   useEffect(() => {
     import('../extensions/community.js').then(module => setAdvancedSchedule(module.advancedSchedule))
       .catch(() => console.warn('Advanced scheduling is unavailable.'));
   }, []);
-  const [editing, setEditing] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const latest = useRef(0);
-  // Only the newest answer counts: executions can change several times during one read.
-  const refresh = async () => { const n = ++latest.current; const next = await call('automation:state'); if (n === latest.current) setState(next); };
-  useEffect(() => {
-    const read = () => refresh().catch(e => setError(errorText(e)));
-    read();
-    const off = window.orin.on('automation-changed', read);
-    return () => { latest.current = Infinity; off?.(); };
-  }, []);
-  const action = async fn => {
-    if (busy) return;
-    setBusy(true); setError('');
-    try { await fn(); await refresh(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
-  };
-  if (!state) return <><h2>Routines</h2>{error && <p className="hint warn" role="alert">{error}</p>}</>;
+  return advancedSchedule;
+}
+// Why the routine cannot run now, or ''.
+function problem(routine, agents) {
+  const agent = agents.find(a => a.id === routine.agentId);
+  return !agent ? 'Agent missing' : !agent.active ? `${agent.name} is inactive` : routine.held || agent.held ? 'Held by plan limit' : !routine.workspaceId ? (routine.detachedWorkspace ? 'Workspace removed' : 'No workspace') : '';
+}
 
+// The routines of one agent, or of all of them.
+export function Routines({ automation: { state, busy, action }, agent }) {
+  const { workspaces, connections, modes } = useStore(s => s.app);
+  const advancedSchedule = useAdvancedSchedule();
+  const [editing, setEditing] = useState(null);
   const canSchedule = !!advancedSchedule && state.advancedScheduling === true;
-  const summary = schedule => scheduleText(schedule, state.routines, advancedSchedule);
   const readOnly = state.readOnly.includes('routines');
   const locked = readOnly || busy || !!editing;
-  const isOpen = e => OPEN.includes(e.state);
+  const routines = state.routines.filter(r => !agent || r.agentId === agent.id);
+  const save = async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); action(async () => {}); };
+  return <>
+    {readOnly && <p className="hint warn">Routines are read only in this version of Orchestaff.</p>}
+    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agent={agent} agents={state.agents} canContinue={state.workflowRecovery} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={save} />}
+    <ul className="ag-rows routine-rows">{routines.map(routine => {
+      const why = problem(routine, state.agents), manual = routine.schedule.kind === 'manual';
+      const paused = extended(routine.schedule.kind) && !canSchedule;
+      const active = state.executions.some(e => e.source.id === routine.id && isOpen(e));
+      const owner = !agent && state.agents.find(a => a.id === routine.agentId)?.name;
+      return <li className="ag-row" key={routine.id}>
+        <div className="ag-row-main"><strong>{routine.name}</strong><span>{[owner, scheduleText(routine.schedule, state.routines, advancedSchedule), workspaces.find(w => w.id === routine.workspaceId)?.name || 'No workspace', !manual && (!routine.enabled ? 'Off' : paused ? 'Paused' : null), routine.nextAt && `Next: ${when(routine.nextAt)}`].filter(Boolean).join(' · ')}{why ? <span className="warn"> · {why}</span> : null}</span></div>
+        <button className="btn sm" disabled={locked || active || !!why} onClick={() => action(() => call('automation:run', routine.id))}>Run now</button>
+        {manual && !routine.enabled ? null : <button className="btn sm" disabled={locked || (paused && !routine.enabled)} onClick={() => action(() => call('automation:save', 'routines', routine.id, { enabled: !routine.enabled }))}>{routine.enabled ? 'Turn off' : 'Turn on'}</button>}
+        <button className="icon-btn" title="Edit routine" aria-label={`Edit ${routine.name}`} disabled={locked} onClick={() => setEditing(routine)}><Pencil size={14} /></button>
+        <button className="icon-btn" title="Delete routine" aria-label={`Delete ${routine.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${routine.name}?`, message: `This deletes the routine${active ? ' and cancels its open run' : ''}. Its conversations stay.`, confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'routines', routine.id); })}><Trash2 size={14} /></button>
+      </li>;
+    })}</ul>
+    {!routines.length && !editing ? <p className="ag-none">A routine gives an agent the same task on a schedule or by hand. Orchestaff must be open and the Mac awake.</p> : null}
+    {!editing && state.agents.length ? <button className="btn" disabled={readOnly || busy} onClick={() => setEditing('new')}><Plus size={14} /> Add routine</button> : null}
+  </>;
+}
+
+const checkText = check => (!check ? '' : check.passed ? 'Check passed' : 'Check failed');
+
+// The runs of one agent, or of all of them: open work first, then the newest.
+export function Runs({ automation: { state, busy, action }, agent }) {
+  const { workspaces, threads } = useStore(s => s.app);
+  const advancedSchedule = useAdvancedSchedule();
   const recover = (execution, mode) => action(async () => {
     const retry = mode === 'retry';
     const confirmed = await askConfirm({
@@ -140,51 +157,28 @@ export function Routines() {
     if (confirmed) await call('automation:recover', execution.id, mode);
   });
   const newest = state.executions.toReversed();
-  const recent = [...newest.filter(isOpen), ...newest.filter(e => !isOpen(e))].slice(0, Math.max(RECENT, newest.filter(isOpen).length));
-  // Why the routine cannot run now, or ''.
-  const problem = routine => {
-    const agent = state.agents.find(a => a.id === routine.agentId);
-    return !agent ? 'Agent missing' : !agent.active ? `Agent ${agent.name} is inactive` : routine.held || agent.held ? 'Held by plan limit' : !routine.workspaceId ? (routine.detachedWorkspace ? 'Workspace removed' : 'No workspace') : '';
-  };
-  return <>
-    <h2>Routines</h2>
-    <p className="lede">A routine gives an agent the same task on a schedule. Orchestaff must be open and the Mac awake. Each run is a conversation and uses your plan or API credit.</p>
-    {state.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
-    {readOnly && <p className="hint warn">Routines are read only in this version of Orchestaff.</p>}
-    {error && <p className="hint warn" role="alert">{error}</p>}
-    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agents={state.agents} canContinue={state.workflowRecovery} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); await refresh().catch(e => setError(errorText(e))); }} />}
-    <ul className="rows agent-rows routine-rows">{state.routines.map(routine => {
-      const why = problem(routine), manual = routine.schedule.kind === 'manual';
-      const paused = extended(routine.schedule.kind) && !canSchedule;
-      const ready = routine.nextAt || (routine.schedule.kind === 'event' && routine.enabled && !paused && !why);
-      const active = state.executions.some(e => e.source.id === routine.id && isOpen(e));
-      return <li className="row" key={routine.id}>
-        <div className="row-main"><strong>{routine.name}</strong><span>{summary(routine.schedule)} · {workspaces.find(w => w.id === routine.workspaceId)?.name || 'No workspace'}{routine.nextAt ? ` · Next: ${when(routine.nextAt)}` : ''}{why ? <span className="warn"> · {why}</span> : null}</span></div>
-        {manual && !routine.enabled ? null : <span className={`status ${ready ? 'ok' : 'off'}`}><i />{routine.enabled ? paused ? 'Paused' : 'On' : 'Off'}</span>}
-        <button className="btn sm" disabled={locked || active || !!why} onClick={() => action(() => call('automation:run', routine.id))}>Run now</button>
-        {manual && !routine.enabled ? null : <button className="btn sm" disabled={locked || (paused && !routine.enabled)} onClick={() => action(() => call('automation:save', 'routines', routine.id, { enabled: !routine.enabled }))}>{routine.enabled ? 'Turn off' : 'Turn on'}</button>}
-        <button className="icon-btn sm" title="Edit routine" aria-label={`Edit ${routine.name}`} disabled={locked} onClick={() => setEditing(routine)}><Pencil size={13} /></button>
-        <button className="icon-btn sm" title="Delete routine" aria-label={`Delete ${routine.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${routine.name}?`, message: `This deletes the routine${active ? ' and cancels its open run' : ''}. Its conversations stay.`, confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'routines', routine.id); })}><Trash2 size={13} /></button>
-      </li>;
-    })}</ul>
-    {!state.agents.length ? <p className="muted">A routine needs an agent. <button className="link" onClick={() => openAgents()}>Add an agent first</button></p>
-      : !state.routines.length && !editing ? <p className="muted">No routines yet.</p> : null}
-    {!editing && state.agents.length ? <button className="btn" disabled={readOnly || busy} onClick={() => setEditing('new')}><Plus size={14} /> Add routine</button> : null}
-    {recent.length ? <>
-      <h3>Recent runs</h3>
-      <ul className="rows agent-rows run-rows">{recent.map(e => <li className="row" key={e.id}>
-        <div className="row-main"><strong>{state.routines.find(r => r.id === e.source.id)?.name || 'Deleted routine'}</strong><span>{e.delegation ? `${e.agentName || state.agents.find(a => a.id === e.delegation.agentId)?.name || 'Agent'}${e.delegation.reportOf ? ' checks the results' : ''} · ` : ''}{when(e.startedAt || e.createdAt)} · {e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? summary({ ...e.trigger.event, kind: 'event' }) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand'}{e.reason ? ` · ${e.reason}` : ''}{e.state === 'paused' && e.resumeAt ? ` · Goes on: ${when(e.resumeAt)}` : ''}{e.reason ? '' : e.state === 'queued' ? ' · Starts when its workspace and connection are free' : ''}</span></div>
-        <span className={`status ${e.state === 'completed' ? 'ok' : 'off'}`}><i />{STATES[e.state]}</span>
-        {e.threadId && threads.some(t => t.id === e.threadId) ? <button className="btn sm" onClick={() => openThread(e.threadId)}>Open</button> : null}
-        {state.workflowRecovery && !e.delegation && ['failed', 'interrupted'].includes(e.state) &&
-          state.routines.some(r => r.id === e.source.id && r.workspaceId === e.workspaceId && !problem(r)) &&
-          !newest.some(other => other.source.id === e.source.id && isOpen(other)) && <>
-          {e.threadId && threads.some(t => t.id === e.threadId) && <button className="btn sm" disabled={locked} onClick={() => recover(e, 'continue')}>Continue</button>}
-          <button className="btn sm" disabled={locked} onClick={() => recover(e, 'retry')}>Retry</button>
-        </>}
-        {e.state === 'paused' ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:resume', e.id))}>{e.resumeAt ? 'Resume now' : 'Resume'}</button> : null}
-        {isOpen(e) ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:cancel', e.id))}>Cancel</button> : null}
-      </li>)}</ul>
-    </> : null}
-  </>;
+  const mine = newest.filter(e => !agent || agentOf(e, state) === agent.id);
+  const open = mine.filter(isOpen);
+  const recent = [...open, ...mine.filter(e => !isOpen(e))].slice(0, Math.max(RECENT, open.length));
+  const cause = e => (e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? scheduleText({ ...e.trigger.event, kind: 'event' }, state.routines, advancedSchedule) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand');
+  if (!recent.length) return <p className="ag-none">No runs yet. {state.routines.some(r => !agent || r.agentId === agent.id) ? 'Start one from Routines.' : 'Add a routine to give work.'}</p>;
+  return <ul className="ag-rows run-rows">{recent.map(e => {
+    const routine = state.routines.find(r => r.id === e.source.id);
+    const name = e.agentName || state.agents.find(a => a.id === agentOf(e, state))?.name || 'Agent';
+    const there = e.threadId && threads.some(t => t.id === e.threadId);
+    return <li className="ag-row" key={e.id}>
+      <div className="ag-row-main"><strong>{e.delegation?.task ? e.delegation.task.split('\n')[0].slice(0, 120) : routine?.name || 'Deleted routine'}</strong>
+        <span>{[e.delegation?.reportOf ? `${name} checks the results` : name, when(e.startedAt || e.createdAt), workspaces.find(w => w.id === e.workspaceId)?.name, cause(e), e.reason, e.state === 'paused' && e.resumeAt && `Goes on: ${when(e.resumeAt)}`, !e.reason && e.state === 'queued' && 'Starts when its workspace and connection are free'].filter(Boolean).join(' · ')}</span>
+        {e.check ? <details className="ag-check"><summary className={e.check.passed ? 'ok' : 'bad'}>{checkText(e.check)} · <code>{e.check.command}</code></summary><pre>{e.check.output || 'No output.'}</pre></details> : null}</div>
+      <span className={`ag-state ${e.state}`}>{stateText(e)}</span>
+      {there ? <button className="btn sm" onClick={() => openThread(e.threadId)}>Open</button> : null}
+      {state.workflowRecovery && !e.delegation && ['failed', 'interrupted'].includes(e.state) && routine?.workspaceId === e.workspaceId && !problem(routine, state.agents) &&
+        !newest.some(other => other.source.id === e.source.id && isOpen(other)) ? <>
+        {there ? <button className="btn sm" disabled={busy} onClick={() => recover(e, 'continue')}>Continue</button> : null}
+        <button className="btn sm" disabled={busy} onClick={() => recover(e, 'retry')}>Retry</button>
+      </> : null}
+      {e.state === 'paused' ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:resume', e.id))}>{e.resumeAt ? 'Resume now' : 'Resume'}</button> : null}
+      {isOpen(e) ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:cancel', e.id))}>Cancel</button> : null}
+    </li>;
+  })}</ul>;
 }

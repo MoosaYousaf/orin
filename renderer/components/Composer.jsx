@@ -548,7 +548,7 @@ export function Composer({ thread, workspace, modelLabel }) {
           <div className="ghost-mirror" ref={mirror} aria-hidden="true"><span>{text}</span>{rest ? <span className="ghost-rest">{rest}</span> : null}</div>
           <textarea
             ref={input} autoFocus={getState().ui.threadId === thread.id} rows={1} value={text} className={ghost ? 'ghost' : ''}
-            placeholder={ghost || `Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}… (/ for commands, @ for files)`}
+            placeholder={ghost || `Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}… (/ for commands, @ for agents and files)`}
             aria-label={`Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}`} aria-autocomplete="list" aria-haspopup="listbox"
             aria-controls={menu ? `commands-${thread.id}` : undefined} aria-activedescendant={menu && items[index] ? optionId(`commands-${thread.id}`, index) : undefined}
             onChange={e => { update(e.target.value); follow(e.target.value, e.target.selectionStart); }}

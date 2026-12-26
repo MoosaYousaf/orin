@@ -20,9 +20,9 @@ let state = {
   approvals: [], // approval requests and model questions; questions carry `questions`
   // panes: the thread IDs (or null for empty slots) in the current layout; threadId is the active pane.
   // layout: preset id from layouts.mjs. cols/rows: track fractions.
-  // agentsPage: the open part of the Agents page, 'agents', 'routines', or 'activity' (the Agent manager of the official build). It covers the conversation, as skillsPage does.
+  // agentsPage: the open part of the Agents page, 'runs', 'routines', or 'profile', for agentsPick. It covers the conversation, as skillsPage does.
   // terminal: the Terminal page is open. tabs: the page each sidebar tab (chat, code) showed last.
-  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
+  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, agentsPick: 'all', searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
   runs: {}, // planner run id -> run (electron/planner.js view)
@@ -100,6 +100,11 @@ export async function loadThread(id) {
   const thread = await call('thread', id);
   set(s => ({ threads: { ...s.threads, [id]: thread }, live: thread.live ? { ...s.live, [id]: thread.live } : s.live, started: thread.startedAt ? { ...s.started, [id]: thread.startedAt } : s.started }));
 }
+// The planner runs of a conversation (electron/planner.js); later changes arrive with the 'planner' event.
+export async function loadRuns(threadId) {
+  const list = await call('planner:runs', threadId);
+  set(s => ({ runs: { ...s.runs, ...Object.fromEntries(list.map(r => [r.id, r])) } }));
+}
 export const MAX_PANES = 4;
 
 const resetAxes = id => ({ cols: equal(LAYOUTS[id].cols), rows: equal(LAYOUTS[id].rows) });
@@ -160,7 +165,8 @@ export function switchView(next) {
   if (page.threadId) loadThread(page.threadId).catch(toast);
 }
 export const openSkills = (workspaceId, tab = 'mine') => setUi({ skillsTab: tab, skillsPage: workspaceId || state.ui.workspaceId || state.app.workspaces[0]?.id || true, agentsPage: null, settings: null });
-export const openAgents = (part = 'agents') => setUi({ agentsPage: part, skillsPage: null, settings: null });
+// pick: an agent id, 'all', 'overseer', or 'new'. Without one the page shows what it showed last.
+export const openAgents = (part = 'runs', pick) => setUi({ agentsPage: part, ...(pick ? { agentsPick: pick } : {}), skillsPage: null, settings: null });
 export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, workspaceId: id, ...emptyPanes() });
 export const openTerminal = () => setUi({ skillsPage: null, agentsPage: null, terminal: true, threadId: null, projectId: null, market: false, ...emptyPanes() });
 export const openMarket = tab => setUi({ skillsPage: null, agentsPage: null, market: true, terminal: false, threadId: null, projectId: null, ...emptyPanes(), ...(typeof tab === 'string' ? { marketTab: tab } : {}) });

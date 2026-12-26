@@ -223,7 +223,6 @@ const inView = (workspace, view) => (view === 'chat') === (workspace.kind !== 'c
 
 export function Sidebar() {
   const update = useStore(s => s.app.desktop?.update);
-  const manages = useStore(s => !!s.app.access?.capabilities?.advancedOrchestration);
   const liveWorkspaces = useStore(s => s.app.workspaces);
   const liveThreads = useStore(s => s.app.threads);
   const view = useStore(s => s.ui.view);
@@ -256,7 +255,7 @@ export function Sidebar() {
       <div className="segmented view-switch" role="group" aria-label="View">
         <button title="Chat" aria-label="Chat" aria-pressed={!agents && view === 'chat'} className={!agents && view === 'chat' ? 'on' : ''} onClick={() => switchView('chat')}><MessageSquare size={16} /></button>
         <button title="Code" aria-label="Code" aria-pressed={!agents && view === 'code'} className={!agents && view === 'code' ? 'on' : ''} onClick={() => switchView('code')}><Code2 size={16} /></button>
-        <button title="Agents" aria-label="Agents" aria-pressed={!!agents} className={agents ? 'on' : ''} onClick={() => openAgents(manages ? 'activity' : 'agents')}><Bot size={16} /></button>
+        <button title="Agents" aria-label="Agents" aria-pressed={!!agents} className={agents ? 'on' : ''} onClick={() => openAgents()}><Bot size={16} /></button>
       </div>
       {view === 'chat' ? <>
         <button className="side-action new-chat" aria-keyshortcuts="Meta+N" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>

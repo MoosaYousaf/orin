@@ -1,6 +1,8 @@
 import { useEffect, useMemo } from 'react';
-import { useStore, getState, set, call, guard, toast, askConfirm, openThread, errorText } from '../store.js';
+import { useStore, getState, set, call, guard, toast, askConfirm, openThread, errorText, loadRuns } from '../store.js';
 
+const unchanged = run => run.state === 'finished' && !run.result?.stat;
+const stateOf = run => (unchanged(run) ? 'Finished: no file changes' : STATE[run.state] || run.state);
 const STATE = { running: 'Running', paused: 'Paused', finished: 'Finished: apply or discard', applied: 'Applied to your branch', discarded: 'Discarded' };
 const checkText = check => (!check ? '' : check.running ? ' · checking' : check.passed ? ' · check passed' : ' · check failed');
 const TASK = { queued: 'Queued', running: 'Working', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
@@ -9,7 +11,7 @@ const TASK = { queued: 'Queued', running: 'Working', done: 'Done', failed: 'Fail
 export function RunPanel({ threadId }) {
   const all = useStore(s => s.runs);
   const runs = useMemo(() => Object.values(all).filter(r => r.threadId === threadId).sort((a, b) => b.createdAt - a.createdAt), [all, threadId]);
-  useEffect(() => { call('planner:runs', threadId).then(list => set(s => ({ runs: { ...s.runs, ...Object.fromEntries(list.map(r => [r.id, r])) } })), toast); }, [threadId]);
+  useEffect(() => { loadRuns(threadId).catch(toast); }, [threadId]);
   const [latest, ...earlier] = runs;
   if (!latest) return <p className="muted pad">The run starts with your first message. The Overseer writes a plan, then engineers do each task in their own git worktree.</p>;
   return <>
@@ -50,7 +52,7 @@ function RunActions({ run }) {
     {applyError ? <p className="danger-text" role="alert" style={{ margin: 0, overflowWrap: 'anywhere' }}>Apply failed: {applyError}</p> : null}
     <div className="form-actions">
       <button className="btn danger" disabled={busy} onClick={() => act('discard')}>{finished ? 'Discard' : 'Discard run'}</button>
-      {finished ? <button className="btn primary" disabled={busy} onClick={() => act('apply')}>Apply to my branch</button> : null}
+      {finished && !unchanged(run) ? <button className="btn primary" disabled={busy} onClick={() => act('apply')}>Apply to my branch</button> : null}
     </div>
   </>;
 }
@@ -58,7 +60,7 @@ function RunActions({ run }) {
 function Run({ run, earlier = false }) {
   if (earlier) return (
     <section className="run" aria-label={`Earlier run ${run.id}`}>
-      <div className="run-state">Earlier run {run.id} · {STATE.finished}</div>
+      <div className="run-state">Earlier run {run.id} · {stateOf(run)}</div>
       {run.summary || run.result?.stat ? <details className="run-plan">
         <summary>Run summary</summary>
         {run.summary ? <p className="run-summary">{run.summary}</p> : null}
@@ -71,7 +73,7 @@ function Run({ run, earlier = false }) {
   const closed = run.state === 'applied' || run.state === 'discarded';
   return (
     <div className="run">
-      <div className={`run-state ${run.state}`}>{STATE[run.state] || run.state}</div>
+      <div className={`run-state ${run.state}`}>{stateOf(run)}</div>
       <dl className="run-ledger">
         <dt>Overseer reading</dt><dd>{read}% of its budget</dd>
         <dt>Top tasks</dt><dd>{run.used.top} of {run.limits.top}</dd>
@@ -83,7 +85,7 @@ function Run({ run, earlier = false }) {
         {run.tasks.map(t => (
           <li key={t.n} className={`run-task ${t.status}`}>
             {(() => {
-              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{TASK[t.status] || t.status}{t.merged ? ' · merged' : ''}{checkText(t.check)} · {t.engineer.label} · {t.strength}</span></>;
+              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{TASK[t.status] || t.status}{t.merged ? ' · merged' : ''}{checkText(t.check)} · {t.name ? `${t.name} · ` : ''}{t.engineer.label} · {t.review ? 'review' : t.strength}</span></>;
               // After Apply or Discard the engineer conversations are gone; the summary stays here.
               return closed ? <div className="run-task-head">{body}</div> : <button className="run-task-head" onClick={guard(() => openThread(t.threadId))} title="Open the engineer's conversation">{body}</button>;
             })()}

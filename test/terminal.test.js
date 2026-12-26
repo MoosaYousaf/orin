@@ -143,7 +143,7 @@ maybe('terminal: borders follow theme and preserve other sessions, hooks and ove
   run('set', '-w', '-t', 'orin:', 'pane-border-style', 'fg=blue');
   await terminal.borders(false);
   assert.equal(border('orin:'), 'fg=blue');
-  assert.equal(border('orin:0'), 'fg=#e7e3ec');
+  assert.equal(border('orin:0'), 'fg=#e3e5ea');
   assert.equal(border('other:'), '');
 });
 

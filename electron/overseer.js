@@ -49,8 +49,10 @@ function candidates({ connections, modelsOf, presets, prefs = {}, used = new Set
       const id = `${c.id}::${m.id}`;
       // An older model of a family ("More models" in the menu) needs a choice too, so the newest models get the work.
       // A CLI that the user added works as an engineer only after the user chose it: Orchestaff has not tested its access modes.
-      const on = !exclude.has(id) && (!m.older && used.has(c.id) && !preset.agent || include.has(id));
-      if (on || all) out.push({ id, on, connectionId: c.id, model: m.id, label: `${m.label || m.id} · ${c.name}`, route: c.route, cli: preset.cli, efforts: preset.efforts, tier: catalogTier?.(m.id) || tierOf(m.id), price: priceOf?.(m.id) ?? null });
+      // named: the user can call it with @ in a message (electron/named.js). An exclusion stops only the automatic choice.
+      const named = !m.older && used.has(c.id) && !preset.agent || include.has(id);
+      const on = !exclude.has(id) && named;
+      if (on || all) out.push({ id, on, named, connectionId: c.id, model: m.id, label: `${m.label || m.id} · ${c.name}`, route: c.route, cli: preset.cli, efforts: preset.efforts, tier: catalogTier?.(m.id) || tierOf(m.id), price: priceOf?.(m.id) ?? null });
     }
   }
   return out;

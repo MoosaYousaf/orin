@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { git: rawGit, root, inert, add } = require('./git');
+const { git: rawGit, root, inert, add, snapshot } = require('./git');
 
 // Every git call here runs with the repository's filter and merge drivers turned off (git.inert).
 const git = async (cwd, args, options = {}) => rawGit(cwd, args, { ...options, env: { ...await inert(cwd), ...options.env } });
@@ -27,13 +27,23 @@ async function startRun(cwd, dir, id) {
   return { top, base, branch, integration };
 }
 
-async function startTask(run, n) {
+// from: the commit to start at. Without it the task starts from the work merged so far.
+async function startTask(run, n, from) {
   // A ref cannot be both a file and a folder, so a task branch is a sibling of the run branch, not under it.
   const branch = `${run.branch}-task-${n}`;
   const worktree = path.join(path.dirname(run.integration), `task-${n}`);
-  const from = (await git(run.integration, ['rev-parse', 'HEAD'])).trim();
+  from ??= (await git(run.integration, ['rev-parse', 'HEAD'])).trim();
   await git(run.top, ['worktree', 'add', '-b', branch, worktree, from]);
   return { branch, worktree, from };
+}
+
+// The files of the user as they are now, as a commit that no branch has: base is the last commit of the user. The
+// index and the files of the user do not change.
+async function currentFiles(run) {
+  const base = (await git(run.top, ['rev-parse', 'HEAD'])).trim();
+  const { tree } = await snapshot(run.top);
+  if (tree === (await git(run.top, ['rev-parse', 'HEAD^{tree}'])).trim()) return { base, commit: base };
+  return { base, commit: (await git(run.top, ['commit-tree', tree, '-p', base, '-m', 'orin: files under review'], { env: await named(run.top) })).trim() };
 }
 
 // Commits whatever the engineer changed. Returns the commit, or null when nothing changed.
@@ -165,4 +175,4 @@ async function removeCompare(c) {
   fs.rmSync(c.worktree, { recursive: true, force: true });
 }
 
-module.exports = { startRun, startTask, removeTask, commitTask, changedFiles, diff, merge, candidate, promote, apply, discard, startCompare, compareChanges, applyCompare, removeCompare };
+module.exports = { startRun, startTask, currentFiles, removeTask, commitTask, changedFiles, diff, merge, candidate, promote, apply, discard, startCompare, compareChanges, applyCompare, removeCompare };

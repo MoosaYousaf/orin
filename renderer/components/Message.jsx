@@ -1,3 +1,4 @@
+import { TurnAgents } from './TurnAgents.jsx';
 import { ReplyLink, transform } from './ReplyLink.jsx';
 import { linkReferences } from '../reply-links.mjs';
 import { blocksFor } from '../artifact-state.mjs';
@@ -311,7 +312,7 @@ function SkillTrialResult({ trial, threadId, busy }) {
   </div>;
 }
 
-export const Message = memo(function Message({ message, messageIndex, thread, modelLabel, onBranch, onRewind, onEdit, onSignIn, busy }) {
+export const Message = memo(function Message({ message, messageIndex, thread, turn, modelLabel, onBranch, onRewind, onEdit, onSignIn, busy }) {
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
   if (message.role === 'user') {
@@ -348,6 +349,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, mo
         {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}
       {!message.parts.length && !message.error ? <div className="muted">No response.</div> : null}
       <RunReview parts={message.parts} />
+      {thread?.runId && turn ? <TurnAgents threadId={thread.id} turn={turn} /> : null}
       {message.skillTrial && thread && <SkillTrialResult trial={message.skillTrial} threadId={thread.id} busy={busy} />}
       {message.usedSkills?.length > 0 && <div className="msg-note">Used {message.usedSkills.length === 1 ? 'skill' : 'skills'} · {message.usedSkills.map(s => s.name + (s.inferred ? ' (inferred)' : '')).join(', ')}</div>}
       {message.compact ? <div className="msg-note">Earlier turns are summarized. From here the model sees this summary and the turns after it.</div> : null}
@@ -431,7 +433,7 @@ function Activity({ parts, startedAt, waiting }) {
 }
 
 // Only this component re-renders while tokens stream in.
-export function LiveMessage({ threadId, modelLabel }) {
+export function LiveMessage({ threadId, turn, modelLabel }) {
   const parts = useStore(s => s.live[threadId]);
   const startedAt = useStore(s => s.started[threadId]);
   const approvals = useStore(s => s.approvals);
@@ -442,6 +444,7 @@ export function LiveMessage({ threadId, modelLabel }) {
       <div className="msg-meta">{modelLabel}</div>
       <Parts parts={parts} live />
       {mine.map(a => (a.questions ? <Question key={a.id} request={a} /> : <Approval key={a.id} request={a} />))}
+      <TurnAgents threadId={threadId} turn={turn} />
       <Activity parts={parts} startedAt={startedAt} waiting={mine.length > 0} />
     </article>
   );

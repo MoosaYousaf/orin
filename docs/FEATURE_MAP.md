@@ -50,10 +50,11 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 
 | Feature | Open it | Selector | UI | Main | Test |
 | --- | --- | --- | --- | --- | --- |
-| Agents: profiles | Top of the sidebar → Agents | `.view-switch [aria-label="Agents"]`, `.agents-page .agent-rows` | `renderer/components/AgentsPage.jsx`, `renderer/components/Agents.jsx` | `electron/automation/store.js` | `test/automation-store.test.js` |
-| Agents: add or edit a profile | Agents → Add agent | `.agent-form`, `[title="Edit agent"]`, `[title="Delete agent"]` | `renderer/components/Agents.jsx` | `electron/automation/schema.js` | `test/automation-store.test.js` |
-| Agents: a team | Agents → edit a profile → Reports to | `[data-picker="Reports to"]` | `renderer/components/Agents.jsx` | `electron/automation/team.js` | `test/automation-coordinator.test.js` |
-| Agents: routines and recent runs | Agents → Routines | `.agents-page .segmented button` text "Routines", `.routine-rows`, `.run-rows` | `renderer/components/Routines.jsx` | `electron/automation/coordinator.js` | `test/automation-coordinator.test.js` |
+| Agents: the team | Top of the sidebar → Agents | `.view-switch [aria-label="Agents"]`, `.agents-page .ag-entry` | `renderer/components/AgentsPage.jsx`, `renderer/components/useAutomation.js` | `electron/automation/store.js` | `test/automation-store.test.js` |
+| Agents: add or edit a profile | Agents → New agent, or an agent → Profile | `.ag-tabs button` text "Profile", `.agent-form`, `[title="Delete agent"]` | `renderer/components/Agents.jsx` | `electron/automation/schema.js` | `test/automation-store.test.js` |
+| Agents: a team with a manager | Agents → an agent → Profile → Reports to | `[data-picker="Reports to"]` | `renderer/components/Agents.jsx` | `electron/automation/team.js` | `test/automation-coordinator.test.js` |
+| Agents: routines | Agents → Routines | `.ag-tabs button` text "Routines", `.routine-rows` | `renderer/components/Routines.jsx` | `electron/automation/coordinator.js` | `test/automation-coordinator.test.js` |
+| Agents: runs, with the check of a team | Agents → Runs | `.ag-tabs button` text "Runs", `.run-rows`, `.ag-check` | `renderer/components/Routines.jsx` | `electron/automation/coordinator.js`, `electron/automation/check.js` | `test/automation-check.test.js` |
 | Skills library | Top right → Skills → Manage my skills | `.top-actions [title="Skills"]`, `.skills-nav` | `renderer/components/Skills.jsx`, `renderer/components/RemoveSkill.jsx` | `electron/skill-library.js` | `test/skills.test.js` |
 | Discover skills | Skills → Discover | `.skills-nav button` text "Discover" | `renderer/components/SkillDiscover.jsx` | `electron/skill-market.js` | `test/skill-market.test.js` |
 | Skill review before install | Skills → Discover, then a skill | `.skills-nav` | `renderer/components/SkillReview.jsx` | `electron/skill-review.js`, `electron/skill-installer.js` | `test/skill-install.test.js`, `test/security-audit.test.js` |
@@ -72,6 +73,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Message box and send | Open a conversation | `.composer textarea`, `[title="Send (Enter)"]`, `[title="Stop"]` | `renderer/components/Composer.jsx` | `electron/runner.js` | `test/api.test.js` |
 | Unsent drafts | Type, then restart | `.composer textarea` | `renderer/components/Composer.jsx` | `electron/drafts.js` | `test/drafts.test.js` |
 | Attach files | + menu, drop, paste, or ⌘U | `[aria-label="Add files and more"]`, `.tiles` | `renderer/components/Attachments.jsx` | `electron/files.js` | `test/files.test.js` |
+| Agents in a message | Type @ and choose an agent or a model | `.cmd-call`, `.turn-agents`, `.turn-agent` | `renderer/components/CommandMenu.jsx`, `renderer/components/TurnAgents.jsx` | `electron/named.js`, `electron/planner.js` | `test/named.test.js` |
 | Commands and file mentions | Type / or @ | `.cmd-menu .cmd-item` | `renderer/components/CommandMenu.jsx` | `electron/commands.js` | `test/commands.test.js` |
 | Model picker and Overseer | Model chip in the composer | `.model-picker`, `.pick-family`, `.pick-search`, `.overseer-item` | `renderer/components/ModelPicker.jsx`, `renderer/components/ProviderLogo.jsx` | `electron/models-catalog.js`, `electron/planner.js` | `test/models-menu.test.js`, `test/models-catalog.test.js` |
 | Access mode and effort | Chips in the composer | `[data-picker="Access mode"]`, `[data-picker="Effort"]` | `renderer/components/Select.jsx` | `electron/providers/catalog.js` | `test/core.test.js` |

@@ -123,6 +123,9 @@ test('styles: no mauve on pages or floating panels', () => {
   assert.deepEqual(rules.filter(r => /radial-gradient/.test(r.body)).map(r => r.selector), [], fix);
   const warm = [light, dark].flatMap(t => ['glass-top', 'glass-bottom'].filter(name => { const [r, , b] = rgba(t[name]); return r > b; }).map(name => `${name}: ${t[name]}`));
   assert.deepEqual(warm, [], fix);
+  const surfaces = ['bg', 'sidebar', 'surface', 'raised', 'border', 'border-strong', 'field', 'hover', 'selected', 'user', 'code', 'accent', 'accent-hover', 'accent-soft'];
+  const mauve = [light, dark].flatMap(t => surfaces.filter(name => { const [r, g] = rgba(t[name]); return g < r; }).map(name => `${name}: ${t[name]}`));
+  assert.deepEqual(mauve, [], 'A surface with less green than red looks mauve. Use a slate value with green at least as strong as red.');
 });
 
 test('styles: the small mark has the same letters as the app icon', () => {

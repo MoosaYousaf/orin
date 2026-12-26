@@ -19,6 +19,7 @@ const openai = require('./providers/openai');
 const { contextWindow } = require('./providers/usage');
 const { attachmentBlock, mediaType, IMAGE } = require('./files');
 const overseer = require('./overseer');
+const naming = require('./named');
 const { PendingDecisions } = require('./pending-decisions');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
 const { PLANNER_PROMPT, PLANNER_TOOLS, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
@@ -230,7 +231,8 @@ class Runner {
     }
     // Choosing another model keeps the Overseer on when that model can plan, so the menu also picks the planner model.
     const plannerOn = 'planner' in next ? !!next.planner : !!thread.planner && this.plannerRoute(next.connectionId ?? thread.connectionId);
-    if (plannerOn !== !!thread.planner) this.store.update(threadId, { planner: plannerOn });
+    // plannerTurn: a message with @names turned the Overseer on, and the end of its run turns it off (endRun).
+    if (plannerOn !== !!thread.planner || 'planner' in next && thread.plannerTurn) this.store.update(threadId, { planner: plannerOn, plannerTurn: false });
     const connectionId = next.connectionId ?? thread.connectionId;
     const { connection, preset } = this.resolve(connectionId);
     const mode = mapMode(next.mode ?? thread.baseMode ?? thread.mode, preset, 'mode' in next ? preset : { kind: thread.baseKind || this.resolve(thread.connectionId).preset.kind });
@@ -248,6 +250,18 @@ class Runner {
     const prefs = this.store.data.preferences.overseer || {};
     const used = new Set(this.store.data.threads.flatMap(t => t.messages.filter(m => m.role === 'assistant' && !m.error && m.connectionId).map(m => m.connectionId)));
     return overseer.candidates({ connections: this.connections(), modelsOf: id => this.models(id), presets, prefs, used, all, tierOf: this.catalog && (id => this.catalog.tier(id)), priceOf: this.catalog && (id => this.catalog.price(id)) });
+  }
+  // The agents and models that the user can call with @ in a workspace, for the @ menu and for start().
+  targets(workspaceId) {
+    if (!this.planner || this.store.workspace(workspaceId).kind !== 'code') return [];
+    return naming.targets({ workspaceId, candidates: this.overseerCandidates({ all: true }), agents: this.agents?.() || [],
+      connections: this.connections().map(c => ({ ...c, kind: presets[c.preset]?.kind, cli: presets[c.preset]?.cli })) });
+  }
+  // The engineers that a message names. Names count only in the user's own conversation: not for a routine, and not in
+  // the conversation of an engineer or a comparison copy.
+  named(thread, workspace, text) {
+    if (thread.worktree || thread.task != null || this.automation?.owns(thread.id) || !/(^|\s)@/.test(text)) return [];
+    return naming.named(text, this.targets(thread.workspaceId), ref => fs.existsSync(path.join(workspace.path, ref)));
   }
   async startWithSkills(threadId, message) {
     const thread = this.store.thread(threadId);
@@ -310,6 +324,14 @@ class Runner {
     // @path mentions of workspace files go with the message like attachments, read where they are.
     if (compact == null) for (const part of commands.mentions(text, workspace.path)) if (!attached.some(p => p.path === part.path)) attached.push(part);
 
+    const named = compact == null ? this.named(thread, workspace, text) : [];
+    if (named.length) {
+      if (selected.length || trial) throw new Error('Remove the selected skill: a message that names agents cannot carry one.');
+      if (!this.plannerRoute(thread.connectionId)) throw new Error(`${preset.name} cannot coordinate other agents. Choose Claude Code, Codex, an API model, or a local model for this conversation.`);
+      this.assertNoTasks(threadId);
+      if (!thread.planner) this.store.update(threadId, { planner: true, plannerTurn: true });
+    }
+
     if (editMessageId) {
       this.assertNoTasks(threadId);
       const index = thread.messages.findIndex(m => m.id === editMessageId && m.role === 'user');
@@ -329,10 +351,10 @@ class Runner {
     this.runs.set(threadId, { controller, draft, startedAt: Date.now() });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: true, startedAt: this.runs.get(threadId).startedAt });
-    this.execute({ threadId, thread, workspace, connection, preset, history, context, text, attached, draft, controller, userId: user.id, compact, selected, trial, oneTurn });
+    this.execute({ threadId, thread, workspace, connection, preset, history, context, text, attached, draft, controller, userId: user.id, compact, selected, trial, oneTurn, named });
   }
 
-  async execute({ threadId, thread, workspace, connection, preset, history, context, text, attached = [], draft, controller, userId, compact = null, selected = [], trial, oneTurn }) {
+  async execute({ threadId, thread, workspace, connection, preset, history, context, text, attached = [], draft, controller, userId, compact = null, selected = [], trial, oneTurn, named = [] }) {
     // A file checkpoint before the model acts makes "Rewind code" possible. Folders outside Git have none.
     // Chats and projects are not code folders, so they get no checkpoints.
     const chat = workspace.kind === 'chats' || workspace.kind === 'project';
@@ -351,7 +373,10 @@ class Runner {
       };
     }
     const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, options).catch(() => null);
-    if (expanded) { this.store.patchMessage(threadId, userId, { prompt: expanded }); text = expanded; }
+    if (expanded) text = expanded;
+    if (named.length) text = `${await this.planner.brief(named, workspace.path)}\n\nThe message of the user:\n${text}`;
+    if (expanded || named.length) this.store.patchMessage(threadId, userId, { prompt: text });
+    const turn = { turn: userId, named };
     const ticker = this.ticker(threadId, draft);
     const finish = message => {
       const completed = !!message && !message.error && !message.stopped;
@@ -391,7 +416,7 @@ class Runner {
         if (thread.planner) {
           if (!this.planner) throw new Error('The Overseer is not available.');
           if (!claude && !codexPlanner) throw new Error('The Overseer plans on Claude Code, Codex, or an API or local model. Choose one of those models.');
-          plannerServer = await this.planner.connector(await this.planner.ensure(threadId), { codex: codexPlanner });
+          plannerServer = await this.planner.connector(await this.planner.ensure(threadId, turn), { codex: codexPlanner });
           common.thread = thread = claude ? { ...thread, tools: PLANNER_TOOLS, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
         const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, compact: compact != null });
@@ -424,7 +449,7 @@ class Runner {
         // The Overseer on an API or local model gets only the planner tools (in process) and ask_user: Orchestaff gives an API
         // model no file or shell tools, so it cannot edit.
         if (thread.planner && !this.planner) throw new Error('The Overseer is not available.');
-        plannerTools = thread.planner && compact == null ? await this.planner.apiTools(await this.planner.ensure(threadId), controller.signal) : null;
+        plannerTools = thread.planner && compact == null ? await this.planner.apiTools(await this.planner.ensure(threadId, turn), controller.signal) : null;
         // API models get the workspace's skills: a catalog in the system prompt and two read-only tools. Local models get
         // none by default (decision D3): small models misuse tools; /name still works for them.
         const automatic = this.skills?.library.catalogEnabled(connection);
@@ -476,6 +501,8 @@ class Runner {
     const startedAt = this.runs.get(threadId)?.startedAt;
     this.runs.delete(threadId);
     if (thread.planner) this.planner?.replyEnded(threadId); // its engineer stops with the reply
+    const now = this.store.data.threads.find(t => t.id === threadId);
+    if (now?.plannerTurn && !this.planner?.unfinished(now.runId)) this.store.update(threadId, { planner: false, plannerTurn: false });
     this.decisions.endWhere(entry => entry.threadId === threadId, 'run-ended');
     this.recordSkills(draft, message);
     const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage || draft.turn ? { usage: { ...(draft.usage ? { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } : {}), ...(draft.turn ? { turn: draft.turn } : {}) } } : {}), ...message });

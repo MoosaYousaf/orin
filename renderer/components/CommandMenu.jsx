@@ -1,10 +1,12 @@
 import { useTopLayer } from './useTopLayer.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Folder, FileText, Sparkles, SquareSlash, TerminalSquare } from 'lucide-react';
-import { call } from '../store.js';
+import { call, useStore } from '../store.js';
+import { ProviderLogo } from './ProviderLogo.jsx';
 
 // The / and @ menus of the composer. "/" at the start of the message lists Orchestaff's own commands, then the
-// custom commands and skills found on disk (see electron/commands.js). "@" before a word searches the workspace files.
+// custom commands and skills found on disk (see electron/commands.js). "@" before a word lists the
+// agents and models that can take a part of the work (electron/named.js), then the workspace files.
 // Orchestaff's commands run in the app for every model; file commands go to the model (Claude Code runs its own).
 export const BUILTINS = [
   { name: 'clear', description: 'Start a new conversation with the same model. This one stays in the sidebar.' },
@@ -63,6 +65,7 @@ export function useCommands(open, workspaceId, { connectionId, model, id }) {
 export function useMenuItems(open, workspaceId, thread) {
   const commands = useCommands(open?.kind === 'slash', workspaceId, thread);
   const [files, setFiles] = useState([]);
+  const [targets, setTargets] = useState([]);
   const kind = open?.kind, query = open?.query ?? '';
   useEffect(() => {
     if (kind !== 'mention' || !workspaceId) return;
@@ -70,8 +73,19 @@ export function useMenuItems(open, workspaceId, thread) {
     const timer = setTimeout(() => call('files:search', workspaceId, query).then(list => { if (live) setFiles(list); }, () => {}), 60);
     return () => { live = false; clearTimeout(timer); };
   }, [kind, query, workspaceId]);
+  useEffect(() => {
+    if (kind !== 'mention' || !workspaceId) { setTargets([]); return; }
+    let live = true;
+    call('mentions:targets', workspaceId).then(list => { if (live) setTargets(list); }, () => {});
+    return () => { live = false; };
+  }, [kind, workspaceId]);
   if (kind === 'slash') return [...rank(BUILTINS.map(c => ({ ...c, kind: 'builtin' })), query), ...rank(commands || [], query)].slice(0, 60);
-  if (kind === 'mention') return files.map(p => ({ kind: p.endsWith('/') ? 'folder' : 'file', name: p }));
+  if (kind === 'mention') {
+    const words = query.toLowerCase().split(/[\s-]+/).filter(Boolean);
+    const called = targets.filter(t => words.every(w => `${t.ref} ${t.label}`.toLowerCase().includes(w)));
+    // An empty search keeps room for files; a typed word shows every match.
+    return [...called.slice(0, words.length ? 20 : 8).map(t => ({ ...t, kind: t.kind, name: t.ref, title: t.name })), ...files.map(p => ({ kind: p.endsWith('/') ? 'folder' : 'file', name: p }))];
+  }
   return [];
 }
 
@@ -82,14 +96,27 @@ const SOURCE = { builtin: 'Orchestaff', command: 'Command', skill: 'Skill' };
 export const optionId = (list, i) => `${list}-${i}`;
 export function CommandMenu({ id, open, items, index, onPick, onHover }) {
   const list = useRef(null);
+  const connections = useStore(s => s.app.connections);
   useTopLayer(list, !!open, true);
   useLayoutEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [index]);
   if (!open) return null;
-  const empty = open.kind === 'mention' ? 'No matching files in this workspace.' : 'No matching commands.';
+  const empty = open.kind === 'mention' ? 'No matching agents or files in this workspace.' : 'No matching commands.';
   return (
-    <div popover="manual" id={id} className="popover cmd-menu" role="listbox" aria-label={open.kind === 'mention' ? 'Files' : 'Commands'} ref={list} onMouseDown={e => e.preventDefault()}>
+    <div popover="manual" id={id} className="popover cmd-menu" role="listbox" aria-label={open.kind === 'mention' ? 'Agents and files' : 'Commands'} ref={list} onMouseDown={e => e.preventDefault()}>
       {!items.length ? <div className="cmd-empty">{empty}</div> : null}
       {items.map((item, i) => {
+        if (item.kind === 'agent' || item.kind === 'model') {
+          const connection = connections.find(c => c.id === item.connectionId);
+          return (
+            <button key={`${item.kind}:${item.name}`} id={optionId(id, i)} tabIndex={-1} role="option" aria-selected={i === index} className={`cmd-item cmd-call ${i === index ? 'active' : ''}`}
+              onMouseEnter={() => onHover(i)} onClick={() => onPick(item)}>
+              <span className="cmd-icon">{connection ? <ProviderLogo connection={connection} size={14} /> : null}</span>
+              <span className="cmd-call-name">{item.title}</span>
+              <span className="cmd-desc">{item.label.split(' · ').slice(1).join(' · ')}{item.readOnly ? ' · Read only' : ''}</span>
+              <span className="cmd-source">{item.kind === 'agent' ? 'Agent' : 'Model'}</span>
+            </button>
+          );
+        }
         const Icon = ICONS[item.kind];
         const path = item.kind === 'file' || item.kind === 'folder';
         const slash = path ? '' : '/';

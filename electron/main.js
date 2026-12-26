@@ -168,7 +168,7 @@ function createWindow() {
   const bounds = first ? desktop.restoreBounds(saved, screen.getAllDisplays()) : {};
   const win = new BrowserWindow({
     width: 1360, height: 880, ...bounds, minWidth: 860, minHeight: 560,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1d26' : '#faf8fb',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1d26' : '#f9fafb',
     titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 },
     // plugins: Chromium's PDF viewer, for PDFs in the file viewer.
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, plugins: true }
@@ -564,17 +564,17 @@ const handlers = {
     const collection = automationKind(kind);
     const record = id ? automation.update(collection, String(id), input) : automation.create(collection, input);
     coordinator.tick();
-    keepAwake();
+    send('automation-changed', {}); // also starts or ends keepAwake
     return record;
   },
   'automation:remove': (kind, id) => {
     automation.remove(automationKind(kind), String(id));
     if (kind === 'routines') coordinator.forgetRoutine(String(id));
     coordinator.pump();
-    keepAwake();
+    send('automation-changed', {});
   },
   'automation:export': () => automation.export(),
-  'automation:import': data => automation.import(data),
+  'automation:import': data => { const result = automation.import(data); send('automation-changed', {}); return result; },
   'automation:run': routineId => coordinator.runNow(String(routineId)),
   'automation:cancel': executionId => coordinator.cancel(String(executionId)),
   'automation:recover': (id, mode) => coordinator.recoverRun(String(id), mode),
@@ -1046,6 +1046,8 @@ const handlers = {
   'voice:cancel': () => speech.cancel(),
   // Plan limits of the conversation's CLI subscription, or null for API and local models.
   'overseer:candidates': () => runner.overseerCandidates({ all: true }).map(({ id, on, label, tier, route }) => ({ id, on, label, tier, route })),
+  // The @ menu: the agents and models of this workspace. The instructions of an agent stay in main.
+  'mentions:targets': workspaceId => runner.targets(workspaceId).map(({ ref, kind, name, label, connectionId, mode }) => ({ ref, kind, name, label, connectionId, readOnly: mode === 'read' })),
   'limits:get': (connectionId, force) => { const cli = cliOf(connectionId); return cli ? limits.get(cli, { force: !!force }) : null; },
   'update:check': () => checkUpdate(),
   'update:open': () => { if (update?.url && /^https:\/\/github\.com\//.test(update.url)) return shell.openExternal(update.url); },
@@ -1185,6 +1187,7 @@ app.whenReady().then(() => {
   executions = new ExecutionLog(path.join(automationDir, 'executions'));
   coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send, recovery: () => extensions?.recovery(), check: teamCheck });
   runner.automation = coordinator;
+  runner.agents = () => automation.list('agents');
   coordinator.recover();
   market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id), fixture: devEnv('ORIN_MARKET_FIXTURE') });
   // Chats used to run read-only whatever their saved access mode said. Once, they move to Ask first (or the closest mode

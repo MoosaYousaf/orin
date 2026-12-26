@@ -698,9 +698,9 @@ test('planner: the policy sees the work in this run and in other runs', async t 
   const { planner, call } = await heldEngineer(t, { cli: 'codex', policy: () => ({ prompt: '', admit: x => { asked.push(x); return ''; } }) });
   planner.live.set('elsewhere', { run: 'other', task: 1, threadId: 'elsewhere', ended: Promise.resolve() });
   await call('dispatch', PARALLEL(1));
-  assert.deepEqual(asked[0], { files: ['part1/'], working: [], total: 1 });
+  assert.deepEqual(asked[0], { files: ['part1/'], review: false, working: [], total: 1 });
   await call('dispatch', PARALLEL(2));
-  assert.deepEqual(asked[1], { files: ['part2/'], working: [{ n: 1, title: 'Part 1', files: ['part1/'] }], total: 2 });
+  assert.deepEqual(asked[1], { files: ['part2/'], review: false, working: [{ n: 1, title: 'Part 1', files: ['part1/'], review: false }], total: 2 });
   planner.live.delete('elsewhere');
 });
 
