@@ -41,6 +41,8 @@ function checkArguments(tool, input) {
 
 const UPDATE_MS = 60;
 const LOCAL_ID = 'orin-local';
+const DAY = 24 * 60 * 60 * 1000;
+const NEW_FOR = 3 * DAY;
 const { manifest: visualLibraries } = require('./visuals');
 const FILE_OUTPUT = [
   'Follow the user’s explicit format, including requests for named fences, plain text, excerpts or patches. Deliver each result once in this reply. Use normal prose for answers and ordinary code blocks for examples.',
@@ -142,8 +144,9 @@ class Runner {
   }
   // A CLI's menu is its loaded list (Claude Code from the model catalog, Codex from the CLI) after "CLI default",
   // else the built-in list. isNew is computed again on every call (a saved flag would never expire): models released
-  // in the last 14 days. The newest model of each family comes first; older ones carry older: true ("More models").
-  models(connectionId) {
+  // in the last 14 days that the user has not had in the menu for longer than NEW_FOR. The newest model of each family comes first; older ones carry older: true ("More models").
+  // The New tag stays for 3 days from the first time that the user loads a list with the model (shown).
+  models(connectionId, { shown = false } = {}) {
     const { preset } = this.resolve(connectionId);
     if (connectionId === LOCAL_ID) return this.localModels();
     // Claude Code's list is built from the local catalog on each read, so a list saved by an older Orchestaff cannot hide models.
@@ -151,8 +154,19 @@ class Runner {
     const cached = fromCatalog?.length ? fromCatalog : this.store.data.modelCache[connectionId]?.models;
     const list = preset.kind === 'cli' ? (cached?.length ? [preset.models[0], ...cached.filter(m => m.id)] : preset.models) : cached || [];
     const now = Date.now();
-    const marked = list.map(({ isNew: _, ...m }) => (m.id && this.catalog?.isNew(m.id, now) ? { ...m, isNew: true } : m));
+    const marked = list.map(({ isNew: _, ...m }) => (m.id && this.isNewModel(m.id, now, shown) ? { ...m, isNew: true } : m));
     return arrangeModels(marked, id => this.catalog?.release?.(id) || '');
+  }
+  isNewModel(id, now, shown) {
+    const seen = this.store.data.newModels, at = Object.hasOwn(seen, id) ? seen[id] : null;
+    if (at) return now - at < NEW_FOR;
+    if (!this.catalog?.isNew(id, now)) return false;
+    if (shown) {
+      for (const [old, time] of Object.entries(seen)) if (now - time > 60 * DAY) delete seen[old]; // long past its release window
+      seen[id] = now;
+      this.store.save();
+    }
+    return true;
   }
   localModels() { return (this.local?.library.list() || []).map(m => ({ id: m.id, label: `${m.repo.split('/')[1].replace(/-GGUF$/i, '')} · ${m.quant || 'GGUF'}` })); }
   async refreshModels(connectionId) {

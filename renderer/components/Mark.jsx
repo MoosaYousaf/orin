@@ -1,27 +1,14 @@
-import { useId } from 'react';
-
-// The Orchestaff mark, the same drawing as build/icon.svg: an O woven with an S. The back of the S cuts through the O,
-// and the O passes in front of the S above it. The gaps are masks, so the mark works on any background.
-const O = { cx: 8.9, cy: 12, r: 7 };
-const S = 'M20.8 6.42C19.74 4 17.83 2.7 15.5 2.7C12.32 2.7 10.2 4.56 10.2 7.44C10.2 13.3 20.8 10.7 20.8 16.56C20.8 19.44 18.68 21.3 15.5 21.3C14.79 21.3 14.11 21.18 13.49 20.94';
-const BACK = 'M11.86 10.51C14.84 12.53 20.8 12.16 20.8 16.56'; // the part of the S that crosses the right side of the O
-const area = { maskUnits: 'userSpaceOnUse', x: -1, y: 0, width: 25, height: 24 };
+// The Orchestaff mark, the same drawing as build/icon.svg: the O is a heavy ring with a light ring inside, and the tail
+// of the S goes through the O and ends on the inner ring. One color and no gaps, so the two letters are one shape.
+// The S is symmetrical: a half turn gives the same S. Below 24 px the inner ring is left out, because it would blur.
+const S = 'M27.6 5C27.1 2.89 21.94 1.6 19.4 1.6C16.94 1.6 15.3 3.48 15.3 6.3C15.3 10.06 23.5 11.94 23.5 15.7C23.5 18.52 21.86 20.4 19.4 20.4C16.86 20.4 11.7 19.11 11.2 17';
 
 export function Mark({ size = 20, className = '', live = false }) {
-  const id = useId();
   return (
-    <svg className={`mark ${live ? 'live' : ''} ${className}`} width={size} height={size} viewBox="-.65 0 24 24" fill="none" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <mask id={`${id}o`} {...area}>
-        <rect x="-1" width="25" height="24" fill="#fff" />
-        <path d={BACK} stroke="#000" strokeWidth="3.9" strokeLinecap="butt" />
-      </mask>
-      <mask id={`${id}s`} {...area}>
-        <rect x="-1" width="25" height="24" fill="#fff" />
-        <circle {...O} stroke="#000" strokeWidth="3.9" />
-        <path d={BACK} stroke="#fff" strokeLinecap="butt" />
-      </mask>
-      <circle {...O} stroke="currentColor" mask={`url(#${id}o)`} />
-      <g mask={`url(#${id}s)`}><path className="mark-s" d={S} pathLength="100" /></g>
+    <svg className={`mark ${live ? 'live' : ''} ${className}`} width={size} height={size} viewBox=".1 -3.1 28.8 28.8" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+      <circle cx="8" cy="14.4" r="6.6" />
+      {size >= 24 ? <circle cx="8" cy="14.4" r="3.4" strokeWidth="1.2" /> : null}
+      <path className="mark-s" d={S} pathLength="100" />
     </svg>
   );
 }

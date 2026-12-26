@@ -3,7 +3,7 @@ import { WorkspacePicker } from './EmptyPane.jsx';
 import { Menu, MenuItem } from './Menu.jsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileCode, MoreHorizontal, PanelLeftOpen, GitCompare, Sparkles, Maximize2, Minimize2, X, Columns2, SquareTerminal, Workflow } from 'lucide-react';
-import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closeSlot, setLayout, toggleFocus, openTerminal, MAX_PANES } from '../store.js';
+import { useStore, setUi, loadThread, openThread, newThread, call, guard, toast, askText, askConfirm, closeSlot, setLayout, toggleFocus, openSkills, openTerminal, MAX_PANES } from '../store.js';
 import { LayoutPicker } from './LayoutPicker.jsx';
 import { modelLabel } from '../labels.js';
 import { Message, LiveMessage } from './Message.jsx';
@@ -228,7 +228,13 @@ export function Home() {
   const ready = useStore(s => s.app.connections.some(c => c.ready));
   return (
     <div className="thread">
-      <header className="topbar drag">{!sidebar ? <button className="icon-btn no-drag" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}</header>
+      <header className="topbar drag">{!sidebar ? <button className="icon-btn no-drag" title="Show sidebar (⌘\)" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
+        <span className="grow" />
+        <div className="top-actions no-drag">
+          <button className="icon-btn" title="Skills" onClick={() => openSkills()}><Sparkles size={15} /></button>
+          <button className="icon-btn" title="Terminal (tmux)" onClick={openTerminal}><SquareTerminal size={15} /></button>
+        </div>
+      </header>
       <div className="home">
         <Mark size={44} className="empty-mark" />
         <h1>Orchestaff</h1>

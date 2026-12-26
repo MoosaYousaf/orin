@@ -52,7 +52,7 @@ Free has one slot each for `activeAgents`, `activeRoutines` and `savedWorkflows`
 
 ## Renderer
 
-An official build may replace `renderer/extensions/SidebarTool.jsx` with a bundled sidebar control. Its operations must check capabilities in main on every call.
+An official build may replace `renderer/extensions/AgentActivity.jsx` with its Agent manager. The Agents page shows it as the Activity part in the official edition only. Its operations must check capabilities in main on every call.
 
 The staged renderer entry exports `pages`, an array of objects with `id`, a text `label` and a React function `Component`. Only IDs registered in main appear in Settings. The renderer prefixes IDs with `extension:` to avoid conflicts with built-in navigation. A missing or failed module leaves built-in Settings available. Renderer code never imports a path supplied by IPC.
 

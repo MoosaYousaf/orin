@@ -1,12 +1,11 @@
 import { saveAsSkill } from './SkillReview.jsx';
-import { createContext, lazy, Suspense, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, SquareTerminal, Search, Sparkles, Boxes, Bot, FileDown, FileText, BookPlus } from 'lucide-react';
-import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openTerminal, openMarket, openSkills, openAgents } from '../store.js';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, Search, Boxes, Bot, FileDown, FileText, BookPlus } from 'lucide-react';
+import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openMarket, openAgents } from '../store.js';
 
-const SidebarTool = lazy(() => import('../extensions/SidebarTool.jsx').catch(() => ({ default: () => null })));
 const LIMIT = 8;
 const ago = at => {
   const minutes = Math.round((Date.now() - at) / 60000);
@@ -196,7 +195,7 @@ const inView = (workspace, view) => (view === 'chat') === (workspace.kind !== 'c
 
 export function Sidebar() {
   const update = useStore(s => s.app.desktop?.update);
-  const official = useStore(s => s.app.access?.edition === 'official');
+  const manages = useStore(s => !!s.app.access?.capabilities?.advancedOrchestration);
   const liveWorkspaces = useStore(s => s.app.workspaces);
   const liveThreads = useStore(s => s.app.threads);
   const view = useStore(s => s.ui.view);
@@ -216,9 +215,7 @@ export function Sidebar() {
   useSortable(nav, { items: container => [...container.querySelectorAll(':scope > .ws[data-ws]')], filter: e => !!e.target.closest('.ws-head') && !e.target.closest('.ws-actions'),
     onDrop: (from, to) => reorderGroups(groups, groups[from], to) }, hold);
   const chats = workspaces.find(w => w.kind === 'chats');
-  const skills = useStore(s => s.ui.skillsPage);
   const agents = useStore(s => s.ui.agentsPage);
-  const terminal = useStore(s => !s.ui.skillsPage && !s.ui.agentsPage && s.ui.terminal);
   const market = useStore(s => !s.ui.skillsPage && !s.ui.agentsPage && s.ui.market);
   const pinned = listed.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
   const newProject = guard(async () => { const name = await askText('Project name'); if (name === null) return; const p = await call('project:create', name); openProject(p.id); });
@@ -232,13 +229,13 @@ export function Sidebar() {
       <div className="segmented view-switch" role="group" aria-label="View">
         <button title="Chat" aria-label="Chat" aria-pressed={!agents && view === 'chat'} className={!agents && view === 'chat' ? 'on' : ''} onClick={() => switchView('chat')}><MessageSquare size={16} /></button>
         <button title="Code" aria-label="Code" aria-pressed={!agents && view === 'code'} className={!agents && view === 'code' ? 'on' : ''} onClick={() => switchView('code')}><Code2 size={16} /></button>
-        <button title="Agents" aria-label="Agents" aria-pressed={!!agents} className={agents ? 'on' : ''} onClick={() => openAgents()}><Bot size={16} /></button>
+        <button title="Agents" aria-label="Agents" aria-pressed={!!agents} className={agents ? 'on' : ''} onClick={() => openAgents(manages ? 'activity' : 'agents')}><Bot size={16} /></button>
       </div>
       {view === 'chat' ? <>
-        <button className="new-chat" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>
+        <button className="side-action new-chat" aria-keyshortcuts="Meta+N" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>
         <button className="side-action" onClick={newProject}><Plus size={15} /> New Project</button>
       </> : <>
-        <button className="new-chat" onClick={guard(() => newThread())}><Plus size={15} /> New conversation <kbd>⌘N</kbd></button>
+        <button className="side-action new-chat" aria-keyshortcuts="Meta+N" onClick={guard(() => newThread())}><Plus size={15} /> New conversation <kbd>⌘N</kbd></button>
         <button className="side-action" onClick={newWorkspace}><Plus size={15} /> New Workspace</button>
       </>}
       <label className="side-search">
@@ -257,12 +254,7 @@ export function Sidebar() {
       </nav>
       </Hold.Provider>
       <div className="sidebar-foot">
-        {official && <Suspense fallback={null}><SidebarTool /></Suspense>}
-        <button className={`foot-btn ${skills ? 'on' : ''}`} aria-current={skills ? 'page' : undefined} onClick={() => openSkills()}><Sparkles size={15} /> Skills</button>
         <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><Boxes size={15} /> Model Library</button>
-        <button className={`foot-btn ${terminal ? 'on' : ''}`} aria-current={terminal ? 'page' : undefined} onClick={openTerminal}>
-          <SquareTerminal size={15} /> Terminal
-        </button>
         <button className="foot-btn" onClick={() => setUi({ settings: 'models' })}>
           <SettingsIcon size={15} /> Settings
         </button>

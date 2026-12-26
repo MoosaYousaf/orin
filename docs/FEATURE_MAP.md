@@ -53,7 +53,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Agents: add or edit a profile | Agents → Add agent | `.agent-form`, `[title="Edit agent"]`, `[title="Delete agent"]` | `renderer/components/Agents.jsx` | `electron/automation/schema.js` | `test/automation-store.test.js` |
 | Agents: a team | Agents → edit a profile → Reports to | `[data-picker="Reports to"]` | `renderer/components/Agents.jsx` | `electron/automation/team.js` | `test/automation-coordinator.test.js` |
 | Agents: routines and recent runs | Agents → Routines | `.agents-page .segmented button` text "Routines", `.routine-rows`, `.run-rows` | `renderer/components/Routines.jsx` | `electron/automation/coordinator.js` | `test/automation-coordinator.test.js` |
-| Skills library | Sidebar → Skills | `.sidebar-foot .foot-btn` text "Skills", `.skills-nav` | `renderer/components/Skills.jsx`, `renderer/components/RemoveSkill.jsx` | `electron/skill-library.js` | `test/skills.test.js` |
+| Skills library | Top right → Skills → Manage my skills | `.top-actions [title="Skills"]`, `.skills-nav` | `renderer/components/Skills.jsx`, `renderer/components/RemoveSkill.jsx` | `electron/skill-library.js` | `test/skills.test.js` |
 | Discover skills | Skills → Discover | `.skills-nav button` text "Discover" | `renderer/components/SkillDiscover.jsx` | `electron/skill-market.js` | `test/skill-market.test.js` |
 | Skill review before install | Skills → Discover, then a skill | `.skills-nav` | `renderer/components/SkillReview.jsx` | `electron/skill-review.js`, `electron/skill-installer.js` | `test/skill-install.test.js`, `test/security-audit.test.js` |
 | Skill collections | Skills → Collections | `.skills-nav button` text "Collections" | `renderer/components/SkillCollections.jsx` | `electron/skill-groups.js` | `test/skills.test.js` |
@@ -61,7 +61,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Skill diagnostics | Skills → Diagnostics | `.skills-nav button` text "Diagnostics" | `renderer/components/SkillDiagnostics.jsx` | `electron/skill-insights.js` | `test/skills.test.js` |
 | Model Library: open models | Sidebar → Model Library | `.sidebar-foot .foot-btn` text "Model Library", `[aria-label="Search open models"]` | `renderer/components/Market.jsx`, `renderer/components/OpenModels.jsx` | `electron/hf.js` | `test/hf.test.js` |
 | Model Library: API models | Model Library → API models | `.market-tabs button` text "API models" | `renderer/components/Market.jsx` | `electron/market.js` | `test/market.test.js` |
-| Terminal (tmux) | Sidebar → Terminal | `.sidebar-foot .foot-btn` text "Terminal", `.terminal-box`, `[data-picker="Terminal workspace"]` | `renderer/components/TerminalView.jsx` | `electron/terminal.js` | `test/terminal.test.js` |
+| Terminal (tmux) | Top right → Terminal | `.top-actions [title="Terminal (tmux)"]`, `.terminal-box`, `[data-picker="Terminal workspace"]` | `renderer/components/TerminalView.jsx` | `electron/terminal.js` | `test/terminal.test.js` |
 | Project page | Chat → project name | `.ws-name.link`, `[aria-label="Project instructions"]` | `renderer/components/ProjectView.jsx` | `electron/projects.js` | `test/core.test.js` |
 
 ## Conversation

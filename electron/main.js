@@ -578,7 +578,7 @@ const handlers = {
   'automation:cancel': executionId => coordinator.cancel(String(executionId)),
   'automation:recover': (id, mode) => coordinator.recoverRun(String(id), mode),
   'automation:resume': executionId => coordinator.resume(String(executionId)),
-  'models:list': id => runner.models(id),
+  'models:list': id => runner.models(id, { shown: true }),
   'market:list': force => market.list(!!force),
   'models:hide-family': (id, hidden) => { const list = runner.hideFamily(id, hidden); changed(); return list; },
   // Message text hits, with their first matching message and excerpt. The renderer also matches titles locally.

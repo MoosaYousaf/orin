@@ -341,6 +341,10 @@ app.whenReady().then(async () => {
     if (access.edition !== 'community' || access.plan !== 'free' || access.settingsPages.length) throw new Error('Expected standalone Free startup.');
     await until(win, `document.querySelector('.home p')?.textContent === 'One window for every model you use' && document.querySelector('.home h1')?.textContent === 'Orchestaff' && !!document.querySelector('.home .empty-mark') && !!document.querySelector('.home .btn.primary')`, 'home shows the mark, the name, the one line, and the button');
     await shot(win, '1-home');
+    // The home page is plain. The side panel holds no second way to Skills, Terminal, or Agents; the top right has the tools.
+    await until(win, `getComputedStyle(document.querySelector('.home').closest('.thread')).backgroundImage === 'none' && getComputedStyle(document.querySelector('.sidebar')).backgroundImage === 'none'`, 'the home page and the side panel are plain');
+    await until(win, `[...document.querySelectorAll('.sidebar-foot .foot-btn')].map(b => b.textContent.trim()).join() === 'Model Library,Settings' && !!document.querySelector('.top-actions [title="Skills"]') && !!document.querySelector('.top-actions [title="Terminal (tmux)"]')`, 'Skills and Terminal are only at the top right');
+    await until(win, `(() => { const [a, b] = [...document.querySelectorAll('.side-action')].map(el => getComputedStyle(el)); return ['backgroundColor', 'borderTopWidth', 'color', 'fontWeight', 'height'].every(k => a[k] === b[k]) && getComputedStyle(document.querySelector('.new-chat kbd')).opacity === '0'; })()`, 'New conversation looks like New Workspace and hides its shortcut');
     await clickText(win, '.sidebar-foot .foot-btn', 'Model Library');
     // The Market opens on open models from Hugging Face: sort, publisher, size, and fit filters.
     await until(win, `document.querySelector('.market-tabs button.on')?.textContent === 'Open models' && document.querySelectorAll('.finder-name').length === 2 && document.querySelector('.finder-name').textContent === 'acme/tiny-GGUF'`, 'Market opens on open models, trending first');
@@ -687,8 +691,8 @@ app.whenReady().then(async () => {
     await shot(win, '1c-skills');
     await click(win, '[aria-label="Back from Skills"]');
     await until(win, `!!${find('.quick-skill', '/smoke-notes')}`, 'quick panel offers current skills');
-    await clickText(win, '.sidebar-foot .foot-btn', 'Skills');
-    await until(win, `!!${skillRow}`, 'the sidebar opens My Skills');
+    await clickText(win, '.panel .btn', 'Manage my skills');
+    await until(win, `!!${skillRow}`, 'the Skills panel opens My Skills');
     await click(win, '[aria-label="Select visible Orchestaff skills"]');
     await clickText(win, '.library-bulk button', 'Actions');
     await clickText(win, '.menu-item', 'Disable everywhere');
@@ -744,7 +748,8 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('[aria-label="Remove trial code-review"]')`, 'reviewed trial appears as a chip');
     await click(win, '[aria-label="Remove trial code-review"]');
     await until(win, `!document.querySelector('[aria-label="Remove trial code-review"]')`, 'trial chip can be dismissed');
-    await clickText(win, '.sidebar-foot .foot-btn', 'Skills');
+    if (!await win.webContents.executeJavaScript(`!!${find('.btn', 'Manage my skills')}`)) await click(win, '.top-actions [title="Skills"]');
+    await clickText(win, '.btn', 'Manage my skills');
     await clickText(win, '.skills-nav button', 'Discover');
     await until(win, `!!document.querySelector('.discover-chips button')`, 'Discover chips ready');
     await clickText(win, '.discover-chips button', 'Orchestaff starter');
@@ -1395,10 +1400,9 @@ app.whenReady().then(async () => {
     if (!groupSlid) throw new Error('No group slid aside during the drag.');
     await until(win, `(${JSON.stringify(names)}).at(-1) === document.querySelector('.ws-list > .ws[data-ws] .ws-name')?.textContent`, 'dragging a group header moves the whole group to the top');
     if (switched) { await click(win, '.view-switch button:not(.on)'); await until(win, `[...document.querySelectorAll('.thread-row')].some(r => r.textContent.includes('Quarterly table'))`, 'the first tab shows again'); }
-    // Terminal: the sidebar button opens tmux in xterm.js; pasted text reaches the shell and shows on screen.
-    await clickText(win, '.sidebar-foot .foot-btn', 'Terminal');
-    await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Terminal button has no edge bar');
-    await until(win, `document.querySelector('.foot-btn.on')?.textContent.includes('Terminal') && !!document.querySelector('[data-picker="Terminal workspace"]') && /\\[orin-/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 30000);
+    // Terminal: the button at the top right opens tmux in xterm.js; pasted text reaches the shell and shows on screen.
+    await click(win, '.top-actions [title="Terminal (tmux)"]');
+    await until(win, `!!document.querySelector('[data-picker="Terminal workspace"]') && /\\[orin-/.test(document.querySelector('.xterm-rows')?.textContent || '')`, 'the Terminal page runs tmux', 30000);
     // The session of the selected workspace. A second workspace gets its own, and the first one keeps its screen.
     const sessions = () => execFileSync(require('../electron/terminal').tmuxPath(), ['-L', process.env.ORIN_TMUX_SOCKET, 'list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' }).trim().split('\n');
     const [session] = sessions();
