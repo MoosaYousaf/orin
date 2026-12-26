@@ -3,7 +3,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, Search, Bot, FileDown, FileText, BookPlus } from 'lucide-react';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, ChevronDown, ChevronRight, Check, Search, Bot, FileDown, FileText, BookPlus } from 'lucide-react';
 import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openAgents } from '../store.js';
 
 const LIMIT = 8;
@@ -115,10 +115,33 @@ const ThreadRow = memo(function ThreadRow({ thread, active, running, waiting, id
   );
 });
 
+// Closed groups stay closed after a restart. This is view state of this Mac, so it is not in the data file.
+const CLOSED = 'orin.closedGroups';
+const readClosed = () => { try { return new Set(JSON.parse(localStorage.getItem(CLOSED)) || []); } catch { return new Set(); } };
+function useGroupOpen(id) {
+  const [open, setOpen] = useState(() => !readClosed().has(id));
+  const change = next => {
+    const closed = readClosed();
+    if (next) closed.delete(id); else closed.add(id);
+    localStorage.setItem(CLOSED, JSON.stringify([...closed]));
+    setOpen(next);
+  };
+  return [open, change];
+}
+// The arrow of a group. With a name inside it, the whole name opens and closes the group.
+const GroupToggle = ({ name, open, onToggle, children }) => (
+  <button className={`ws-toggle ${children ? 'named' : ''}`} aria-expanded={open} aria-label={children ? undefined : `Conversations in ${name}`} title={open ? 'Close' : 'Open'} onClick={() => onToggle(!open)}>
+    {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{children}
+  </button>
+);
+// A closed group still shows how many conversations it has and that one of them runs.
+const GroupNote = ({ count, live }) => <span className="ws-note">{live ? <span className="dot-live" role="img" aria-label="Running" /> : null}{count}</span>;
+
 function Workspace({ workspace, threads, groups }) {
   const project = workspace.kind === 'project';
   const section = useRef(null);
   const [all, setAll] = useState(false);
+  const [open, setOpen] = useGroupOpen(workspace.id);
   const activeId = useStore(s => s.ui.threadId);
   const panes = useStore(s => s.ui.panes);
   const running = useStore(s => s.app.running);
@@ -134,23 +157,27 @@ function Workspace({ workspace, threads, groups }) {
       <div className="ws-head" role="group" aria-label={workspace.name} tabIndex={0} title="Drag to move this group. Alt+Up or Alt+Down moves it from the keyboard." aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
         onKeyDown={e => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorderGroups(groups, workspace.id, groupIndex + (e.key === 'ArrowUp' ? -1 : 1)); } }}>
         {project
-          ? <button className="ws-name link" title="Open project" onClick={() => openProject(workspace.id)}>{workspace.name}</button>
-          : <span className="ws-name" title={workspace.path}>{workspace.name}</span>}
+          ? <><GroupToggle name={workspace.name} open={open} onToggle={setOpen} /><button className="ws-name link" title="Open project" onClick={() => openProject(workspace.id)}>{workspace.name}</button></>
+          : <GroupToggle name={workspace.name} open={open} onToggle={setOpen}><span className="ws-name" title={workspace.path}>{workspace.name}</span></GroupToggle>}
+        {open ? null : <GroupNote count={threads.length} live={threads.some(t => running.includes(t.id))} />}
         <span className="ws-actions">
           {workspace.kind === 'code' ? <button className="icon-btn sm" title="Show in Finder" aria-label={`Show ${workspace.name} in Finder`} onClick={guard(() => call('workspace:open', workspace.id))}><FolderOpen size={13} /></button> : null}
           {workspace.kind === 'code' ? <button className="icon-btn sm" title="Remove workspace" aria-label={`Remove workspace ${workspace.name}`} onClick={remove}><X size={13} /></button> : null}
-          <button className="icon-btn sm" title={workspace.kind === 'code' ? 'New conversation here' : 'New chat here'} aria-label={`${workspace.kind === 'code' ? 'New conversation' : 'New chat'} in ${workspace.name}`} onClick={guard(() => newThread(workspace.id))}><Plus size={14} /></button>
+          <button className="icon-btn sm" title={workspace.kind === 'code' ? 'New conversation here' : 'New chat here'} aria-label={`${workspace.kind === 'code' ? 'New conversation' : 'New chat'} in ${workspace.name}`} onClick={guard(() => { setOpen(true); return newThread(workspace.id); })}><Plus size={14} /></button>
         </span>
       </div>
-      {shown.map(t => <ThreadRow key={t.id} thread={t} ids={ids} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
-      {threads.length > LIMIT ? <button className="ws-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show ${threads.length - LIMIT} more`}</button> : null}
-      {!threads.length ? <div className="ws-empty">No conversations yet</div> : null}
+      {open ? <>
+        {shown.map(t => <ThreadRow key={t.id} thread={t} ids={ids} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
+        {threads.length > LIMIT ? <button className="ws-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show ${threads.length - LIMIT} more`}</button> : null}
+        {!threads.length ? <div className="ws-empty">No conversations yet</div> : null}
+      </> : null}
     </section>
   );
 }
 
 function Pinned({ threads }) {
   const ids = useMemo(() => threads.map(t => t.id), [threads.map(t => t.id).join()]);
+  const [open, setOpen] = useGroupOpen('pinned');
   const section = useRef(null);
   useSortable(section, { items: rowsOf, filter: notMenu, onDrop: (from, to) => reorder(ids, ids[from], to) });
   const activeId = useStore(s => s.ui.threadId);
@@ -159,8 +186,9 @@ function Pinned({ threads }) {
   const tasks = useStore(s => s.tasks);
   return (
     <section className="ws" ref={section}>
-      <div className="ws-head"><span className="ws-name">Pinned</span></div>
-      {threads.map(t => <ThreadRow key={t.id} thread={t} ids={ids} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
+      <div className="ws-head"><GroupToggle name="Pinned" open={open} onToggle={setOpen}><span className="ws-name">Pinned</span></GroupToggle>
+        {open ? null : <GroupNote count={threads.length} live={threads.some(t => running.includes(t.id))} />}</div>
+      {open && threads.map(t => <ThreadRow key={t.id} thread={t} ids={ids} active={t.id === activeId || panes.includes(t.id)} running={running.includes(t.id)} waiting={!!tasks[t.id]} />)}
     </section>
   );
 }

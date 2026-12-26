@@ -43,6 +43,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Search conversations | ⌘K | `.side-search input` | `renderer/components/Sidebar.jsx` | `electron/search.js` | `test/search.test.js` |
 | Conversation list | Click a title | `.thread-row .thread-title` | `renderer/components/Sidebar.jsx` | `electron/store.js` | `scripts/smoke.cjs` |
 | Rename, pin, move, export, delete | Options button of a row | `.thread-more`, then `.menu .menu-item` text "Export as JSON" | `renderer/components/Menu.jsx` | `electron/transfer.js` | `test/transfer.test.js` |
+| Open or close a workspace, project, or Pinned | Arrow at the group name | `.ws-head .ws-toggle` | `renderer/components/Sidebar.jsx` | none | `scripts/smoke.cjs` |
 | Drag to reorder | Drag a row or a group header | `.ws-head`, `.thread-row` | `renderer/sortable.js` | `electron/store.js` | `scripts/smoke.cjs` |
 
 ## Pages

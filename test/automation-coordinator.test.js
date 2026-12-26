@@ -43,7 +43,7 @@ class FakeRunner {
   }
 }
 
-function setup({ advancedSchedule, now = () => Date.now(), limits = () => null, reading = null, workspaces = ['ws1', 'ws2'], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-coordinator-')) } = {}) {
+function setup({ check, advancedSchedule, now = () => Date.now(), limits = () => null, reading = null, workspaces = ['ws1', 'ws2'], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-coordinator-')) } = {}) {
   let id = 0;
   const store = { data: { threads: [], workspaces: workspaces.map(w => ({ id: w })), spend: {} },
     addThread(workspaceId, settings) { const t = { id: `t${++id}`, workspaceId, messages: [], ...settings }; this.data.threads.unshift(t); return t; } };
@@ -52,7 +52,7 @@ function setup({ advancedSchedule, now = () => Date.now(), limits = () => null, 
   const automation = new AutomationStore(dir, { advancedSchedule, limits, workspaceExists: w => workspaces.includes(w), now });
   const log = new ExecutionLog(path.join(dir, 'executions'), { now });
   const usage = { supports: cli => cli === 'claude' || cli === 'codex', get: async () => reading };
-  const coordinator = new Coordinator({ automation, log, runner, store, limits: usage, decisions, now });
+  const coordinator = new Coordinator({ automation, log, runner, store, limits: usage, decisions, now, ...(check ? { check } : {}) });
   runner.automation = coordinator;
   const agent = (extra = {}) => automation.create('agents', { name: 'Agent', connectionId: 'claude-code', model: 'sonnet', mode: 'auto', instructions: 'You keep CI green.', active: true, ...extra });
   const routine = (agentId, extra = {}) => automation.create('routines', { name: 'Nightly', agentId, workspaceId: 'ws1', prompt: 'Run the tests.', schedule: { kind: 'manual' }, enabled: true, ...extra });
@@ -604,6 +604,101 @@ test('teams: work goes down the hierarchy, the results come back up, and only th
   assert.deepEqual(events, ['success']);
   assert.ok(s.states().every(state => state === 'completed'));
   assert.equal(s.runner.started.length, 6);
+});
+
+// Answers each check with the next result, and records what it was asked.
+function checks(...answers) {
+  const asked = [];
+  return { asked, check: () => async job => { asked.push(job); const answer = answers.length > 1 ? answers.shift() : answers[0]; return typeof answer === 'function' ? answer(job) : answer; } };
+}
+const PASS = { command: 'npm test', tree: 'a', passed: true, code: 0, output: 'ok' };
+const FAIL = { command: 'npm test', tree: 'b', passed: false, code: 1, output: '1 failing' };
+
+test('teams: the check runs before a manager gets the results, and a run that ends on a failure is failed', async () => {
+  const { asked, check } = checks(FAIL);
+  const s = company({ check }), events = [];
+  s.coordinator.onEvent = (workspaceId, event) => events.push(event.event);
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'One.' }]));
+  assert.equal(asked.length, 0, 'a worker alone starts no check');
+  await s.reply('All good.');
+  assert.equal(asked.length, 1);
+  assert.match(s.runner.started[2].text, /All good\.[\s\S]*### The check failed \(exit code 1\)[\s\S]*npm test[\s\S]*1 failing/);
+  await s.reply('Everything passed, we are done.');
+  assert.equal(asked[1].settled, true, 'the last word of the manager is checked too');
+  const last = s.log.list().at(-1);
+  assert.equal(last.state, 'failed');
+  assert.match(last.reason, /The check failed \(exit code 1\): npm test/);
+  assert.equal(last.replyId, 'r3');
+  assert.deepEqual(events, [], 'a failed check starts no other routine');
+  assert.equal(s.runner.runs.size, 0);
+});
+
+test('teams: a failed check can be fixed with another task, and a pass finishes the routine', async () => {
+  const { asked, check } = checks(FAIL, PASS);
+  const s = company({ check }), events = [];
+  s.coordinator.onEvent = (workspaceId, event) => events.push(event.event);
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'One.' }]));
+  await s.reply('Done.');
+  await s.reply(s.block([{ agent: s.legal.id, task: 'Fix it.' }]));
+  assert.equal(asked.length, 1, 'a manager that assigns work is not checked yet');
+  await s.reply('Fixed.');
+  assert.match(s.runner.started[4].text, /### The check passed/);
+  await s.reply('Released.');
+  assert.deepEqual(asked[2].last, PASS);
+  assert.deepEqual(events, ['success']);
+  assert.ok(s.states().every(state => state === 'completed'));
+});
+
+test('teams: a manager that breaks the files after a pass does not finish the routine', async () => {
+  const { check } = checks(PASS, FAIL);
+  const s = company({ check });
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'One.' }]));
+  await s.reply('Done.');
+  await s.reply('I changed one more file.');
+  assert.equal(s.states().at(-1), 'failed');
+});
+
+test('teams: without a check command the manager is told that nothing was checked', async () => {
+  const s = company();
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'One.' }]));
+  await s.reply('Done.');
+  assert.match(s.runner.started[2].text, /### Not checked/);
+  await s.reply('Released.');
+  assert.ok(s.states().every(state => state === 'completed'));
+});
+
+test('teams: a cancel or a quit stops the check, and a restart begins that turn again', async () => {
+  const wait = ({ signal }) => new Promise(resolve => signal.addEventListener('abort', () => resolve(null)));
+  const s = company({ check: checks(wait).check });
+  s.coordinator.runNow(s.routine.id);
+  await flush(8);
+  await s.reply(s.block([{ agent: s.legal.id, task: 'One.' }]));
+  await s.reply('Done.');
+  const live = s.log.list().at(-1);
+  assert.equal(live.state, 'starting');
+  assert.equal(live.checking, true);
+  s.coordinator.cancel(live.id);
+  await flush(12);
+  assert.equal(s.states().at(-1), 'canceled');
+  assert.equal(s.coordinator.usesWorkspace('ws1'), false, 'the workspace is free again');
+
+  const t = company({ check: checks(wait).check });
+  t.coordinator.runNow(t.routine.id);
+  await flush(8);
+  await t.reply(t.block([{ agent: t.legal.id, task: 'One.' }]));
+  await t.reply('Done.');
+  t.coordinator.close();
+  await flush(12);
+  assert.equal(t.log.list().at(-1).state, 'interrupted');
+  assert.equal(t.runner.started.length, 2, 'the manager gets no turn after the quit');
 });
 
 test('teams: a failed task goes back to the manager; a canceled task stops the whole team', async () => {

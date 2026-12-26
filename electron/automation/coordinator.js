@@ -4,7 +4,7 @@ const spend = require('../spend');
 const { planUse, windowsFor } = require('../overseer');
 const { Slots } = require('./queue');
 const { LIVE, TERMINAL } = require('./executions');
-const { LIMITS, reportsOf, brief, parse, results } = require('./team');
+const { LIMITS, reportsOf, brief, parse, assigns, results, exit } = require('./team');
 const { textOf } = require('../providers/transcript');
 const { needsScheduler } = require('./schema');
 const { checkChains } = require('./store');
@@ -28,6 +28,8 @@ const { checkChains } = require('./store');
 //   told to check what already happened. This needs the recovery access (Orchestaff Pro), like the manual recovery.
 // - Teams (team.js): a manager's reply can assign tasks to its direct reports. Each task is an execution of the same
 //   routine, and the manager gets one more turn when all of them ended. Any canceled or interrupted part stops the team.
+//   Before that turn, the user's check command runs on a copy of the files (check.js). The check decides, not the
+//   manager: a run that ends while the files fail it is failed, and starts no other routine.
 
 const GRACE_MS = 10 * 60 * 1000;
 const TICK_MS = 60 * 1000;
@@ -82,12 +84,13 @@ function resetOf(reading, model, ceiling = PLAN_CEILING) {
 class Coordinator {
   // automation: AutomationStore. log: ExecutionLog. store: the main store (threads, workspaces, spend). limits: plan usage
   // (electron/limits.js), optional. decisions: PendingDecisions, so the coordinator sees approvals of its runs.
-  constructor({ automation, log, runner, store, limits = null, decisions = null, send = () => {}, now = Date.now, perProvider = 1, recovery = () => null, advancedSchedule = automation.advancedSchedule }) {
-    Object.assign(this, { automation, log, runner, store, limits, decisions, send, now, recovery, advancedSchedule });
+  constructor({ automation, log, runner, store, limits = null, decisions = null, send = () => {}, now = Date.now, perProvider = 1, recovery = () => null, check = () => null, advancedSchedule = automation.advancedSchedule }) {
+    Object.assign(this, { automation, log, runner, store, limits, decisions, send, now, recovery, check, advancedSchedule });
     this.slots = new Slots({ perProvider });
     this.threads = new Map(); // live thread id -> execution id
     this.pausing = new Map(); // execution id -> reason; the run stops, then the execution pauses
     this.canceling = new Set();
+    this.checking = new Map(); // execution id -> AbortController of its check
     this.closed = false;
     this.pumping = null;
     this.again = false;
@@ -382,9 +385,11 @@ class Coordinator {
       this.runner.setThreadSettings(threadId, { connectionId: agent.connectionId, model: agent.model, effort: agent.effort, mode: agent.mode });
       const continuing = execution.trigger.recovery?.mode === 'continue' && !execution.attempts;
       const reporting = delegation?.reportOf && !execution.attempts;
+      // Still "starting": after a restart, this turn begins again with its check.
+      if (reporting && !await this.verify(id)) return await this.finish(id, null);
       const { team, left } = this.team(execution, agent.id);
       const text = continuing ? this.recovery() : resumed && !reporting ? (execution.auto && this.recovery()) || 'Continue the task. Earlier, Orchestaff paused it for review.'
-        : [reporting ? this.results(delegation.reportOf) : agent.instructions, reporting ? '' : delegation?.task || routine.prompt, team.length ? brief(team, left) : ''].filter(Boolean).join('\n\n');
+        : [reporting ? this.results(delegation.reportOf, this.log.get(id).check) : agent.instructions, reporting ? '' : delegation?.task || routine.prompt, team.length ? brief(team, left) : ''].filter(Boolean).join('\n\n');
       this.set(id, { state: 'running' });
       this.runner.start(threadId, { text });
     } catch (error) {
@@ -394,7 +399,27 @@ class Coordinator {
       this.pump();
       return;
     }
-    await this.finish(id, await this.runner.done(threadId));
+    let reply = await this.runner.done(threadId);
+    // A manager can edit files too, so its last word is checked again when the files changed since the check.
+    if (delegation?.reportOf && reply && !reply.error && !reply.stopped && !this.pausing.has(id) && !(this.team(execution, agent.id).team.length && assigns(textOf(reply.parts || [])))) {
+      try { await this.verify(id, true); } catch (error) { reply = { ...reply, error: error.message }; }
+    }
+    await this.finish(id, reply);
+  }
+  // Runs the user's check command and saves the result in the execution. Returns false when it was stopped.
+  async verify(id, settled = false) {
+    const execution = this.log.get(id), check = !this.closed && !this.canceling.has(id) && this.check(execution.workspaceId);
+    if (check === null) { if (execution.check) this.set(id, { check: null }); return true; }
+    if (!check) return false;
+    const stop = new AbortController();
+    this.checking.set(id, stop);
+    const last = execution.check || this.tree(execution).findLast(e => e.check?.passed)?.check || null;
+    this.set(id, { checking: true });
+    let result = null;
+    try { result = await check({ id, signal: stop.signal, last, settled }); } finally { this.checking.delete(id); }
+    if (this.closed) return false;
+    this.set(id, { checking: false, ...(result ? { check: result } : {}) });
+    return !!result;
   }
   async finish(id, reply) {
     const limit = reply?.error && !this.closed ? await this.ranOut(this.log.get(id)).catch(() => null) : null;
@@ -419,7 +444,8 @@ class Coordinator {
         // Some tasks can exist when a record could not be written.
         if (this.tasks(id).length) this.stopTeam(record); else this.settled(record);
       } else {
-        const record = this.set(id, { state: 'completed', replyId: reply.id, reason: '' });
+        const failed = !assigned && execution.check?.passed === false;
+        const record = this.set(id, { state: failed ? 'failed' : 'completed', replyId: reply.id, reason: failed ? `The check failed (${exit(execution.check)}): ${execution.check.command}`.slice(0, 500) : '' });
         if (!assigned) this.settled(record);
       }
     }
@@ -475,12 +501,12 @@ class Coordinator {
     this.add(from, `${id}@report`, this.automation.get('agents', agentId) || { id: agentId }, { parent: from.delegation?.parent || null, depth: from.delegation?.depth || 0,
       owner: from.delegation?.owner || from.trigger.recovery?.owner || from.id, reportOf: id }, from.threadId);
   }
-  results(id) {
+  results(id, check) {
     return results(this.tasks(id).map(task => {
       const end = this.last(task) || task;
       const message = this.store.data.threads.find(t => t.id === end.threadId)?.messages.find(m => m.id === end.replyId);
       return { name: task.agentName || 'Agent', task: task.delegation.task, state: end.state, reason: end.reason, text: textOf(message?.parts || []) };
-    }));
+    }), check);
   }
   stopTeam(execution) {
     for (const { id } of this.tree(execution)) {
@@ -525,6 +551,7 @@ class Coordinator {
     if (execution.state === 'queued' || execution.state === 'paused') { this.set(id, { state: 'canceled', reason: 'Canceled.' }); this.pump(); return true; }
     if (!LIVE.has(execution.state)) return false;
     this.canceling.add(id);
+    this.checking.get(id)?.abort();
     this.runner.stop(execution.threadId);
     return true;
   }
@@ -577,6 +604,7 @@ class Coordinator {
     this.closed = true;
     clearInterval(this.timer);
     this.unsubscribe?.();
+    for (const stop of this.checking.values()) stop.abort();
     // A failed write must not stop the rest of the quit (conversations are saved after this).
     for (const execution of this.log.list({ states: [...LIVE] })) {
       try { if (!this.park(execution)) this.log.update(execution.id, { state: 'interrupted', reason: `Orchestaff quit during this execution. ${REVIEW}` }); } catch {}

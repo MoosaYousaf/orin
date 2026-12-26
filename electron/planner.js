@@ -9,7 +9,7 @@ const { z } = require('zod');
 const worktree = require('./worktree');
 const git = require('./git');
 const overseer = require('./overseer');
-const { childEnv } = require('./providers/cli');
+const { limited } = require('./automation/check');
 const { textOf } = require('./providers/transcript');
 const { writeJson } = require('./atomic');
 
@@ -27,7 +27,7 @@ const PLANNER_TOOLS = ['AskUserQuestion', 'ToolSearch'];
 const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
 const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20, checkMinutes: 30 };
 const RANK = { fast: 0, mid: 1, top: 2 };
-const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 1024 * 1024, CHECK_OUTPUT_MAX = 6000;
+const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 1024 * 1024;
 // Loopback responses: never cached, never sniffed as another content type.
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const newToken = () => crypto.randomBytes(24).toString('hex');
@@ -339,17 +339,15 @@ class Planner {
     return this.text(run, `Task ${n} merged.${check ? ' The check passed on the merged work.' : ''}`);
   }
   async check(run, t, { command, run: start }, { dir, commit }) {
-    const stop = new AbortController(), limit = AbortSignal.timeout((run.limits.checkMinutes || DEFAULTS.checkMinutes) * 60000);
-    const temp = path.join(run.dir, 'check-temp');
-    fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
+    const stop = new AbortController();
     this.checks.set(run.id, stop);
     t.check = { command, commit, running: true };
     this.changed(run);
     try {
       if (!run.token) stop.abort(); // the reply ended while this merge waited in line
-      const { passed, code, output } = stop.signal.aborted ? {} : await start({ dir, temp, env: childEnv(), signal: AbortSignal.any([stop.signal, limit]) });
+      const result = stop.signal.aborted ? null : await limited(start, { dir, temp: path.join(run.dir, 'check-temp'), signal: stop.signal, minutes: run.limits.checkMinutes || DEFAULTS.checkMinutes });
       if (stop.signal.aborted) { delete t.check; throw new Error('The Overseer stopped, so the check was stopped too.'); }
-      t.check = { command, commit, passed: passed === true && !limit.aborted, code: code ?? null, output: `${String(output || '').slice(-CHECK_OUTPUT_MAX)}${limit.aborted ? '\n[The check took too long and was stopped.]' : ''}`.trim() };
+      t.check = { command, commit, ...result };
     } catch (error) { delete t.check; throw error; } finally { this.checks.delete(run.id); this.changed(run); }
   }
 

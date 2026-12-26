@@ -55,6 +55,7 @@ const { PendingDecisions } = require('./pending-decisions');
 const { AutomationStore, FREE: FREE_LIMITS } = require('./automation/store');
 const { ExecutionLog } = require('./automation/executions');
 const { Coordinator, OPEN: OPEN_EXECUTIONS } = require('./automation/coordinator');
+const { checkFiles } = require('./automation/check');
 const { KINDS: AUTOMATION_KINDS } = require('./automation/schema');
 const { CliUpdates, configure: configureClis } = require('./cli-updates');
 // From package.json, not from Electron: a script started with `electron <file>` reports Electron's version.
@@ -1173,8 +1174,16 @@ app.whenReady().then(() => {
     advancedSchedule: () => extensions?.advancedSchedule(),
     workspaceExists: id => store.data.workspaces.some(w => w.id === id)
   });
+  // A copy of a check that a crash left behind.
+  const checksDir = path.join(app.getPath('userData'), 'Checks');
+  fs.rmSync(checksDir, { recursive: true, force: true });
+  // The user's check command for the result of a team, or null when the workspace has none.
+  const teamCheck = workspaceId => {
+    const command = extensions?.orchestration()?.check?.(workspaceId);
+    return command ? ({ id, ...job }) => checkFiles(command, { cwd: store.workspace(workspaceId).path, folder: path.join(checksDir, id), ...job }) : null;
+  };
   executions = new ExecutionLog(path.join(automationDir, 'executions'));
-  coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send, recovery: () => extensions?.recovery() });
+  coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send, recovery: () => extensions?.recovery(), check: teamCheck });
   runner.automation = coordinator;
   coordinator.recover();
   market = new Market({ catalog: runner.catalog, connections: () => runner.connections(), modelsOf: id => runner.models(id), fixture: devEnv('ORIN_MARKET_FIXTURE') });

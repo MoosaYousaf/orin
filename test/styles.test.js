@@ -76,9 +76,6 @@ for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme}
   const low = [];
   const check = (name, color, surfaces, least) => { for (const [where, surface] of surfaces) { const ratio = contrast(color, surface); if (ratio < least) low.push(`${name} on ${where}: ${ratio.toFixed(2)}`); } };
   for (const name of ['text', 'text-2', 'text-3', 'danger', 'success', 'warning']) check(name, rgba(t[name]), [...plain, ...layered], 4.5);
-  // The wash lies under the text of the sidebar and the conversation.
-  const washed = ['bg', 'sidebar'].flatMap(name => { const base = over(t.wash, rgba(t[name])); return [[`wash on ${name}`, base], [`selected on wash on ${name}`, over(t.selected, base)]]; });
-  for (const name of ['text', 'text-2', 'text-3']) check(name, rgba(t[name]), washed, 4.5);
   check('danger', rgba(t.danger), [['its own tint', over(`rgba(${rgba(t.danger)}, .08)`, rgba(t.bg))]], 4.5);
   check('on-accent', rgba(t['on-accent']), [['accent', rgba(t.accent)], ['accent-hover', rgba(t['accent-hover'])]], 4.5);
   check('white', [255, 255, 255], [['danger-fill', rgba(t['danger-fill'])]], 4.5);
@@ -90,9 +87,8 @@ for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme}
 const LOGO = /^\.logo-[\w, .-]+$/;
 for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme} text and provider logos have enough contrast on the glass panel`, () => {
   const surfaces = [];
-  for (const behind of ['#000000', '#ffffff']) for (const end of ['glass-top', 'glass-bottom']) for (const tint of end === 'glass-top' ? [false, true] : [false]) {
-    const base = over(t[end], rgba(behind)), panel = tint ? over(t['glass-tint'], base) : base;
-    const where = `${end}${tint ? ' with tint' : ''} over ${behind}`;
+  for (const behind of ['#000000', '#ffffff']) for (const end of ['glass-top', 'glass-bottom']) {
+    const panel = over(t[end], rgba(behind)), where = `${end} over ${behind}`;
     surfaces.push([where, panel], [`hover on ${where}`, over(t['glass-hover'], panel)]);
   }
   const low = [];
@@ -108,10 +104,25 @@ for (const [theme, t] of Object.entries({ light, dark })) test(`styles: ${theme}
 
 // A later rule with its own background would hide the glass, and the text colors inside are chosen for glass.
 test('styles: a frosted panel has no other background', () => {
-  const glass = rules.find(r => /var\(--glass-tint\)/.test(r.body)), names = glass.selector.match(/\.[\w-]+/g);
+  const glass = rules.find(r => /var\(--glass-top\)/.test(r.body)), names = glass.selector.match(/\.[\w-]+/g);
   assert.ok(names.includes('.menu'));
   const bad = rules.filter(r => r.selector !== glass.selector && names.some(name => r.selector.split(',').some(s => s.trim() === name)) && /(^|;)\s*background/.test(r.body));
   assert.deepEqual(bad.map(r => r.selector), []);
+});
+
+// The user asked for the highlight of the top bar buttons on everything in the side panel that takes a click.
+test('styles: each control of the side panel has the hover highlight', () => {
+  const controls = ['.segmented button', '.side-action', '.side-search', '.ws-head', '.thread-row', '.ws-more', '.foot-btn'];
+  const plain = controls.filter(name => !rules.some(r => r.selector.startsWith(name + ':') && r.selector.includes(':hover') && /background: var\(--hover\)/.test(r.body)));
+  assert.deepEqual(plain, [], 'Give it a :hover rule with background: var(--hover), as .icon-btn has.');
+});
+
+// The user removed the mauve wash. Pages and floating panels are plain slate: no color glow, and no red-leaning glass.
+test('styles: no mauve on pages or floating panels', () => {
+  const fix = 'Use the plain slate tokens: no radial gradient, and glass colors with blue at least as strong as red.';
+  assert.deepEqual(rules.filter(r => /radial-gradient/.test(r.body)).map(r => r.selector), [], fix);
+  const warm = [light, dark].flatMap(t => ['glass-top', 'glass-bottom'].filter(name => { const [r, , b] = rgba(t[name]); return r > b; }).map(name => `${name}: ${t[name]}`));
+  assert.deepEqual(warm, [], fix);
 });
 
 test('styles: the small mark has the same letters as the app icon', () => {

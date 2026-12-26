@@ -1279,6 +1279,16 @@ app.whenReady().then(async () => {
     await click(win, '.view-switch [aria-label="Code"]');
     await until(win, `[...document.querySelectorAll('.ws-name')].some(e => e.textContent === 'orin') && ![...document.querySelectorAll('.ws-name')].some(e => e.textContent === 'Chats')`, 'code view lists folders only');
     await until(win, `document.querySelector('.crumb-title')?.textContent === ${JSON.stringify(codeThread)}`, 'the Code tab opens its last conversation again');
+    // A workspace opens and closes with the arrow at its name, and stays closed when the list is drawn again.
+    const orinGroup = `[...document.querySelectorAll('.ws')].find(w => w.querySelector('.ws-name')?.textContent === 'orin')`;
+    await clickText(win, '.ws-toggle', 'orin');
+    await until(win, `${orinGroup} && !${orinGroup}.querySelector('.thread-row') && ${orinGroup}.querySelector('.ws-toggle').getAttribute('aria-expanded') === 'false' && Number(${orinGroup}.querySelector('.ws-note').textContent) > 0`, 'the arrow closes a workspace and shows how many conversations it has');
+    await shot(win, '1i-workspace-closed');
+    await click(win, '.view-switch [aria-label="Chat"]');
+    await click(win, '.view-switch [aria-label="Code"]');
+    await until(win, `${orinGroup} && !${orinGroup}.querySelector('.thread-row')`, 'a closed workspace stays closed');
+    await clickText(win, '.ws-toggle', 'orin');
+    await until(win, `${orinGroup}.querySelectorAll('.thread-row').length > 0`, 'the arrow opens the workspace again');
     await click(win, '.view-switch [aria-label="Chat"]');
     await until(win, `document.querySelector('.crumb-ws')?.textContent === 'Launch plan' && !document.querySelector('.home')`, 'the Chat tab opens its last conversation again');
     await click(win, '.view-switch [aria-label="Code"]');
