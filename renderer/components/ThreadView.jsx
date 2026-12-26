@@ -230,7 +230,7 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
               <Message thread={thread} message={m} turn={turns.get(m.id)} messageIndex={thread.messages.length - messages.length + i} modelLabel={m.role === 'assistant' ? modelLabel(app, m.connectionId || thread.connectionId, m.model ?? thread.model) : ''} onBranch={branch} onRewind={rewind} onEdit={edit} onSignIn={signIn} busy={running} />
             </DetailsQuery.Provider>
           ))}
-          {running ? <LiveMessage threadId={threadId} turn={inputs.at(-1)?.id} modelLabel={currentLabel} /> : null}
+          {running ? <LiveMessage threadId={threadId} turn={inputs.at(-1)?.id} modelLabel={currentLabel} automated={!!thread.automation} /> : null}
         </div>
         <div className="composer-space" aria-hidden="true" />
       </div>

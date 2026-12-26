@@ -46,7 +46,8 @@ class FakeRunner {
 function setup({ check, learning, advancedSchedule, now = () => Date.now(), limits = () => null, reading = null, workspaces = ['ws1', 'ws2'], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-coordinator-')) } = {}) {
   let id = 0;
   const store = { data: { threads: [], workspaces: workspaces.map(w => ({ id: w })), spend: {} },
-    addThread(workspaceId, settings) { const t = { id: `t${++id}`, workspaceId, messages: [], ...settings }; this.data.threads.unshift(t); return t; } };
+    addThread(workspaceId, settings) { const t = { id: `t${++id}`, workspaceId, messages: [], ...settings }; this.data.threads.unshift(t); return t; },
+    patches: [], patchMessage(threadId, messageId, patch) { this.patches.push({ threadId, messageId, ...patch }); } };
   const decisions = new PendingDecisions({ now });
   const runner = new FakeRunner(store, decisions);
   const automation = new AutomationStore(dir, { advancedSchedule, limits, workspaceExists: w => workspaces.includes(w), now });
@@ -935,6 +936,7 @@ test('notes: what one run saves, the next run of that workspace reads, and no ot
   assert.match(first.text, /You keep CI green\.\n\n## Your notes[\s\S]*Use pnpm\.[\s\S]*Run the tests\.\n\nWrite notes\.$/);
   assert.deepEqual([first.record().state, first.record().notes], ['completed', { added: 1, removed: 0 }]);
   assert.equal(s.automation.notes(agent.id)[1].executionId, first.id);
+  assert.deepEqual(s.store.patches, [{ threadId: first.threadId, messageId: 'm', memory: { agentId: agent.id, added: 1, removed: 0 } }], 'the reply shows what was saved');
   const other = await runOnce(s, there, saying('Done.'));
   assert.match(other.text, /Use pnpm/);
   assert.doesNotMatch(other.text, /Redis/);
@@ -954,6 +956,8 @@ test('notes: a failed, stopped, or canceled run saves nothing; a bad block leave
   assert.equal(live.record().state, 'canceled');
   const bad = (await runOnce(s, routine, saying('[oops'))).record();
   assert.deepEqual([bad.state, bad.notes], ['completed', { problem: 'unreadable' }]);
+  assert.deepEqual(s.store.patches.map(p => p.memory.problem), ['unreadable']);
+  s.store.patchMessage = () => { throw new Error('gone'); };
   const secret = (await runOnce(s, routine, saying([{ add: 'Fine.' }, { add: 'The password: hunter22' }]))).record();
   assert.equal(secret.state, 'completed');
   assert.match(secret.notes.problem, /key, a token, or a password/);

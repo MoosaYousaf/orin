@@ -447,6 +447,7 @@ class Coordinator {
         const failed = !assigned && execution.check?.passed === false;
         const notes = failed || assigned ? null : this.learn(execution, reply);
         const record = this.set(id, { ...(notes ? { notes } : {}), state: failed ? 'failed' : 'completed', replyId: reply.id, reason: failed ? `The check failed (${exit(execution.check)}): ${execution.check.command}`.slice(0, 500) : '' });
+        if (notes) this.showNotes(record, reply);
         if (!assigned) this.settled(record);
       }
     }
@@ -463,6 +464,14 @@ class Coordinator {
       const changes = this.learns(agent)?.read(textOf(reply.parts || []));
       return changes ? this.automation.learn(agent.id, changes, { workspaceId: execution.workspaceId, executionId: execution.id }) : null;
     } catch (error) { return { problem: String(error.message).slice(0, 300) }; }
+  }
+
+  // The reply shows what happened to its notes in place of the block (Message.jsx).
+  showNotes({ threadId, agentId, notes }, reply) {
+    try {
+      this.store.patchMessage(threadId, reply.id, { memory: { agentId, ...notes } });
+      this.send('thread-changed', { threadId });
+    } catch (error) { console.warn('A reply does not show its notes:', error.message); }
   }
 
   // Teams. delegation = { root, parent, agentId, depth, task } for a task, and { root, parent, agentId, depth, owner,

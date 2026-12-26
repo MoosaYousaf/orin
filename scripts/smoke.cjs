@@ -1596,7 +1596,7 @@ app.whenReady().then(async () => {
         // TEAM-SMOKE: the chief gives its report one task, then ends when it has the result.
         const asked = JSON.stringify(request.messages?.findLast(m => m.role === 'user')?.content || '');
         const report = asked.includes('TEAM-SMOKE') && asked.includes('## Your team') && asked.match(/\(id: ([\w-]+)\)/)?.[1];
-        const content = report ? 'I assign the work.\n\n```orin-delegate\n' + JSON.stringify([{ agent: report, task: 'Check the build.' }]) + '\n```' : asked.includes('The agents finished.') ? 'The team is done.' : isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : answered ? `Answer recorded: ${answered.content}` : `Answer from ${request.model}`;
+        const content = report ? 'I assign the work.\n\n```orin-delegate\n' + JSON.stringify([{ agent: report, task: 'Check the build.' }]) + '\n```' : asked.includes('The agents finished.') ? 'The team is done.\n\n```orin-memory\n[{"add": "A fact."}]\n```' : isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : answered ? `Answer recorded: ${answered.content}` : `Answer from ${request.model}`;
         res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] })}\n\n`);
         res.end('data: [DONE]\n\n');
       });
@@ -1843,6 +1843,11 @@ app.whenReady().then(async () => {
       await clickText(win, '.ag-tabs button', 'Runs');
       await until(win, `[...document.querySelectorAll('.run-rows .ag-row')].some(r => r.textContent.includes('Smoke chief checks the results'))`, 'the runs name the agents');
       await shot(win, '10f-team-runs');
+      // The block with notes shows as one line. This edition does not learn, so nothing was saved.
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('.run-rows .ag-row')].find(r => r.textContent.includes('checks the results')).querySelector('.btn').click()`);
+      await until(win, `!document.querySelector('.agents-page') && [...document.querySelectorAll('.thread .msg-note')].some(n => n.textContent === 'Notes not saved') && document.querySelector('.thread').textContent.includes('The team is done.') && !document.querySelector('.thread').textContent.includes('A fact.')`, 'a reply shows one line in place of its notes block');
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await clickText(win, '.ag-entry', 'Smoke chief');
       // Memory: the user's notes. This edition does not learn, so the tab has no switch.
       const rows = `[...document.querySelectorAll('.note-rows .ag-row')]`, noted = `window.orin.invoke('automation:memory', ${JSON.stringify(team.chief)})`;
       await clickText(win, '.ag-tabs button', 'Memory');

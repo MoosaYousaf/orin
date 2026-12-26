@@ -914,6 +914,9 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .task-stop:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .task-stop:disabled { opacity: .5; }
 .msg-note { font-size: 12px; color: var(--text-3); margin: 2px 0 6px; }
+.msg-note button { font-size: inherit; text-align: left; color: var(--text-2); }
+.msg-note button:hover { color: var(--text); text-decoration: underline; }
+.msg-note button.warn { color: var(--warning); }
 
 /* Find in conversation (⌘F). */
 .find-bar { position: fixed; top: 60px; right: 24px; z-index: 30; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow); }

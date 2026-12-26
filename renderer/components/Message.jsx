@@ -14,17 +14,33 @@ import { Working } from './Mark.jsx';
 import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
 import { listKeys, useReturnFocus } from '../focus.js';
-import { useStore, answerApproval, answerQuestion, guard, call, toast, copyText } from '../store.js';
+import { notesText } from './useAutomation.js';
+import { useStore, answerApproval, answerQuestion, guard, call, openAgents, toast, copyText } from '../store.js';
 
 const plugins = [remarkGfm, linkReferences];
 const ArtifactContext = createContext(false);
+// In the conversation of an agent's run: { live, memory }. memory is what main saved from this reply. Null elsewhere.
+const NotesContext = createContext(null);
+const NOTES = 'orin-memory';
+const withoutNotes = text => text.replace(/^```orin-memory[ \t]*\r?\n[\s\S]*?(?:^```[ \t]*\r?$|(?![\s\S]))/gm, '').trimEnd();
+
+// One line in place of the block with which an agent writes its notes.
+function NotesLine({ live, memory }) {
+  if (!memory) return <p className="msg-note">{live ? 'Writing notes…' : 'Notes not saved'}</p>;
+  return <p className="msg-note"><button className={memory.problem ? 'warn' : ''} onClick={() => openAgents('memory', memory.agentId)}>{notesText(memory) || 'No new notes'}</button></p>;
+}
 
 // A fenced code block with its own bar: the language or file name, Preview for HTML, SVG, Markdown, and CSV,
 // Download as a file, and Copy. The text comes from the Markdown tree, so it is exact.
 const hastText = node => (node?.type === 'text' ? node.value : (node?.children || []).map(hastText).join(''));
+const languageOf = code => [].concat(code?.properties?.className || []).find(c => String(c).startsWith('language-'))?.slice(9) || '';
+function Block(props) {
+  const notes = useContext(NotesContext);
+  return notes && languageOf(props.node?.children?.find(c => c.tagName === 'code')) === NOTES ? <NotesLine {...notes} /> : <CodeBlock {...props} />;
+}
 function CodeBlock({ node, children, ...props }) {
   const code = node?.children?.find(c => c.tagName === 'code');
-  const language = [].concat(code?.properties?.className || []).find(c => String(c).startsWith('language-'))?.slice(9) || '';
+  const language = languageOf(code);
   const text = hastText(code).replace(/\n$/, '');
   const name = snippetName(language, code?.data?.meta || '', text);
   const artifact = useContext(ArtifactContext);
@@ -58,7 +74,7 @@ function CodeBlock({ node, children, ...props }) {
     </>
   );
 }
-const markdownComponents = { pre: CodeBlock, a: ReplyLink };
+const markdownComponents = { pre: Block, a: ReplyLink };
 
 const Prose = memo(function Prose({ text, artifacts = false }) {
   return <ArtifactContext.Provider value={artifacts}><div className="prose"><Markdown remarkPlugins={plugins} components={markdownComponents} urlTransform={transform}>{text}</Markdown></div></ArtifactContext.Provider>;
@@ -240,17 +256,17 @@ function Action({ label, onClick, children, menu }) {
   return <button className="msg-action tip" aria-label={label} data-tip={label} aria-haspopup={menu === undefined ? undefined : 'menu'} aria-expanded={menu} onClick={onClick}>{children}</button>;
 }
 
-function DownloadAction({ message }) {
+function DownloadAction({ text }) {
   const [anchor, setAnchor] = useState(null);
   return <>
     <Action label="Download" menu={!!anchor} onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}><Download size={14} /></Action>
-    {anchor ? <ExportMenu text={textOf(message)} anchor={anchor} onClose={() => setAnchor(null)} /> : null}
+    {anchor ? <ExportMenu text={text} anchor={anchor} onClose={() => setAnchor(null)} /> : null}
   </>;
 }
 
-function CopyAction({ message }) {
+function CopyAction({ text }) {
   const [copied, setCopied] = useState(false);
-  const copy = async () => { if (await copyText(textOf(message), 'Message')) { setCopied(true); setTimeout(() => setCopied(false), 1400); } };
+  const copy = async () => { if (await copyText(text, 'Message')) { setCopied(true); setTimeout(() => setCopied(false), 1400); } };
   return <Action label={copied ? 'Copied' : 'Copy'} onClick={copy}>{copied ? <Check size={14} /> : <Copy size={14} />}</Action>;
 }
 
@@ -326,7 +342,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, tu
         {tiles.length ? <Attachments files={tiles} /> : null}
         {rest.length ? <div className="user-bubble"><Parts parts={rest} /></div> : null}
         <div className="msg-actions">
-          <CopyAction message={message} />
+          <CopyAction text={textOf(message)} />
           {!busy ? <Action label="Edit" onClick={() => setEditing(true)}><Pencil size={14} /></Action> : null}
           {!busy ? <Action label="Rewind" menu={menu} onClick={() => setMenu(!menu)}><RotateCcw size={14} /></Action> : null}
           <Action label="Branch" onClick={() => onBranch(message)}><GitBranch size={14} /></Action>
@@ -336,14 +352,17 @@ export const Message = memo(function Message({ message, messageIndex, thread, tu
       </article>
     );
   }
+  const shown = thread?.automation ? withoutNotes(textOf(message)) : textOf(message);
   return (
     <article className="msg assistant" data-message-id={message.id}>
       {message.woke ? <div className="msg-note">{message.woke.checkIn ? 'Check-in: background tasks still run after 30 quiet minutes.' : message.woke.notices?.length ? message.woke.notices.join(' · ') : 'A background task ended.'}</div> : null}
       <div className="msg-meta">{modelLabel}{message.route?.effort ? ` · ${message.route.effort}` : ''}{message.stopped ? ' · stopped' : ''}
         {message.route ? <span className="msg-route" title={ROUTE_BY[message.route.by]}> · Overseer: {message.route.reason}</span> : null}</div>
-      <Parts parts={message.parts} artifacts={!message.stopped && !message.error}
-        messageIndex={message.role === 'assistant' && !message.compact ? messageIndex : null}
-        interrupted={message.stopped || message.error} />
+      <NotesContext.Provider value={thread?.automation ? { memory: message.memory } : null}>
+        <Parts parts={message.parts} artifacts={!message.stopped && !message.error}
+          messageIndex={message.role === 'assistant' && !message.compact ? messageIndex : null}
+          interrupted={message.stopped || message.error} />
+      </NotesContext.Provider>
       {message.error ? <div className="msg-error"><CircleAlert size={14} /><span>{message.error}</span>
         {message.signIn && onSignIn && !busy ? <SignInButton onSignIn={() => onSignIn(message)} /> : null}
         {message.signInCommand ? <span className="sign-in-command">Run <code>{message.signInCommand}</code> in Terminal. <button className="btn" onClick={() => copyText(message.signInCommand, 'Sign-in command')}>Copy command</button></span> : null}</div> : null}
@@ -356,7 +375,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, tu
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}
       {textOf(message) || message.duration ? <div className="msg-actions start">
         {message.duration ? <span className="msg-time">Worked for {elapsed(Math.max(1000, message.duration))}</span> : null}
-        {textOf(message) ? <><CopyAction message={message} /><DownloadAction message={message} />
+        {textOf(message) ? <><CopyAction text={shown} /><DownloadAction text={shown} />
           {thread && !busy && !message.error && <Action label="Save as skill" onClick={() => saveAsSkill(thread, message.id)}><BookPlus size={14} /></Action>}</> : null}</div> : null}
     </article>
   );
@@ -432,8 +451,9 @@ function Activity({ parts, startedAt, waiting }) {
   );
 }
 
+const LIVE_NOTES = { live: true };
 // Only this component re-renders while tokens stream in.
-export function LiveMessage({ threadId, turn, modelLabel }) {
+export function LiveMessage({ threadId, turn, modelLabel, automated }) {
   const parts = useStore(s => s.live[threadId]);
   const startedAt = useStore(s => s.started[threadId]);
   const approvals = useStore(s => s.approvals);
@@ -442,7 +462,7 @@ export function LiveMessage({ threadId, turn, modelLabel }) {
   return (
     <article className="msg assistant live">
       <div className="msg-meta">{modelLabel}</div>
-      <Parts parts={parts} live />
+      <NotesContext.Provider value={automated ? LIVE_NOTES : null}><Parts parts={parts} live /></NotesContext.Provider>
       {mine.map(a => (a.questions ? <Question key={a.id} request={a} /> : <Approval key={a.id} request={a} />))}
       <TurnAgents threadId={threadId} turn={turn} />
       <Activity parts={parts} startedAt={startedAt} waiting={mine.length > 0} />
