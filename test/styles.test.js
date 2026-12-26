@@ -113,3 +113,9 @@ test('styles: a frosted panel has no other background', () => {
   const bad = rules.filter(r => r.selector !== glass.selector && names.some(name => r.selector.split(',').some(s => s.trim() === name)) && /(^|;)\s*background/.test(r.body));
   assert.deepEqual(bad.map(r => r.selector), []);
 });
+
+test('styles: the small mark has the same letters as the app icon', () => {
+  const { plainMark } = require('../scripts/crayon-mark.cjs');
+  const mark = fs.readFileSync(path.join(__dirname, '../renderer/components/Mark.jsx'), 'utf8');
+  assert.ok(mark.includes(plainMark().match(/ d="([^"]+)"/)[1]), 'Copy the path that plainMark() in scripts/crayon-mark.cjs gives into Mark.jsx, and run npm run icons.');
+});

@@ -11,7 +11,7 @@ npm start            # build renderer, open the dev app (own data folder "Orin D
 npm test             # node --test test/*.test.js (fake model servers + a real stdio MCP server)
 node --test test/<area>.test.js  # one file, while you work
 npm run smoke        # real app, invisible, throwaway data; SMOKE_SHOTS=<dir> saves screenshots, ORIN_TEST_SHOW=1 shows it
-npm run icons        # build/icon.svg -> icon.icns/png, docs/cover.html -> cover.png
+npm run icons        # scripts/crayon-mark.cjs -> build/icon.*, renderer/mark.png; docs/cover.html -> cover.png
 npm run package:mac  # DMG/ZIP in dist/release (unsigned without a Developer ID cert)
 npm run package:mac:release  # signed + notarized; see docs/RELEASING.md
 npm run install:mac  # build, ad-hoc sign, install in /Applications (the user's daily app)
