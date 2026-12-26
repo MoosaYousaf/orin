@@ -3,8 +3,8 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, Search, Boxes, Bot, FileDown, FileText, BookPlus } from 'lucide-react';
-import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openMarket, openAgents } from '../store.js';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, Check, Search, Bot, FileDown, FileText, BookPlus } from 'lucide-react';
+import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openAgents } from '../store.js';
 
 const LIMIT = 8;
 const ago = at => {
@@ -216,7 +216,6 @@ export function Sidebar() {
     onDrop: (from, to) => reorderGroups(groups, groups[from], to) }, hold);
   const chats = workspaces.find(w => w.kind === 'chats');
   const agents = useStore(s => s.ui.agentsPage);
-  const market = useStore(s => !s.ui.skillsPage && !s.ui.agentsPage && s.ui.market);
   const pinned = listed.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
   const newProject = guard(async () => { const name = await askText('Project name'); if (name === null) return; const p = await call('project:create', name); openProject(p.id); });
   const newWorkspace = guard(async () => { const w = await call('workspace:choose'); if (w) setUi({ workspaceId: w.id }); });
@@ -254,7 +253,6 @@ export function Sidebar() {
       </nav>
       </Hold.Provider>
       <div className="sidebar-foot">
-        <button className={`foot-btn ${market ? 'on' : ''}`} aria-current={market ? 'page' : undefined} onClick={openMarket}><Boxes size={15} /> Model Library</button>
         <button className="foot-btn" onClick={() => setUi({ settings: 'models' })}>
           <SettingsIcon size={15} /> Settings
         </button>

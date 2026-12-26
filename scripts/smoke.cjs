@@ -343,9 +343,11 @@ app.whenReady().then(async () => {
     await shot(win, '1-home');
     // The home page is plain. The side panel holds no second way to Skills, Terminal, or Agents; the top right has the tools.
     await until(win, `getComputedStyle(document.querySelector('.home').closest('.thread')).backgroundImage === 'none' && getComputedStyle(document.querySelector('.sidebar')).backgroundImage === 'none'`, 'the home page and the side panel are plain');
-    await until(win, `[...document.querySelectorAll('.sidebar-foot .foot-btn')].map(b => b.textContent.trim()).join() === 'Model Library,Settings' && !!document.querySelector('.top-actions [title="Skills"]') && !!document.querySelector('.top-actions [title="Terminal (tmux)"]')`, 'Skills and Terminal are only at the top right');
+    await until(win, `[...document.querySelectorAll('.sidebar-foot .foot-btn')].map(b => b.textContent.trim()).join() === 'Settings' && !!document.querySelector('.top-actions [title="Skills"]') && !!document.querySelector('.top-actions [title="Terminal (tmux)"]')`, 'Skills and Terminal are only at the top right, and the side panel ends with Settings only');
     await until(win, `(() => { const [a, b] = [...document.querySelectorAll('.side-action')].map(el => getComputedStyle(el)); return ['backgroundColor', 'borderTopWidth', 'color', 'fontWeight', 'height'].every(k => a[k] === b[k]) && getComputedStyle(document.querySelector('.new-chat kbd')).opacity === '0'; })()`, 'New conversation looks like New Workspace and hides its shortcut');
-    await clickText(win, '.sidebar-foot .foot-btn', 'Model Library');
+    // The Model Library has no side panel button: Settings → Models opens it.
+    await clickText(win, '.sidebar-foot .foot-btn', 'Settings');
+    await clickText(win, '.settings .btn', 'Find models in the Model Library');
     // The Market opens on open models from Hugging Face: sort, publisher, size, and fit filters.
     await until(win, `document.querySelector('.market-tabs button.on')?.textContent === 'Open models' && document.querySelectorAll('.finder-name').length === 2 && document.querySelector('.finder-name').textContent === 'acme/tiny-GGUF'`, 'Market opens on open models, trending first');
     const pick = (label, text) => choose(win, `.market-filters [data-picker="${label}"]`, text);
@@ -360,7 +362,6 @@ app.whenReady().then(async () => {
     await shot(win, '1b-market-open');
     await clickText(win, '.market-tabs button', 'API models');
     await until(win, `document.querySelectorAll('.market-row').length === 2 && document.querySelector('.market-count')?.textContent.includes('2 models')`, 'Market lists both catalogs');
-    await until(win, `(() => { const b = document.querySelector('.sidebar-foot .foot-btn.on'); return !!b && getComputedStyle(b).boxShadow === 'none' && getComputedStyle(b).borderLeftWidth === '0px'; })()`, 'the selected Market button has no edge bar');
     await pick('Weights', 'Open weights');
     await until(win, `document.querySelectorAll('.market-row').length === 1 && document.querySelector('.market-row')?.textContent.includes('Open Test')`, 'Market filters open weights');
     await pick('Weights', 'Open and closed');
