@@ -1,4 +1,5 @@
 import { reference } from '../electron/artifacts.mjs';
+import { safe } from '../electron/ship.mjs';
 import { artifactStream, panelSize, selectedEntry } from './artifact-state.mjs';
 import { useSyncExternalStore } from 'react';
 import { moveArea } from './focus.js';
@@ -398,8 +399,26 @@ export async function exportThread(thread, format) {
   if (file) toast(`Saved ${file.split('/').pop()}.`);
 }
 
+// Ship: the model writes the handoff in the conversation, then the dialog opens (components/Ship.jsx). A user who left
+// the conversation in the meantime is not interrupted.
+export async function shipThread(id) {
+  if (!state.ui.panes.includes(id) && state.ui.threadId !== id) await openThread(id);
+  const ship = await call('ship:start', id);
+  if (!ship) return;
+  await loadThread(id);
+  if (state.ui.threadId === id && !state.ui.settings && !state.dialog) setUi({ ship: { threadId: id, ...ship } });
+  else toast('The handoff is ready. Choose Ship again in its conversation to open it.');
+}
+
 export async function deleteThread(thread) {
-  if (!await askConfirm({ title: `Delete “${thread.title}”?`, message: 'The conversation is deleted from Orchestaff. You cannot undo this.', confirmLabel: 'Delete', danger: true })) return;
+  let message = 'The conversation is deleted from Orchestaff. You cannot undo this.';
+  // After Ship, the check runs again: files can have changed since then.
+  if (thread.shipped) {
+    const { checks, attachments } = await call('ship:check', thread.id);
+    const open = checks.filter(c => c.state !== 'ok').map(c => c.text);
+    message = [safe(checks) ? 'It is safe to delete.' : 'It is not safe to delete yet.', ...open, attachments.length ? `Its attached files are deleted too: ${attachments.join(', ')}.` : '', 'You cannot undo this.'].filter(Boolean).join(' ');
+  }
+  if (!await askConfirm({ title: `Delete “${thread.title}”?`, message, confirmLabel: 'Delete', danger: true })) return;
   await call('thread:delete', thread.id);
   closePane(thread.id);
 }

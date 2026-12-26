@@ -1,4 +1,5 @@
 const { artifactContext } = require('./artifacts.mjs');
+const { shipPrompt } = require('./ship.mjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -289,7 +290,7 @@ class Runner {
   }
 
   // Validation throws synchronously so the caller sees it; the run itself continues in the background.
-  start(threadId, { text, images = [], files = [], editMessageId, artifact }, { selected = [], trial = null } = {}) {
+  start(threadId, { text, images = [], files = [], editMessageId, artifact }, { selected = [], trial = null, ship = false } = {}) {
     text = String(text || '').trim();
     if (!text && !images.length && !files.length) throw new Error('Write a message first.');
     // Attachments must already be copied into this thread's folder (files:attach).
@@ -321,11 +322,13 @@ class Runner {
       }
     }
     if (artifact && (editMessageId || COMPACT.test(text))) throw Error('Remove the artifact reference before editing or compacting.');
+    // More work after Ship: the old conversation is in use again.
+    if (thread.shipped) this.store.update(threadId, { shipped: null });
     const context = artifact ? artifactContext(thread, artifact) : null;
     // @path mentions of workspace files go with the message like attachments, read where they are.
     if (compact == null) for (const part of commands.mentions(text, workspace.path)) if (!attached.some(p => p.path === part.path)) attached.push(part);
 
-    const named = compact == null ? this.named(thread, workspace, text) : [];
+    const named = compact == null && !ship ? this.named(thread, workspace, text) : [];
     if (named.length) {
       if (selected.length || trial) throw new Error('Remove the selected skill: a message that names agents cannot carry one.');
       if (!this.plannerRoute(thread.connectionId)) throw new Error(`${preset.name} cannot coordinate other agents. Choose Claude Code, Codex, an API model, or a local model for this conversation.`);
@@ -352,10 +355,13 @@ class Runner {
     this.runs.set(threadId, { controller, draft, startedAt: Date.now() });
     this.send('thread-changed', { threadId });
     this.send('run-state', { threadId, running: true, startedAt: this.runs.get(threadId).startedAt });
-    this.execute({ threadId, thread, workspace, connection, preset, history, context, text, attached, draft, controller, userId: user.id, compact, selected, trial, oneTurn, named });
+    this.execute({ threadId, thread, workspace, connection, preset, history, context, text, attached, draft, controller, userId: user.id, compact, selected, trial, oneTurn, named, ship });
   }
 
-  async execute({ threadId, thread, workspace, connection, preset, history, context, text, attached = [], draft, controller, userId, compact = null, selected = [], trial, oneTurn, named = [] }) {
+  async execute({ threadId, thread, workspace, connection, preset, history, context, text, attached = [], draft, controller, userId, compact = null, selected = [], trial, oneTurn, named = [], ship = false }) {
+    // The handoff turn only writes: it is never an Overseer turn, and it gets no approval.
+    if (ship) thread = { ...thread, planner: false, plannerTurn: false, mode: preset.kind !== 'cli' ? thread.mode : preset.cli === 'claude' || preset.agent ? 'default' : mapMode('read', preset) };
+    const plain = ship || compact != null;
     // A file checkpoint before the model acts makes "Rewind code" possible. Folders outside Git have none.
     // Chats and projects are not code folders, so they get no checkpoints.
     const chat = workspace.kind === 'chats' || workspace.kind === 'project';
@@ -373,7 +379,7 @@ class Runner {
         draft.skillUsage.note(skill || { kind: 'library', name: command.name });
       };
     }
-    const expanded = compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, options).catch(() => null);
+    const expanded = ship ? shipPrompt : compact != null ? compactPrompt(compact) : await commands.expand(text, workspace.path, preset.cli, options).catch(() => null);
     if (expanded) text = expanded;
     if (named.length) text = `${await this.planner.brief(named, workspace.path)}\n\nThe message of the user:\n${text}`;
     if (expanded || named.length) this.store.patchMessage(threadId, userId, { prompt: text });
@@ -420,7 +426,7 @@ class Runner {
           plannerServer = await this.planner.connector(await this.planner.ensure(threadId, turn), { codex: codexPlanner });
           common.thread = thread = claude ? { ...thread, tools: PLANNER_TOOLS, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
-        const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, compact: compact != null });
+        const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, compact: plain });
         const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};
         if (isolatedId) common.thread = { ...thread, id: isolatedId, ephemeral: true, sessionId: null, catchUp: null, replay: history.length > 0 };
         const native = claude || preset.agent?.protocol === 'acp' || preset.cli === 'codex' || preset.cli === 'agy' || (preset.cli === 'copilot' && thread.mode === 'ask');
@@ -437,8 +443,8 @@ class Runner {
         result = await cli.run({ ...common, preset, history, images, imageFallback, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(documents, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? instructions : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) || preset.agent ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (!isolatedId && id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
-          approve: request => this.ask(threadId, { server: preset.name, ...request }),
-          question: request => this.question(threadId, { server: preset.name, ...request }),
+          approve: request => (ship ? { decision: Promise.resolve('deny'), cancel() {} } : this.ask(threadId, { server: preset.name, ...request })),
+          question: request => (ship ? { decision: Promise.resolve(null), cancel() {} } : this.question(threadId, { server: preset.name, ...request })),
           background: claude && !isolatedId ? this.backgroundHooks(threadId, draft.skillUsage) : undefined });
         // The resumed session got its missed turns.
         if (!isolatedId && thread.catchUp != null) this.store.update(threadId, { catchUp: null });
@@ -454,11 +460,11 @@ class Runner {
         // API models get the workspace's skills: a catalog in the system prompt and two read-only tools. Local models get
         // none by default (decision D3): small models misuse tools; /name still works for them.
         const automatic = this.skills?.library.catalogEnabled(connection);
-        const skillSet = this.skills && !thread.planner && compact == null && (automatic || selected.length)
+        const skillSet = this.skills && !thread.planner && !plain && (automatic || selected.length)
           ? await this.skills.api(workspace, { usage: draft.skillUsage, route: target.route, target, requested: options.requested, explicit: selected, automatic, window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
-        const tools = compact != null ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
+        const tools = plain ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
         const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
-        const instructions = outputInstructions({ planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, writeFile: tools.includes(WRITE_TOOL), compact: compact != null });
+        const instructions = outputInstructions({ planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, writeFile: tools.includes(WRITE_TOOL), compact: plain });
         const system = [instructions, this.store.data.preferences.systemPrompt, ...(thread.planner ? [] : [project?.instructions, skillSet?.catalog])].filter(Boolean).join('\n\n');
         const api = { ...common, attachments, apiKey: this.secrets.get(`key:${connection.id}`), system: system || undefined, reference: project?.reference || undefined, tools, callTool: this.toolCaller(threadId, tools, draft) };
         // A downloaded model needs the engine running with it. The thinking text shows while it loads into memory.
@@ -470,7 +476,7 @@ class Runner {
       }
       const stopped = controller.signal.aborted;
       // A stopped summary is not a summary: it stays a normal reply, so later turns still see the full history.
-      saved = finish(stopped && !draft.parts.length ? null : { parts: draft.final(), native: result?.native, ...(stopped ? { stopped: true } : compact != null ? { compact: true } : {}) });
+      saved = finish(stopped && !draft.parts.length ? null : { parts: draft.final(), native: result?.native, ...(stopped ? { stopped: true } : compact != null ? { compact: true } : ship ? { ship: true } : {}) });
       this.afterReply(threadId, connection, preset, saved);
     } catch (error) {
       // A user stop is not a failure: keep whatever arrived and mark it stopped.
@@ -517,7 +523,7 @@ class Runner {
   // Optional short helper requests provide up to three suggestions.
   // Suggestions from a local model would load it again and take minutes on a small Mac, so they are skipped.
   afterReply(threadId, connection, preset, saved) {
-    if (saved && !saved.stopped && !saved.error && !saved.compact && connection.id !== LOCAL_ID && !preset.agent && !['copilot', 'agy'].includes(preset.cli) && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
+    if (saved && !saved.stopped && !saved.error && !saved.compact && !saved.ship && connection.id !== LOCAL_ID && !preset.agent && !['copilot', 'agy'].includes(preset.cli) && this.store.data.preferences.suggestReplies) this.suggestReplies(threadId, connection, preset, saved).catch(() => {});
   }
 
   // Claude Code keeps its process while background tasks run (claude-session.js). The renderer shows the tasks,

@@ -10,6 +10,7 @@ import { ProviderLogo } from './ProviderLogo.jsx';
 // Orchestaff's commands run in the app for every model; file commands go to the model (Claude Code runs its own).
 export const BUILTINS = [
   { name: 'clear', description: 'Start a new conversation with the same model. This one stays in the sidebar.' },
+  { name: 'ship', description: 'Commit and push what you choose, then continue in a new conversation with a handoff.' },
   // send: the command goes to the model as a message; the main process handles it.
   { name: 'compact', description: 'Summarize the earlier turns to free context. API, local models, and Claude Code.', hint: '[focus]', send: true },
   { name: 'model', description: 'Choose the model.' },

@@ -1,8 +1,8 @@
 // The review line of a finished reply: the files its tools changed, the shell commands it ran, and the test
 // commands among them with their result. Built from the saved message parts only.
+import { filesOf } from '../electron/ship.mjs';
 
 const SHELL = /^(Bash|Command|shell|run_shell_command|execute_command|run_terminal_cmd)$/i;
-const WRITE = /^(Edit|MultiEdit|Write|NotebookEdit|create|edit|write|write_file|str_replace_editor|apply_patch)$/i;
 // Test runners, also behind npm/yarn/pnpm/npx/make. A command that only builds or lints is not a test.
 const TEST = /(^|[\s;&|(])((npm|pnpm|yarn|bun)( run)? test\b|npx (jest|vitest|mocha|playwright test)\b|node --test\b|jest\b|vitest\b|pytest\b|python3? -m (pytest|unittest)\b|go test\b|cargo test\b|swift test\b|mvn( -\S+)* test\b|gradle(w)? test\b|\.\/gradlew test\b|rspec\b|bundle exec rspec\b|make (test|check)\b|ctest\b|deno test\b|phpunit\b|dotnet test\b)/;
 // Output flags do not change which tests run.
@@ -22,13 +22,6 @@ const commandOf = part => {
   }
   return typeof input?.command === 'string' ? input.command : typeof input?.cmd === 'string' ? input.cmd : '';
 };
-
-function filesOf(part) {
-  const input = part.input || {};
-  if (part.name === 'File change' && Array.isArray(input)) return input.map(c => c?.path).filter(p => typeof p === 'string');
-  if (!WRITE.test(part.name || '')) return [];
-  return [input.file_path, input.notebook_path, input.path].filter(p => typeof p === 'string' && p);
-}
 
 // Splits a shell command at the operators outside quotes. Each segment has the operator that follows it.
 // "2>&1" and "&>" are redirections, not operators.

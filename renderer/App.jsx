@@ -10,6 +10,7 @@ import { ThreadView, Home } from './components/ThreadView.jsx';
 import { SidePanel } from './components/SidePanel.jsx';
 import { ProjectView } from './components/ProjectView.jsx';
 import { Dialog } from './components/Dialog.jsx';
+import { Ship } from './components/Ship.jsx';
 import { Viewer } from './components/Viewer.jsx';
 import { Announcer } from './components/Announcer.jsx';
 
@@ -195,7 +196,7 @@ export function App() {
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
       <SkillDraft />
       <Viewer />
-      <Dialog />
+      <Ship /><Dialog />
       {finding ? <FindBar onDetails={setDetails} onClose={() => setFinding(false)} /> : null}
       <div className="toast-region" role="status">{toast ? <div className="toast">{toast}</div> : null}</div>
       <Announcer />

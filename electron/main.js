@@ -18,7 +18,7 @@ const { cliPath, searchPath: cliSearchPath, login: cliLogin, logout: cliLogout, 
 const git = require('./git');
 const github = require('./github');
 const { Files, safeName, mediaType, runs, sweepTemp } = require('./files');
-const { Drafts } = require('./drafts');
+const { Drafts, MAX_TEXT } = require('./drafts');
 const { Prompts } = require('./prompts');
 const { Compare } = require('./compare');
 const { PromptMarket } = require('./prompt-market');
@@ -52,6 +52,8 @@ const { Engine, toolPath } = require('./llama');
 const { Terminal } = require('./terminal');
 const { startExtensions } = require('./extensions');
 const usageLog = require('./usage-log');
+const shipping = require('./shipping');
+const { parseReply, shipChecks } = require('./ship.mjs');
 const { PendingDecisions } = require('./pending-decisions');
 const { AutomationStore, FREE: FREE_LIMITS } = require('./automation/store');
 const { ExecutionLog } = require('./automation/executions');
@@ -212,6 +214,29 @@ function state() {
 }
 
 // Native turns hold provider request data the renderer never needs.
+// Ship works in the user's own conversations. An engineer and a comparison copy have their own ways to finish.
+function shippable(id) {
+  const thread = store.thread(id);
+  if (thread.task != null || thread.worktree || thread.compare || thread.automation) throw new Error('Ship works only in your own conversations.');
+  if (runner.runs.has(id)) throw new Error('Stop the reply first.');
+  runner.assertNoTasks(id);
+  if (!thread.messages.some(m => m.role === 'assistant')) throw new Error('There is nothing to ship yet.');
+  return thread;
+}
+// What Ship knows about a conversation now: its changed files, and the facts for the safe-to-delete check.
+async function shipView(id) {
+  const thread = store.thread(id), workspace = store.workspace(thread.workspaceId);
+  const work = workspace.kind === 'code' ? await shipping.inspect(workspace.path, thread, store.data.threads.filter(t => t.id !== id && t.workspaceId === thread.workspaceId)) : null;
+  const next = thread.shipped && store.data.threads.find(t => t.id === thread.shipped.to);
+  const draft = drafts.data[id];
+  return { work, facts: {
+    running: runner.runs.has(id), tasks: runner.tasks.has(id), openRuns: planner.list(id).some(run => !['applied', 'discarded'].includes(run.state)),
+    draft: !!draft && (!!draft.files?.length || !!draft.text.trim() && !/^\/ship\b/.test(draft.text.trim())), handoff: !!next && (next.messages.length > 0 || !!drafts.data[next.id]?.text),
+    attachments: [...new Set(thread.messages.flatMap(m => m.parts.filter(p => (p.type === 'file' && !p.mention) || p.type === 'image').map(p => p.name || 'image')))],
+    git: shipping.checkFacts(work)
+  } };
+}
+const shippingNow = new Set();
 const projectsRoot = () => path.join(app.getPath('userData'), 'Projects');
 function projectById(id) {
   const project = store.workspace(id);
@@ -957,6 +982,47 @@ const handlers = {
     if (sha) coordinator.onEvent(id, { event: 'commit' }, sha);
     return out;
   },
+  // Ship: one turn of the current model writes the handoff. A handoff that is still the last reply is used again.
+  'ship:start': async id => {
+    const thread = shippable(id);
+    let reply = thread.messages.at(-1);
+    if (!reply.ship) {
+      runner.start(id, { text: '/ship' }, { ship: true });
+      reply = await runner.done(id);
+      if (!reply || reply.stopped) return null;
+    }
+    const error = reply.error ? `The model did not write the handoff: ${reply.error} You can write the open parts yourself.` : '';
+    return { ...parseReply(reply.error ? '' : reply.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n')), error, ...await shipView(id) };
+  },
+  'ship:run': async (id, { paths = [], message = '', push = false, handoff = '' } = {}) => {
+    const thread = shippable(id), workspace = store.workspace(thread.workspaceId), code = workspace.kind === 'code';
+    handoff = String(handoff).trim();
+    if (!handoff) throw new Error('Write the handoff first.');
+    if (handoff.length > MAX_TEXT - 10000) throw new Error('The handoff is too long. Shorten it first.');
+    if (!Array.isArray(paths) || paths.some(p => typeof p !== 'string')) throw new Error('Choose the files again.');
+    if (shippingNow.has(workspace.id)) throw new Error('Another conversation of this workspace is shipping now.');
+    shippingNow.add(workspace.id);
+    try {
+      if (code && (paths.length || push)) {
+        const done = await shipping.publish(workspace.path, { paths, message, push: push === true });
+        send('git-changed', workspace.id);
+        if (done.commit) coordinator.onEvent(workspace.id, { event: 'commit' }, done.commit);
+        if (done.error) return { ...done, ...await shipView(id) };
+      }
+      const text = [handoff, code ? await shipping.repository(workspace.path) : ''].filter(Boolean).join('\n\n');
+      const next = handlers['thread:new'](workspace.id, { connectionId: thread.connectionId, model: thread.model, effort: thread.effort, mode: thread.mode });
+      store.update(next.id, { title: shipping.nextTitle(thread.title) });
+      drafts.set(next.id, { text });
+      drafts.flush();
+      store.update(id, { shipped: { to: next.id, at: Date.now() } });
+      changed(); send('thread-changed', { threadId: id });
+      return { threadId: next.id, handoff: text };
+    } finally { shippingNow.delete(workspace.id); }
+  },
+  'ship:check': async id => { const { facts } = await shipView(id); return { checks: shipChecks(facts), attachments: facts.attachments }; },
+  // A workspace with its own /ship command or rule keeps it: the typed command goes to the model.
+  'ship:own': async id => { const { path: cwd } = store.workspace(id); return (await commands.list(cwd)).some(c => c.name === 'ship') || shipping.ownRule(cwd); },
+  'ship:dismiss': id => { store.thread(id).shipDismissed = true; store.save(); send('thread-changed', { threadId: id }); },
   'git:branches': id => git.branches(store.workspace(id).path),
   'git:checkout': async (id, branch, create) => { await git.checkout(store.workspace(id).path, branch, !!create); send('git-changed', id); },
   'git:push': async id => { await git.push(store.workspace(id).path); send('git-changed', id); },

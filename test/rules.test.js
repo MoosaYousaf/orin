@@ -14,8 +14,8 @@ const main = files('electron', /\.(js|mjs)$/);
 // A failure says what to do instead, because the reader is often an agent that has not read the rules.
 const none = (hits, fix) => assert.ok(!hits.length, `${fix}\n${hits.join('\n')}`);
 
-// The one main-process module that the renderer shares. It is pure: no imports.
-const SHARED = ['electron/artifacts.mjs'];
+// The main-process modules that the renderer shares. They are pure: no imports.
+const SHARED = ['electron/artifacts.mjs', 'electron/ship.mjs'];
 const PACKAGES = /^(react|react-dom|react-markdown|remark-gfm|lucide-react|mermaid|@xterm\/[\w-]+)(\/|$)/;
 function badImports(source, file) {
   const names = [/^\s*import\s*['"]([^'"\n]+)['"]/gm, /^\s*(?:import|export|\})[^'"\n]*\bfrom\s*['"]([^'"\n]+)['"]/gm, /\b(?:import|require)\(\s*['"]([^'"\n]+)['"]\s*\)/g]
@@ -26,7 +26,7 @@ function badImports(source, file) {
     return !target.startsWith('renderer/') && !SHARED.includes(target);
   });
 }
-test('rules: the renderer imports only its own files, UI packages, and the shared pure module', () => {
+test('rules: the renderer imports only its own files, UI packages, and the shared pure modules', () => {
   assert.deepEqual(badImports("import fs from 'node:fs';\nimport {\n  x\n} from '../electron/store.js';\nimport y from './a.js';\nimport { reference } from '../electron/artifacts.mjs';\nawait import('electron');", 'renderer/x.js'),
     ['node:fs', '../electron/store.js', 'electron']);
   none(offenders(renderer, badImports), 'The renderer cannot import this. Add an IPC handler in electron/main.js and use call() from renderer/store.js.');

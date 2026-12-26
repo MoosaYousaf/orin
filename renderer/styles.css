@@ -691,6 +691,22 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 
 
 .dialog { width: 400px; max-width: calc(100vw - 32px); padding: 20px; border-radius: 20px; border: 1px solid var(--border); box-shadow: var(--pop-shadow); display: grid; gap: 14px; }
+.dialog.ship { width: 640px; max-height: calc(100vh - 48px); overflow-y: auto; }
+.ship section { display: grid; gap: 8px; min-width: 0; }
+.ship h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.ship .hint { margin: 0; }
+.ship textarea { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--field); background: var(--bg); color: var(--text); font: inherit; resize: vertical; }
+.ship .ship-handoff { font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+.ship-files { max-height: 160px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.ship-files span { overflow-wrap: anywhere; }
+.ship-files em { font-style: normal; font-size: 11.5px; color: var(--warning); }
+.ship-checks { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; color: var(--text-2); }
+.ship-checks li { display: flex; align-items: center; gap: 8px; }
+.ship-checks svg { flex: none; }
+.ship-checks .ok svg { color: var(--success); }
+.ship-checks .warn svg { color: var(--warning); }
+.ship-checks .no svg { color: var(--danger); }
+.ship-hint { display: flex; align-items: center; gap: 10px; margin: 0 4px 6px; font-size: 12px; color: var(--text-3); }
 .dialog-title { display: grid; gap: 10px; font-size: 14px; font-weight: 600; }
 .dialog-message { margin: -6px 0 0; color: var(--text-2); line-height: 1.5; }
 .dialog input { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--field); background: var(--bg); color: var(--text); font: inherit; font-weight: 400; }

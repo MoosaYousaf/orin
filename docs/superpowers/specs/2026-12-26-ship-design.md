@@ -1,6 +1,6 @@
 # Ship: finish a long conversation and continue in a new one
 
-2026-12-26. Status: proposed. Backlog item B24. It replaces B23.
+2026-12-26. Status: approved and built 2026-12-26. Backlog item B24. It replaces B23.
 
 ## Problem
 
@@ -67,9 +67,10 @@ One quiet line above the message box when the context ring passes 70%, or after 
 
 | File | Change |
 |---|---|
-| `electron/ship.js` | New: the handoff prompt, the parser, the fixed parts, and the safe-to-delete check. Pure functions. |
+| `electron/ship.mjs` | New: the handoff prompt, the parser, the fixed parts, and the safe-to-delete check. Pure, shared with the renderer. |
+| `electron/shipping.js` | New: the changed files, commit and push, and the own `/ship` rule of a workspace |
 | `electron/git.js` | Commit only the selected paths, with the existing filter and hook rules |
-| `electron/main.js` | `ship:prepare`, `ship:run` |
+| `electron/main.js` | `ship:start`, `ship:run`, `ship:check`, `ship:own`, `ship:dismiss` |
 | `renderer/components/Ship.jsx` | New: the dialog |
 | `renderer/components/Composer.jsx`, `Sidebar.jsx` | `/ship`, the menu item, the suggestion line |
 

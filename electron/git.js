@@ -93,8 +93,8 @@ function parseStatus(output) {
       const fields = token.split(' ');
       const xy = fields[1];
       const file = fields.slice(token[0] === '1' ? 8 : 9).join(' ');
-      if (token[0] === '2') i++; // the next token is the original path of the rename
-      files.push({ path: file, staged: xy[0] !== '.', changed: xy[1] !== '.', untracked: false });
+      const from = token[0] === '2' && tokens[++i]; // the next token is the original path of a rename or a copy
+      files.push({ path: file, staged: xy[0] !== '.', changed: xy[1] !== '.', untracked: false, ...(from && fields[8][0] === 'R' ? { from } : {}) });
     } else if (token[0] === 'u') files.push({ path: token.split(' ').slice(10).join(' '), staged: false, changed: true, untracked: false, conflict: true });
   }
   return { branch, detached: branch === 'detached HEAD', upstream, ahead, behind, files };
@@ -147,18 +147,19 @@ async function diff(cwd, file, { staged, untracked }) {
   return (await git(top, ['diff', '--no-ext-diff', '--no-textconv', NO_SUBMODULES, ...(staged ? ['--cached'] : []), '--', file], await quiet(top))).slice(0, 200000);
 }
 
+// With its filter off, an encrypted file (git-crypt) would be staged as plain text. Refuse instead.
+async function noFiltered(top, filters, files, off) {
+  const used = files.length ? (await git(top, ['check-attr', '-z', '--stdin', 'filter'], { ...off, input: files.join('\0') + '\0' })).split('\0').filter((_, i) => i % 3 === 2) : [];
+  const name = used.find(value => filters.includes(value));
+  if (name) refuse('stage this file', `filter.${name}`);
+}
+
 async function stage(cwd, file, unstage) {
   const { top } = await inside(cwd, file);
   const { filters } = await localPrograms(top);
   const off = { env: configEnv(filtersOff(filters)) };
   if (!unstage) {
-    // With its filter off, an encrypted file (git-crypt) would be staged as plain text. Refuse instead.
-    if (filters.length) {
-      const attributes = (await git(top, ['ls-files', '-z', '-c', '-o', '--exclude-standard', '--', file], off)).split('\0').filter(Boolean);
-      const used = attributes.length ? (await git(top, ['check-attr', '-z', '--stdin', 'filter'], { ...off, input: attributes.join('\0') + '\0' })).split('\0').filter((_, i) => i % 3 === 2) : [];
-      const name = used.find(value => filters.includes(value));
-      if (name) refuse('stage this file', `filter.${name}`);
-    }
+    if (filters.length) await noFiltered(top, filters, (await git(top, ['ls-files', '-z', '-c', '-o', '--exclude-standard', '--', file], off)).split('\0').filter(Boolean), off);
     return add(top, file, off);
   }
   const hasHead = await git(top, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false);
@@ -175,6 +176,36 @@ async function commit(cwd, message, { fullHash = false } = {}) {
   // Use the ID printed by this commit, even if a concurrent checkout moves HEAD.
   if (fullHash) config.push(['core.abbrev', 'no']);
   return (await git(top, ['commit', '-m', message], { env: configEnv(config) })).trim();
+}
+
+// Commits the current content of these files only (paths from the repository root). Files that the user staged before
+// stay staged and out of the commit. Returns the full id of the commit.
+async function commitFiles(cwd, files, message) {
+  message = String(message || '').trim();
+  if (!message) throw new Error('Enter a commit message.');
+  const top = await root(cwd);
+  const { filters, signing } = await localPrograms(top);
+  if (signing.length) refuse('commit', signing[0]);
+  const env = configEnv([...filtersOff(filters), ...await submodulesOff(top), ['core.abbrev', 'no']]);
+  const status = parseStatus(await git(top, ['status', '--porcelain=v2', '-z', '-uall', NO_SUBMODULES], { env })).files;
+  const picked = [...new Set(files)].map(file => status.find(f => f.path === file) || (() => { throw new Error(`${file} has no changes now. Check the files again.`); })());
+  if (!picked.length) throw new Error('Choose a file to commit.');
+  const odd = picked.find(f => f.conflict || f.path.endsWith('/'));
+  if (odd) throw new Error(odd.conflict ? `${odd.path} has a merge conflict.` : `${odd.path} is another repository.`);
+  if (filters.length) await noFiltered(top, filters, picked.map(f => f.path), { env });
+  const list = items => ({ env, input: items.join('\0') + '\0' });
+  // Git commits a path only when the index knows it. update-index also does not start git in a submodule, as add does.
+  const fresh = picked.filter(f => f.untracked).map(f => f.path);
+  if (fresh.length) await git(top, ['update-index', '--add', '-z', '--stdin'], list(fresh));
+  try {
+    // A staged rename also removes the old path.
+    const paths = picked.flatMap(f => (f.from ? [f.path, f.from] : [f.path]));
+    const out = await git(top, ['--literal-pathspecs', 'commit', '--only', '-m', message, '--pathspec-from-file=-', '--pathspec-file-nul'], { ...list(paths), timeout: 60000 });
+    return /^\[[^\n]*? ([a-f0-9]{40}|[a-f0-9]{64})\]/.exec(out)?.[1] || (await git(top, ['rev-parse', 'HEAD'])).trim();
+  } catch (error) {
+    if (fresh.length) await git(top, ['update-index', '--force-remove', '-z', '--stdin'], list(fresh)).catch(() => {});
+    throw error;
+  }
 }
 
 async function branches(cwd) {
@@ -277,4 +308,4 @@ async function restore(cwd, checkpoint) {
   return { restored, removed };
 }
 
-module.exports = { git, inert, add, readContained, root, status, diff, stage, commit, branches, checkout, push, pull, snapshot, restore, parseStatus, githubUrl };
+module.exports = { git, inert, add, readContained, root, status, diff, stage, commit, commitFiles, branches, checkout, push, pull, snapshot, restore, parseStatus, githubUrl };

@@ -371,6 +371,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, tu
       {thread?.runId && turn ? <TurnAgents threadId={thread.id} turn={turn} /> : null}
       {message.skillTrial && thread && <SkillTrialResult trial={message.skillTrial} threadId={thread.id} busy={busy} />}
       {message.usedSkills?.length > 0 && <div className="msg-note">Used {message.usedSkills.length === 1 ? 'skill' : 'skills'} · {message.usedSkills.map(s => s.name + (s.inferred ? ' (inferred)' : '')).join(', ')}</div>}
+      {message.ship ? <div className="msg-note">This is the handoff. Choose Ship again to open it.</div> : null}
       {message.compact ? <div className="msg-note">Earlier turns are summarized. From here the model sees this summary and the turns after it.</div> : null}
       {message.notes?.map((note, i) => <div key={i} className="msg-note">{note}</div>)}
       {textOf(message) || message.duration ? <div className="msg-actions start">

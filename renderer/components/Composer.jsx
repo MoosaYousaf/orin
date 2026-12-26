@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2, X } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { modesOf } from '../labels.js';
-import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, openInSplit, focusPane } from '../store.js';
+import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, openInSplit, focusPane, shipThread } from '../store.js';
+import { isLong } from '../../electron/ship.mjs';
 import { CommandMenu, useCommands, useMenuItems, trigger, builtin, BUILTINS, optionId } from './CommandMenu.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
 import { PromptLibrary } from './PromptLibrary.jsx';
@@ -426,6 +427,12 @@ export function Composer({ thread, workspace, modelLabel }) {
       await openThread(fresh.id);
       toast('New conversation. The old one is in the sidebar.');
     }
+    if (name === 'ship') {
+      if (await call('ship:own', workspace.id)) {
+        toast('This workspace has its own /ship, so it goes to the model. For the app’s Ship, use the conversation menu.');
+        await call('run:send', thread.id, { text: '/ship' });
+      } else await shipThread(thread.id);
+    }
     if (name === 'effort' && !(preset?.efforts?.length > 1)) throw new Error('This model has no effort levels.');
     if (name === 'model' || name === 'effort' || name === 'access') signal(name);
     if (name === 'rename') { const title = args || await askText('Conversation name', thread.title); if (title) await call('thread:rename', thread.id, title); }
@@ -518,6 +525,11 @@ export function Composer({ thread, workspace, modelLabel }) {
       <CommandMenu id={`commands-${thread.id}`} open={menu} items={items} index={index} onPick={choose} onHover={setIndex} />
       {waiting ? <TaskStrip threadId={thread.id} tasks={tasks} running={running} /> : null}
       {thread.compare ? <CompareStrip thread={thread} running={running} /> : null}
+      {!running && !waiting && !thread.shipped && !thread.shipDismissed && thread.task == null && !thread.worktree && !thread.compare && !thread.automation && isLong(thread.messages) ? (
+        <div className="ship-hint"><span>This conversation is long. Ship it and continue in a new one.</span>
+          <button className="link" onClick={guard(() => shipThread(thread.id))}>Ship…</button>
+          <button className="link" onClick={guard(() => call('ship:dismiss', thread.id))}>Dismiss</button></div>
+      ) : null}
       {suggestions.length && !text && !menu ? (
         <SuggestionRow suggestions={suggestions} onPick={s => { update(s); input.current?.focus(); }} />
       ) : null}

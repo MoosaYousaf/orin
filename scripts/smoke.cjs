@@ -1599,7 +1599,7 @@ app.whenReady().then(async () => {
         // TEAM-SMOKE: the chief gives its report one task, then ends when it has the result.
         const asked = JSON.stringify(request.messages?.findLast(m => m.role === 'user')?.content || '');
         const report = asked.includes('TEAM-SMOKE') && asked.includes('## Your team') && asked.match(/\(id: ([\w-]+)\)/)?.[1];
-        const content = report ? 'I assign the work.\n\n```orin-delegate\n' + JSON.stringify([{ agent: report, task: 'Check the build.' }]) + '\n```' : asked.includes('The agents finished.') ? 'The team is done.\n\n```orin-memory\n[{"add": "A fact."}]\n```' : isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : answered ? `Answer recorded: ${answered.content}` : `Answer from ${request.model}`;
+        const content = asked.includes('Write the handoff of this conversation') ? '## Done\nThe notes are written.\n## Drift from the first request\nNone.\n## Commit message\nAdd the notes' : report ? 'I assign the work.\n\n```orin-delegate\n' + JSON.stringify([{ agent: report, task: 'Check the build.' }]) + '\n```' : asked.includes('The agents finished.') ? 'The team is done.\n\n```orin-memory\n[{"add": "A fact."}]\n```' : isDraft ? '---\nname: saved-steps\ndescription: Reuse the steps.\n---\n# Draft steps' : answered ? `Answer recorded: ${answered.content}` : `Answer from ${request.model}`;
         res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] })}\n\n`);
         res.end('data: [DONE]\n\n');
       });
@@ -1889,6 +1889,46 @@ app.whenReady().then(async () => {
       process.stdout.write('Team smoke passed: manager in the form, task to the report, result back to the chief.\n');
     } finally { manyAgents = false; }
     await keyboard(win);
+    // Ship: the model writes the handoff, the user picks a file and the text, and a new conversation holds the draft.
+    fs.writeFileSync(path.join(folder, 'ship-notes.md'), 'ship\n');
+    const shipId = await win.webContents.executeJavaScript(`(async () => {
+      const thread = await window.orin.invoke('thread:new', 'w1', { connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a', effort: '', mode: 'ask' });
+      await window.orin.invoke('run:send', thread.id, { text: 'Write the ship notes' });
+      return thread.id;
+    })()`);
+    const shipThread = `window.orin.invoke('thread', ${JSON.stringify(shipId)})`;
+    await until(win, `${shipThread}.then(t => t.messages.length === 2 && !t.live)`, 'the conversation to ship has a reply');
+    win.webContents.send('open-thread', shipId);
+    await until(win, `document.querySelector('.thread .user-bubble')?.textContent.includes('Write the ship notes') && !document.querySelector('.ship-hint')`, 'the conversation to ship opens; a short one has no suggestion');
+    await setComposer('/ship');
+    await composerKey('Enter');
+    await until(win, `document.querySelector('.dialog.ship [aria-label="Handoff"]')?.value.includes('> Write the ship notes') && document.querySelector('.ship-handoff').value.includes('The notes are written.') && !document.querySelector('.ship-handoff').value.includes('Add the notes')`, 'the handoff has the first request word for word and the text of the model');
+    if (await win.webContents.executeJavaScript(`[...document.querySelectorAll('.ship-files input')].some(i => i.checked)`)) throw new Error('Ship selected a file that the conversation did not change');
+    await clickText(win, '.ship-files label', 'ship-notes.md');
+    await until(win, `document.querySelector('.ship .field textarea').value === 'Add the notes' && document.querySelectorAll('.ship-checks li').length === 5 && [...document.querySelectorAll('.ship .check')].some(l => l.textContent.startsWith(' Publish ') && !l.querySelector('input').checked)`, 'a selected file asks for a message, and the push is off');
+    await shot(win, '11-ship');
+    await clickText(win, '.ship .btn.primary', 'Ship');
+    await until(win, `!document.querySelector('.dialog.ship') && document.querySelector('.composer textarea')?.value.includes('## Repository') && document.querySelector('.composer textarea').value.includes('Add the notes') && !document.querySelector('.thread .user-bubble')`, 'the new conversation holds the handoff and sent nothing');
+    if (gitIn('show', '--name-only', '--format=%s', 'HEAD').toString().trim().split(/\n+/).join() !== 'Add the notes,ship-notes.md') throw new Error('Ship committed something else');
+    const shippedTo = await win.webContents.executeJavaScript(`${shipThread}.then(t => t.shipped?.to)`);
+    if (!shippedTo) throw new Error('the old conversation is not marked as shipped');
+    await until(win, `window.orin.invoke('ship:check', ${JSON.stringify(shipId)}).then(r => r.checks.every(c => c.state !== 'no'))`, 'the old conversation is safe to delete');
+    // The second time, the handoff that is there opens without a new turn, also from the conversation menu.
+    win.webContents.send('open-thread', shipId);
+    await until(win, `document.querySelector('.thread .user-bubble')?.textContent.includes('Write the ship notes')`, 'the shipped conversation opens');
+    await click(win, '.thread-row.active .thread-more');
+    await clickText(win, '.menu .menu-item', 'Ship…');
+    await until(win, `!!document.querySelector('.dialog.ship')`, 'Ship opens from the menu');
+    if (await win.webContents.executeJavaScript(`${shipThread}.then(t => t.messages.length)`) !== 4) throw new Error('Ship asked the model again');
+    await clickText(win, '.ship .btn', 'Cancel');
+    // A rule for /ship in the workspace keeps the typed command for the model.
+    fs.writeFileSync(path.join(folder, 'AGENTS.md'), 'When I write `/ship`, commit.\n');
+    await setComposer('/ship');
+    await composerKey('Enter');
+    await until(win, `${shipThread}.then(t => t.messages.length === 6 && !t.live && !t.shipped) && !document.querySelector('.dialog.ship')`, 'the own /ship of a workspace goes to the model');
+    fs.rmSync(path.join(folder, 'AGENTS.md'));
+    await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(shipId)}), window.orin.invoke('thread:delete', ${JSON.stringify(shippedTo)})])`);
+    process.stdout.write('Ship smoke passed: handoff, commit of one file, new conversation, safe to delete, own /ship rule.\n');
     const copyId = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.compare?.with === ${JSON.stringify(compareIds.threadId)})?.id)`);
     if (!copyId) throw new Error('the comparison copy is not saved with its original');
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(copyId)}), window.orin.invoke('thread:delete', ${JSON.stringify(compareIds.threadId)})]).then(() => window.orin.invoke('connection:remove', ${JSON.stringify(compareIds.connectionId)}))`);

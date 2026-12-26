@@ -3,8 +3,8 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
-import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, ChevronDown, ChevronRight, Check, Search, Bot, FileDown, FileText, BookPlus } from 'lucide-react';
-import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, call, guard, askText, askConfirm, switchView, openProject, openAgents } from '../store.js';
+import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, ChevronDown, ChevronRight, Check, Search, Bot, FileDown, FileText, BookPlus, PackageCheck } from 'lucide-react';
+import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, shipThread, call, guard, askText, askConfirm, switchView, openProject, openAgents } from '../store.js';
 
 const LIMIT = 8;
 const ago = at => {
@@ -21,6 +21,8 @@ function ThreadMenu({ thread, anchor, trigger, onClose }) {
   const workspaces = useStore(s => s.app.workspaces);
   const code = workspaces.find(w => w.id === thread.workspaceId)?.kind === 'code';
   const targets = workspaces.filter(w => (w.kind === 'code') === code);
+  // Shipped: the new conversation has its first reply, so it works without this one.
+  const shipped = useStore(s => !!thread.shipped && s.app.threads.some(t => t.id === thread.shipped.to && t.messageCount > 1));
   const act = fn => guard(async () => { onClose(); await fn(); });
   return (
     <Menu anchor={anchor} trigger={trigger} onClose={onClose} label={`Options for ${thread.title}`}>
@@ -36,11 +38,12 @@ function ThreadMenu({ thread, anchor, trigger, onClose }) {
         <MenuItem icon={Columns2} onClick={act(() => openInSplit(thread.id))}>Open in split pane</MenuItem>
         <MenuItem icon={thread.pinned ? PinOff : Pin} onClick={act(() => call('thread:pin', thread.id, !thread.pinned))}>{thread.pinned ? 'Unpin' : 'Pin to top'}</MenuItem>
         <MenuItem icon={FolderInput} disabled={targets.length < 2} onClick={() => setMoving(true)}>{code ? 'Move to workspace' : 'Move to project'}</MenuItem>
+        <MenuItem icon={PackageCheck} disabled={!thread.messageCount} onClick={act(() => shipThread(thread.id))}>Ship…</MenuItem>
         <MenuItem icon={BookPlus} onClick={act(() => saveAsSkill(thread))}>Save as skill…</MenuItem>
         <MenuItem icon={FileDown} onClick={act(() => exportThread(thread, 'json'))}>Export as JSON</MenuItem>
         <MenuItem icon={FileText} onClick={act(() => exportThread(thread, 'markdown'))}>Export as Markdown</MenuItem>
         <MenuSeparator />
-        <MenuItem icon={Trash2} danger onClick={act(() => deleteThread(thread))}>Delete</MenuItem>
+        <MenuItem icon={Trash2} danger onClick={act(() => deleteThread(thread))} hint={shipped ? 'Shipped' : undefined}>Delete</MenuItem>
       </>}
     </Menu>
   );
