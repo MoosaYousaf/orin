@@ -1869,7 +1869,7 @@ app.whenReady().then(async () => {
       await click(win, '[title="Edit note"]');
       await setAgentField('.note-form textarea', 'The checkout tests need Redis 7.');
       await clickText(win, '.note-form button', 'Save note');
-      await until(win, `${noted}.then(n => n.length === 1 && n[0].text.endsWith('Redis 7.') && n[0].workspaceId === null) && ${rows}[0].textContent.includes('Redis 7.')`, 'the edit is saved');
+      await until(win, `${noted}.then(n => n.length === 1 && n[0].text.endsWith('Redis 7.') && n[0].workspaceId === null && ${rows}[0].textContent.includes('Redis 7.'))`, 'the edit is saved');
       if (await win.webContents.executeJavaScript(`!!document.querySelector('.ag-body > .check')`)) throw new Error('the community edition shows the learning switch');
       await shot(win, '10g-memory');
       await clickText(win, '.ag-tabs button', 'Routines');
@@ -1879,7 +1879,7 @@ app.whenReady().then(async () => {
       await clickText(win, '.ag-tabs button', 'Memory');
       await clickText(win, '.ag-foot button', 'Forget everything');
       await click(win, '.dialog .btn.danger');
-      await until(win, `${noted}.then(n => n.length === 0) && !!document.querySelector('.ag-body .ag-none')`, 'Forget everything deletes the notes');
+      await until(win, `${noted}.then(n => n.length === 0 && !!document.querySelector('.ag-body .ag-none'))`, 'Forget everything deletes the notes');
       process.stdout.write('Agent memory smoke passed: add, refuse a password, all workspaces, edit, read in a run, forget.\n');
       await click(win, '.view-switch [aria-label="Code"]');
       await win.webContents.executeJavaScript(`(async () => {
@@ -1927,7 +1927,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(folder, 'AGENTS.md'), 'When I write `/ship`, commit.\n');
     await setComposer('/ship');
     await composerKey('Enter');
-    await until(win, `${shipThread}.then(t => t.messages.length === 6 && !t.live && !t.shipped) && !document.querySelector('.dialog.ship')`, 'the own /ship of a workspace goes to the model');
+    await until(win, `${shipThread}.then(t => t.messages.length === 6 && !t.live && !t.shipped && !document.querySelector('.dialog.ship'))`, 'the own /ship of a workspace goes to the model');
     fs.rmSync(path.join(folder, 'AGENTS.md'));
     await win.webContents.executeJavaScript(`Promise.all([window.orin.invoke('thread:delete', ${JSON.stringify(shipId)}), window.orin.invoke('thread:delete', ${JSON.stringify(shippedTo)})])`);
     process.stdout.write('Ship smoke passed: handoff, commit of one file, new conversation, safe to delete, own /ship rule.\n');

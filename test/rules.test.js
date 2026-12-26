@@ -106,3 +106,15 @@ test('rules: a script that opens the real app does it out of sight', () => {
   assert.deepEqual(loud("require('./quiet.cjs');\nrequire('../electron/main.js');"), []);
   none(offenders(files('scripts', /\.cjs$/), loud), "Put require('./quiet.cjs'); at the top of the script.");
 });
+
+// `promise.then(…) && x` is only `x`: a promise is always true. A smoke step written like that does not wait.
+const unawaited = source => [...source.matchAll(/until\(\w+, `((?:[^`\\]|\\.)*)`/g)].filter(([, script]) => {
+  let depth = 0, top = '';
+  for (const c of script.replace(/\$\{[^}]*\}/g, 'x')) { if ('([{'.includes(c)) depth++; else if (')]}'.includes(c)) depth--; else if (!depth) top += c; }
+  return /\.then\b[^&|]*(&&|\|\|)/.test(top);
+}).map(([, script]) => script.slice(0, 100));
+test('rules: a smoke step waits for its promise', () => {
+  assert.equal(unawaited("until(win, `${a}.then(t => t.ok && t.b) && !document.querySelector('.c')`, 'x')").length, 1);
+  assert.deepEqual(unawaited("until(win, `${a}.then(t => t.ok && !document.querySelector('.c'))`, 'x')"), []);
+  none(offenders(files('scripts', /\.cjs$/), unawaited), 'Put the other condition inside the callback of .then().');
+});
