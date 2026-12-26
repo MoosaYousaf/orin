@@ -289,6 +289,7 @@ async function reviewArtifacts(win) {
   const client = win.webContents.debugger;
   const send = (method, params) => client.sendCommand(method, params);
   const original = nativeTheme.themeSource;
+  const wide = await win.webContents.executeJavaScript('innerWidth');
   try {
     for (const [width, height] of [[1440, 900], [860, 560]]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -316,6 +317,7 @@ async function reviewArtifacts(win) {
     nativeTheme.themeSource = original;
     await send('Emulation.clearDeviceMetricsOverride');
   }
+  await until(win, 'innerWidth === ' + wide, 'the window has its own width again');
 }
 
 const errors = [];
