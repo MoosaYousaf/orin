@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const { presets, modesFor, validateSettings } = require('./providers/catalog');
 const { arrangeModels } = require('./models-catalog');
 const spend = require('./spend');
+const usageLog = require('./usage-log');
 const { promptFor, unwrap } = require('./skill-drafts');
 const { SkillUsage } = require('./skill-usage');
 const { MAX_SKILL_SELECTION } = require('./drafts');
@@ -504,6 +505,7 @@ class Runner {
     const now = this.store.data.threads.find(t => t.id === threadId);
     if (now?.plannerTurn && !this.planner?.unfinished(now.runId)) this.store.update(threadId, { planner: false, plannerTurn: false });
     this.decisions.endWhere(entry => entry.threadId === threadId, 'run-ended');
+    this.recordUsage(thread, draft.turn);
     this.recordSkills(draft, message);
     const saved = message && this.store.append(threadId, { role: 'assistant', connectionId: thread.connectionId, model: thread.model, ...(draft.suggestions.length ? { suggestions: draft.suggestions } : {}), ...(startedAt ? { duration: Date.now() - startedAt } : {}), ...(draft.usage || draft.turn ? { usage: { ...(draft.usage ? { used: draft.usage.used, window: draft.usage.window || contextWindow(thread.model) } : {}), ...(draft.turn ? { turn: draft.turn } : {}) } } : {}), ...message });
     this.send('thread-changed', { threadId });
@@ -543,6 +545,7 @@ class Runner {
     if (this.runs.has(threadId)) {
       return { draft, mode: thread.mode, onSession() {}, approve: () => ({ decision: Promise.resolve('deny'), cancel() {} }), question: () => ({ decision: Promise.resolve(null), cancel() {} }),
         settle: error => {
+          this.recordUsage(thread, draft.turn);
           if (!draft.parts.length && !error) return;
           const message = { role: 'assistant', connectionId: thread.connectionId, model: thread.model, parts: draft.final(), woke, ...(error ? { error: error.message || String(error) } : {}) };
           this.recordSkills(draft, message);
@@ -592,6 +595,13 @@ class Runner {
     const usd = spend.cost(turn, this.catalog?.find(model));
     if (usd > 0) { spend.record(this.store.data, connection.id, usd); this.store.save(); }
   }
+  // Adds a turn to the usage log, also when it was stopped or failed. Only an API connection has a cost.
+  recordUsage({ connectionId, model, workspaceId }, turn) {
+    if (!turn) return;
+    const api = this.store.data.connections.find(c => c.id === connectionId);
+    usageLog.record(this.store.data, { connectionId, model, workspaceId, name: api?.name || presets[connectionId]?.name, turn, billed: !!api, usd: api ? spend.cost(turn, this.catalog?.find(model)) : null });
+    this.store.save();
+  }
   // A user-requested, isolated turn. No conversation, connector, or planner session is resumed.
   async draftSkill(threadId, messageId) {
     const thread = this.store.thread(threadId);
@@ -620,7 +630,7 @@ class Runner {
       }
       signal.throwIfAborted();
       return unwrap(draft.parts.filter(p => p.type === 'text').map(p => p.text).join('\n'));
-    } finally { this.helpers.delete(controller); }
+    } finally { this.recordUsage({ ...thread, model }, draft.turn); this.helpers.delete(controller); }
   }
 
   // One extra request (Haiku on Claude, else the same model); CLIs run once without a session or tools. A failure only means no suggestions.

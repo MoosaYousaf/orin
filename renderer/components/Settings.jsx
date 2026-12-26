@@ -2,9 +2,10 @@ import { AdvancedSkills } from './Skills.jsx';
 import { Component, useEffect, useRef, useState } from 'react';
 import { useModal } from '../focus.js';
 import { settingsPages } from '../extensions/index.js';
-import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, LogOut, BookOpen } from 'lucide-react';
+import { X, Plus, RefreshCw, Trash2, ExternalLink, Plug, Cpu, SlidersHorizontal, Pencil, Terminal, LogIn, LogOut, BookOpen, ChartColumn } from 'lucide-react';
 import { useStore, setUi, call, guard, toast, askConfirm, errorText } from '../store.js';
 import { routeIcon } from './ModelPicker.jsx';
+import { UsagePane } from './Usage.jsx';
 import { LocalModels } from './LocalModels.jsx';
 import { CliUpdate } from './CliUpdate.jsx';
 import { CliForm } from './CliForm.jsx';
@@ -16,6 +17,7 @@ import { Select } from './Select.jsx';
 const sections = [
   { id: 'subscriptions', label: 'Subscriptions', icon: Terminal },
   { id: 'models', label: 'Models', icon: Cpu },
+  { id: 'usage', label: 'Usage', icon: ChartColumn },
   { id: 'connectors', label: 'Connectors', icon: Plug },
   { id: 'skills', label: 'Skills', icon: BookOpen },
   { id: 'general', label: 'General', icon: SlidersHorizontal }
@@ -467,7 +469,7 @@ export default function Settings() {
         </nav>
         <div className="settings-body">
           <button className="icon-btn settings-close" title="Close (Esc)" aria-label="Close Settings" onClick={close}><X size={16} /></button>
-          {Page ? <ExtensionPage key={section}><Page /></ExtensionPage> : section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
+          {Page ? <ExtensionPage key={section}><Page /></ExtensionPage> : section === 'skills' ? <SkillSettings /> : section === 'connectors' ? <ConnectorsPane /> : section === 'general' ? <GeneralPane /> : section === 'usage' ? <UsagePane /> : section === 'subscriptions' ? <SubscriptionsPane /> : <ModelsPane />}
         </div>
       </div>
     </div>

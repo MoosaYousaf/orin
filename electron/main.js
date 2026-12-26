@@ -51,6 +51,7 @@ const hf = require('./hf');
 const { Engine, toolPath } = require('./llama');
 const { Terminal } = require('./terminal');
 const { startExtensions } = require('./extensions');
+const usageLog = require('./usage-log');
 const { PendingDecisions } = require('./pending-decisions');
 const { AutomationStore, FREE: FREE_LIMITS } = require('./automation/store');
 const { ExecutionLog } = require('./automation/executions');
@@ -1051,6 +1052,8 @@ const handlers = {
   'overseer:candidates': () => runner.overseerCandidates({ all: true }).map(({ id, on, label, tier, route }) => ({ id, on, label, tier, route })),
   // The @ menu: the agents and models of this workspace. The instructions of an agent stay in main.
   'mentions:targets': workspaceId => runner.targets(workspaceId).map(({ ref, kind, name, label, connectionId, mode }) => ({ ref, kind, name, label, connectionId, readOnly: mode === 'read' })),
+  // Only the current month: the older days are for the official edition, through the extension host.
+  'usage:month': () => usageLog.month(store.data),
   'limits:get': (connectionId, force) => { const cli = cliOf(connectionId); return cli ? limits.get(cli, { force: !!force }) : null; },
   'update:check': () => checkUpdate(),
   'update:open': () => { if (update?.url && /^https:\/\/github\.com\//.test(update.url)) return shell.openExternal(update.url); },
@@ -1301,6 +1304,8 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(ownSession(event)); });
   extensions = startExtensions({ ipcMain, assertSender, changed: () => { changed(); send('automation-changed', {}); },
     host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url),
+      usage: () => ({ rows: usageLog.history(store.data), workspaces: store.data.workspaces.map(({ id, name }) => ({ id, name })),
+        connections: runner.connections().map(({ id, name, kind }) => ({ id, name, kind })) }),
       activity: () => ({
         automation: automationView(), runs: planner.list(), directory: automationDir,
         pending: decisions.snapshot().map(({ threadId, questions, expiresAt }) => ({ threadId, question: !!questions, expiresAt })),

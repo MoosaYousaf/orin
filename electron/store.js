@@ -3,9 +3,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { writeJson } = require('./atomic');
+const usageLog = require('./usage-log');
 
 const VERSION = 2;
-const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], clis: [], mcpServers: [], modelCache: {}, newModels: {}, spend: {}, preferences: { theme: 'dark', overseer: { allowUnknownUsage: false, exclude: [], include: [] }, suggestReplies: false, autoConnect: true, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
+const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], clis: [], mcpServers: [], modelCache: {}, newModels: {}, spend: {}, usage: {}, preferences: { theme: 'dark', overseer: { allowUnknownUsage: false, exclude: [], include: [] }, suggestReplies: false, autoConnect: true, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
 
 // Fills in fields added after a file was written. Workspaces from before Chat and Projects are code folders;
 // main marks the general Chats folder at startup.
@@ -18,7 +19,8 @@ function migrate(loaded) {
   // so those conversations keep their current model.
   const threads = (loaded.threads || []).map(({ overseer, route, ...t }) => t);
   const { router, ...overseerPrefs } = preferences.overseer || {};
-  return { ...empty(), ...loaded, threads, workspaces: (loaded.workspaces || []).map(w => ({ kind: 'code', ...w })), preferences: { ...empty().preferences, ...preferences, overseer: { ...empty().preferences.overseer, ...overseerPrefs } } };
+  const usage = loaded.usage || usageLog.backfill(threads, loaded.connections || []);
+  return { ...empty(), ...loaded, usage, threads, workspaces: (loaded.workspaces || []).map(w => ({ kind: 'code', ...w })), preferences: { ...empty().preferences, ...preferences, overseer: { ...empty().preferences.overseer, ...overseerPrefs } } };
 }
 
 class Store {
@@ -50,9 +52,9 @@ class Store {
     this.timer = null;
     writeJson(this.file, this.data);
   }
-  // Thread list without message bodies; the renderer loads one thread at a time.
+  // Thread list without message bodies; the renderer loads one thread at a time. The usage log has its own action.
   summary() {
-    const { threads, modelCache, ...rest } = this.data;
+    const { threads, modelCache, usage, ...rest } = this.data;
     return { ...rest, threads: threads.map(({ messages, ...t }) => ({ ...t, messageCount: messages.length })) };
   }
   workspace(id) {

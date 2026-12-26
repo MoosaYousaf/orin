@@ -26,6 +26,7 @@ The context supports these registrations during startup only.
 | `resource(key, count)` | Bind one synchronous authoritative count to a limited resource. |
 | `action(id, requirement, handle)` | Register one operation as `extension:<id>`. Use a known capability, resource or explicit `free` requirement. |
 | `activity()` | Read current automation, planner runs, pending decision metadata and thread summaries in main with live advanced orchestration access. The reply lookup returns saved assistant parts only. Never return the raw snapshot to IPC. |
+| `usage()` | Read the daily usage rows, with workspace and connection names, in main with live historical analytics access. |
 | `settingsPage(id)` | Enable a matching, bundled Settings destination. |
 | `invoke(id, ...args)` | Dispatch an operation internally after setup using the same policy as IPC. |
 | `secrets.get(key)`, `secrets.has(key)`, `secrets.set(key, value)` | Keep the module's own values encrypted through the Keychain. `get` returns null for a value that the Keychain cannot unlock, and `has` still returns true. Main stores each one as `extension:<key>`; other saved keys are out of reach. |

@@ -62,7 +62,7 @@ fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.s
   mcpServers: [{ id: 'notes', name: 'Notes', transport: 'stdio', command: 'node', args: [path.join(__dirname, '../test/fixtures/notes-server.cjs')], url: '', oauth: false, enabled: false }], modelCache: {}, preferences: { theme: 'system', systemPrompt: '', lastModel: null },
   threads: [{ id: 't-eng', workspaceId: 'w1', title: 'Task 1: Hidden engineer work', connectionId: 'codex', model: '', effort: '', mode: 'auto', sessionId: null, replay: false, createdAt: now - 120000, updatedAt: now - 120000, runId: 'r0', task: 1, messages: [] }, { id: 't1', workspaceId: 'w1', title: 'Parse the release notes', connectionId: 'claude-code', model: 'claude-opus-5-5', effort: 'high', mode: 'auto', sessionId: null, replay: false, createdAt: now, updatedAt: now, messages: [
     { id: 'm1', at: now, role: 'user', parts: [text('Find every breaking change in CHANGELOG.md and summarize them.')] },
-    { id: 'm2', at: now, role: 'assistant', connectionId: 'claude-code', model: 'claude-opus-5-5', usage: { used: 45200, window: 1000000 }, suggestions: ['Show the migration steps', 'Check the 1.x releases too'], parts: [
+    { id: 'm2', at: now, role: 'assistant', connectionId: 'claude-code', model: 'claude-opus-5-5', usage: { used: 45200, window: 1000000, turn: { input: 1200, cached: 44000, output: 900 } }, suggestions: ['Show the migration steps', 'Check the 1.x releases too'], parts: [
       { type: 'thinking', text: 'Read the changelog first, then group the entries by version.' },
       { type: 'tool', id: 'a', name: 'Read', input: { file_path: 'CHANGELOG.md' }, output: '## 2.0.0\n- Removed the legacy API', status: 'done' },
       { type: 'tool', id: 'b', name: 'Bash', input: { command: 'git log --oneline -5' }, output: 'fatal: not a git repository', status: 'error' },
@@ -1202,6 +1202,9 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Subscriptions' && document.querySelectorAll('.sub-card').length >= 1 && [...document.querySelectorAll('.settings-body h3')].some(h => ['Ready', 'Not installed'].includes(h.textContent))`, 'the Subscriptions page lists the CLIs by state');
     await until(win, `['Codex', 'Claude Code', 'Antigravity'].every(name => [...document.querySelectorAll('.sub-card')].some(card => card.querySelector('strong')?.textContent === name && [...card.querySelectorAll('button')].some(button => button.textContent.includes('Update to latest'))))`, 'Codex, Claude Code, and Antigravity offer CLI updates');
     await shot(win, '3c-subscriptions');
+    await clickText(win, '.settings-nav button', 'Usage');
+    await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Usage' && [...document.querySelectorAll('.usage-table tbody tr')].some(row => row.querySelector('strong')?.textContent === 'claude-opus-5-5' && [...row.querySelectorAll('td')].map(cell => cell.textContent).join() === '1,1,200,44K,900,In your plan')`, 'the Usage page lists the totals of the saved reply');
+    await shot(win, '3d-usage');
     await clickText(win, '.settings-nav button', 'Models');
     await until(win, `!!document.querySelector('.settings .row')`, 'the Models page opens again');
     await clickText(win, '.settings .btn', 'Add a provider');

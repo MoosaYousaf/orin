@@ -53,7 +53,12 @@ function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdit
       if (controller.signal.aborted || !policy?.snapshot().capabilities.advancedOrchestration || !host?.activity) throw new Error('Agent activity unavailable.');
       return host.activity();
     }
-    const result = extension.register(Object.freeze({ ...entries.api, activity, ...hostServices(host, controller.signal), invoke, changed, signal: controller.signal }));
+    // The usage of every saved day. Free has the current month in Settings.
+    function usage() {
+      if (controller.signal.aborted || !policy?.snapshot().capabilities.historicalAnalytics || !host?.usage) throw new Error('Usage history unavailable.');
+      return host.usage();
+    }
+    const result = extension.register(Object.freeze({ ...entries.api, activity, usage, ...hostServices(host, controller.signal), invoke, changed, signal: controller.signal }));
     if (result?.then) {
       Promise.resolve(result).catch(() => {});
       throw new Error('Extension registration must be synchronous.');
