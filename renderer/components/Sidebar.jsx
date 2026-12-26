@@ -128,10 +128,11 @@ function useGroupOpen(id) {
   };
   return [open, change];
 }
-// The arrow of a group. With a name inside it, the whole name opens and closes the group.
+// The arrow of a group shows only while the pointer or the keyboard is in the group. With a name before it, the whole
+// name opens and closes the group.
 const GroupToggle = ({ name, open, onToggle, children }) => (
   <button className={`ws-toggle ${children ? 'named' : ''}`} aria-expanded={open} aria-label={children ? undefined : `Conversations in ${name}`} title={open ? 'Close' : 'Open'} onClick={() => onToggle(!open)}>
-    {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{children}
+    {children}{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
   </button>
 );
 // A closed group still shows how many conversations it has and that one of them runs.
@@ -157,7 +158,7 @@ function Workspace({ workspace, threads, groups }) {
       <div className="ws-head" role="group" aria-label={workspace.name} tabIndex={0} title="Drag to move this group. Alt+Up or Alt+Down moves it from the keyboard." aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
         onKeyDown={e => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === e.currentTarget) { e.preventDefault(); reorderGroups(groups, workspace.id, groupIndex + (e.key === 'ArrowUp' ? -1 : 1)); } }}>
         {project
-          ? <><GroupToggle name={workspace.name} open={open} onToggle={setOpen} /><button className="ws-name link" title="Open project" onClick={() => openProject(workspace.id)}>{workspace.name}</button></>
+          ? <><button className="ws-name link" title="Open project" onClick={() => openProject(workspace.id)}>{workspace.name}</button><GroupToggle name={workspace.name} open={open} onToggle={setOpen} /></>
           : <GroupToggle name={workspace.name} open={open} onToggle={setOpen}><span className="ws-name" title={workspace.path}>{workspace.name}</span></GroupToggle>}
         {open ? null : <GroupNote count={threads.length} live={threads.some(t => running.includes(t.id))} />}
         <span className="ws-actions">
@@ -260,10 +261,7 @@ export function Sidebar() {
       {view === 'chat' ? <>
         <button className="side-action new-chat" aria-keyshortcuts="Meta+N" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>
         <button className="side-action" onClick={newProject}><Plus size={15} /> New Project</button>
-      </> : <>
-        <button className="side-action new-chat" aria-keyshortcuts="Meta+N" onClick={guard(() => newThread())}><Plus size={15} /> New conversation <kbd>⌘N</kbd></button>
-        <button className="side-action" onClick={newWorkspace}><Plus size={15} /> New Workspace</button>
-      </>}
+      </> : <button className="side-action" onClick={newWorkspace}><Plus size={15} /> New Workspace</button>}
       <label className="side-search">
         <Search size={14} />
         <input value={query} placeholder="Search conversations" aria-label="Search conversations" spellCheck={false}

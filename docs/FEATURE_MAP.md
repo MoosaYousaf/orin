@@ -38,12 +38,12 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Feature | Open it | Selector | UI | Main | Test |
 | --- | --- | --- | --- | --- | --- |
 | Chat, Code, and Agents buttons (icons) | Top of the sidebar | `.view-switch [aria-label="Chat"]`, `[aria-label="Code"]`, `[aria-label="Agents"]` | `renderer/components/Sidebar.jsx` | `electron/store.js` | `scripts/smoke.cjs` |
-| New conversation | Button, or ⌘N | `.new-chat` | `renderer/store.js` | `electron/main.js` | `test/pane-routing.test.js` |
-| New project, new workspace | Below New chat | `.side-action` text "New Project", text "New Workspace" | `renderer/components/Sidebar.jsx` | `electron/projects.js` | `test/core.test.js` |
+| New conversation | ⌘N, or + at a workspace (Code); New chat (Chat) | `.ws-actions [title="New conversation here"]`, `.new-chat` | `renderer/store.js` | `electron/main.js` | `test/pane-routing.test.js` |
+| New project, new workspace | Top of the sidebar | `.side-action` text "New Project", text "New Workspace" | `renderer/components/Sidebar.jsx` | `electron/projects.js` | `test/core.test.js` |
 | Search conversations | ⌘K | `.side-search input` | `renderer/components/Sidebar.jsx` | `electron/search.js` | `test/search.test.js` |
 | Conversation list | Click a title | `.thread-row .thread-title` | `renderer/components/Sidebar.jsx` | `electron/store.js` | `scripts/smoke.cjs` |
 | Rename, pin, move, export, delete | Options button of a row | `.thread-more`, then `.menu .menu-item` text "Export as JSON" | `renderer/components/Menu.jsx` | `electron/transfer.js` | `test/transfer.test.js` |
-| Open or close a workspace, project, or Pinned | Arrow at the group name | `.ws-head .ws-toggle` | `renderer/components/Sidebar.jsx` | none | `scripts/smoke.cjs` |
+| Open or close a workspace, project, or Pinned | Point at the group, then click its name or arrow | `.ws-head .ws-toggle` | `renderer/components/Sidebar.jsx` | none | `scripts/smoke.cjs` |
 | Drag to reorder | Drag a row or a group header | `.ws-head`, `.thread-row` | `renderer/sortable.js` | `electron/store.js` | `scripts/smoke.cjs` |
 
 ## Pages

@@ -152,14 +152,16 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .ws-head:has(.ws-toggle):hover { background: var(--hover); }
 .ws-head:has(.ws-toggle):hover .ws-name { color: var(--text); }
 .ws-toggle { flex: none; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 3px; border-radius: 5px; color: var(--text-3); }
-.ws-toggle.named { flex: 1; min-width: 0; text-align: left; }
-.ws-toggle svg { flex: none; }
+.ws-toggle.named { flex: 1; min-width: 0; padding: 0 6px; text-align: left; }
+.ws-toggle svg { flex: none; opacity: 0; transition: opacity .12s; }
+.ws:is(:hover, :has(:focus-visible)) .ws-toggle svg { opacity: 1; }
+.ws-toggle .ws-name, .ws-name.link { flex: 0 1 auto; }
 .ws-toggle:not(.named):hover { background: var(--selected); color: var(--text); }
 .ws-head > .ws-name:only-child { padding-left: 6px; }
 .ws-note { position: absolute; right: 10px; display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .ws-head:has(.ws-actions):is(:hover, :focus-within) .ws-note { display: none; }
 .ws-name { flex: 1; font-size: 11px; font-weight: 650; color: var(--text-3); text-transform: uppercase; letter-spacing: .07em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-actions { display: flex; opacity: 0; transition: opacity .12s; }
+.ws-actions { display: flex; margin-left: auto; opacity: 0; transition: opacity .12s; }
 .ws:hover .ws-actions, .ws-actions:focus-within { opacity: 1; }
 .thread-row { width: 100%; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 10px; text-align: left; color: var(--text-2); }
 .thread-row:hover { background: var(--hover); color: var(--text); }
@@ -674,7 +676,7 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 
 .view-switch { display: flex; margin: 0 10px 10px; }
 .view-switch button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.ws-name.link { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.ws-name.link { background: none; border: 0; padding: 0 0 0 6px; text-align: left; cursor: pointer; }
 .ws-name.link:hover { color: var(--text); text-decoration: underline; }
 .column.project { padding-top: 28px; }
 .project-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }

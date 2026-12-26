@@ -344,7 +344,7 @@ app.whenReady().then(async () => {
     // The home page is plain. The side panel holds no second way to Skills, Terminal, or Agents; the top right has the tools.
     await until(win, `getComputedStyle(document.querySelector('.home').closest('.thread')).backgroundImage === 'none' && getComputedStyle(document.querySelector('.sidebar')).backgroundImage === 'none'`, 'the home page and the side panel are plain');
     await until(win, `[...document.querySelectorAll('.sidebar-foot .foot-btn')].map(b => b.textContent.trim()).join() === 'Settings' && !!document.querySelector('.top-actions [title="Skills"]') && !!document.querySelector('.top-actions [title="Terminal (tmux)"]')`, 'Skills and Terminal are only at the top right, and the side panel ends with Settings only');
-    await until(win, `(() => { const [a, b] = [...document.querySelectorAll('.side-action')].map(el => getComputedStyle(el)); return ['backgroundColor', 'borderTopWidth', 'color', 'fontWeight', 'height'].every(k => a[k] === b[k]) && getComputedStyle(document.querySelector('.new-chat kbd')).opacity === '0'; })()`, 'New conversation looks like New Workspace and hides its shortcut');
+    await until(win, `[...document.querySelectorAll('.side-action')].map(b => b.textContent.trim()).join() === 'New Workspace' && document.querySelectorAll('.ws-actions [title="New conversation here"]').length === document.querySelectorAll('.ws[data-ws]').length`, 'in Code, each workspace has its own new conversation button, and there is no second one');
     // The Model Library has no side panel button: Settings → Models opens it.
     await clickText(win, '.sidebar-foot .foot-btn', 'Settings');
     await clickText(win, '.settings .btn', 'Find models in the Model Library');
@@ -1098,7 +1098,7 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.run-review.open .run-command.failed code')?.textContent === 'git log --oneline -5'`, 'the review line lists the failed command');
     await shot(win, '2b-review');
     await win.webContents.executeJavaScript(`document.querySelector('.run-review.open button').click()`);
-    await click(win, '.new-chat');
+    await click(win, '.ws-actions [title="New conversation here"]');
     await until(win, `!!document.querySelector('.composer textarea')`, 'composer renders');
     await click(win, '.chip[title="Choose a model"]');
     await until(win, `document.querySelectorAll('.picker-pop .pick-family .logo').length > 1 && document.querySelectorAll('.picker-pop .pick-group').length === 1 && document.querySelector('.picker-pop .pick-family[aria-pressed="true"]').getAttribute('aria-label') === document.querySelector('.picker-pop .pick-group-name').textContent`, 'model picker opens on the provider of the conversation');
@@ -1283,6 +1283,7 @@ app.whenReady().then(async () => {
     const codeThread = await win.webContents.executeJavaScript(`document.querySelector('.crumb-title')?.textContent`);
     await click(win, '.view-switch [aria-label="Chat"]');
     await until(win, `[...document.querySelectorAll('.ws-name')].some(e => e.textContent === 'Chats') && document.querySelector('.new-chat').textContent.includes('New chat')`, 'chat view lists Chats');
+    await until(win, `(() => { const [a, b] = [...document.querySelectorAll('.side-action')].map(el => getComputedStyle(el)); return ['backgroundColor', 'borderTopWidth', 'color', 'fontWeight', 'height'].every(k => a[k] === b[k]) && getComputedStyle(document.querySelector('.new-chat kbd')).opacity === '0'; })()`, 'New chat looks like New Project and hides its shortcut');
     await clickText(win, '.side-action', 'New Project');
     await until(win, `!!document.querySelector('.dialog input')`, 'project name dialog opens');
     await win.webContents.executeJavaScript(`(() => { const i = document.querySelector('.dialog input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Launch plan'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -1301,6 +1302,15 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.crumb-title')?.textContent === ${JSON.stringify(codeThread)}`, 'the Code tab opens its last conversation again');
     // A workspace opens and closes with the arrow at its name, and stays closed when the list is drawn again.
     const orinGroup = `[...document.querySelectorAll('.ws')].find(w => w.querySelector('.ws-name')?.textContent === 'orin')`;
+    // The arrow shows only while the pointer is in the group.
+    const arrow = `${orinGroup}.querySelector('.ws-toggle svg')`;
+    const point = selector => win.webContents.executeJavaScript(`(() => { document.activeElement?.blur(); const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`).then(at => win.webContents.sendInputEvent({ type: 'mouseMove', ...at }));
+    await point('.composer textarea');
+    await until(win, `getComputedStyle(${arrow}).opacity === '0'`, 'the arrow of a workspace is hidden');
+    await shot(win, '1i-workspace-plain');
+    await point('.ws[data-ws] .thread-row');
+    await until(win, `getComputedStyle(${arrow}).opacity === '1'`, 'the arrow shows while the pointer is in the workspace');
+    await shot(win, '1i-workspace-hover');
     await clickText(win, '.ws-toggle', 'orin');
     await until(win, `${orinGroup} && !${orinGroup}.querySelector('.thread-row') && ${orinGroup}.querySelector('.ws-toggle').getAttribute('aria-expanded') === 'false' && Number(${orinGroup}.querySelector('.ws-note').textContent) > 0`, 'the arrow closes a workspace and shows how many conversations it has');
     await shot(win, '1i-workspace-closed');
