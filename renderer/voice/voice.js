@@ -10,7 +10,8 @@ const join = (text, words) => (!words ? text : text && !/\s$/.test(text) ? `${te
 
 window.orin.on('voice', event => {
   const { state, threadId } = getState().voice;
-  if (state !== 'listening' && state !== 'transcribing') return;
+  // The first words can arrive before the answer to voice:start, while the state is still 'starting'.
+  if (state === 'idle') return;
   if (event.type === 'level') setVoice({ level: event.value });
   if (event.type === 'partial') applyWords(threadId, event.text);
 });

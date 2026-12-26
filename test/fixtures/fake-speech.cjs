@@ -5,9 +5,8 @@ const out = o => process.stdout.write(JSON.stringify(o) + '\n');
 if (mode === 'abort') process.kill(process.pid, 'SIGABRT');
 else if (mode === 'deny') { out({ type: 'error', message: 'Orchestaff cannot use speech recognition.' }); process.exit(1); }
 else {
-  out({ type: 'ready', locale: process.argv[2] });
-  out({ type: 'level', value: 0.4 });
-  out({ type: 'partial', text: `hello from ${process.argv[2]}` });
+  // One write: the first words reach the app before the answer that the microphone is on.
+  process.stdout.write([{ type: 'ready', locale: process.argv[2] }, { type: 'level', value: 0.4 }, { type: 'partial', text: `hello from ${process.argv[2]}` }].map(o => JSON.stringify(o) + '\n').join(''));
   let input = '';
   process.stdin.on('data', chunk => {
     input += chunk;
