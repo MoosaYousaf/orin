@@ -67,6 +67,8 @@ const validators = {
       instructions: text(raw.instructions, 20000, 'instructions'),
       // The agent this one reports to (team.js).
       ...(raw.managerId ? { managerId: id(raw.managerId, 'manager') } : {}),
+      // Off: its runs read its notes and write none (memory.js).
+      ...(raw.learn === false ? { learn: false } : {}),
       active: flag(raw.active), createdAt: time(raw.createdAt), updatedAt: time(raw.updatedAt), ...detached(raw)
     };
   },

@@ -5,6 +5,7 @@ const { writeJson } = require('../atomic');
 const { isDeepStrictEqual } = require('node:util');
 const { VERSION, KINDS, FORMAT, EXPORT_FORMAT, validate, needsScheduler } = require('./schema');
 const { checkManagers } = require('./team');
+const memory = require('./memory');
 
 // Agents, routines, and workflows in Application Support/Orin/Automation, one versioned file per collection, apart
 // from orin-data.json (no change to conversation storage). Rules:
@@ -12,7 +13,7 @@ const { checkManagers } = require('./team');
 // - A record that fails validation is kept unchanged in the file's "invalid" list, never deleted.
 // - A file from a newer format version is not changed: that collection is read only here.
 // - Plan limits never delete or change a record. Records past a Free limit are "held": kept, but not run.
-// - A removed workspace leaves its records in place without the reference, and turns their routines off.
+// - A removed workspace leaves its records in place without the reference, and turns their routines off. Notes about it go.
 
 const LIMITS = {
   agents: { key: 'activeAgents', on: r => r.active, label: n => `${n} active agent${n === 1 ? '' : 's'}` },
@@ -20,7 +21,6 @@ const LIMITS = {
   workflows: { key: 'savedWorkflows', on: () => true, label: n => `${n} saved workflow${n === 1 ? '' : 's'}` }
 };
 const FREE = { activeAgents: 1, activeRoutines: 1, savedWorkflows: 1 };
-const MEMORY_MAX = 100000;
 const copy = value => structuredClone(value);
 const oldestFirst = (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id);
 
@@ -198,6 +198,13 @@ class AutomationStore {
       });
       if (changed) this.save(kind, items);
     }
+    // Notes about a workspace go with it, like its conversations.
+    for (const { id } of this.data.agents) {
+      try {
+        const book = this.memoryBook(id), notes = book.notes.filter(n => n.workspaceId !== workspaceId);
+        if (notes.length < book.notes.length) this.saveBook(id, { ...book, notes });
+      } catch (error) { this.warnings.push(`The notes of an agent still name a removed workspace. ${error.message}`); }
+    }
     return count;
   }
 
@@ -246,19 +253,47 @@ class AutomationStore {
     return { agents: agents.length, routines: routines.length, workflows: workflows.length };
   }
 
-  // Notes an agent keeps between runs: plain text, at most 100,000 characters, only for an existing agent.
+  // The notes of an agent (memory.js), one file for each agent. A damaged file is kept as <file>.corrupt-<time>.
   memoryFile(agentId) { return path.join(this.dir, 'memory', `${agentId}.json`); }
-  readMemory(agentId) {
+  memoryBook(agentId) {
     if (!this.data.agents.some(a => a.id === agentId)) throw new Error('Not found.');
+    const file = this.memoryFile(agentId);
+    let raw, saved;
+    try { raw = fs.readFileSync(file, 'utf8'); }
+    catch (error) { if (error.code === 'ENOENT') return memory.open(null); throw new Error(`The notes could not be read (${error.code || 'error'}).`); }
     try {
-      const saved = JSON.parse(fs.readFileSync(this.memoryFile(agentId), 'utf8'));
-      return typeof saved?.text === 'string' ? saved.text : '';
-    } catch { return ''; }
+      saved = JSON.parse(raw);
+      if (saved?.format !== memory.FORMAT || !Number.isSafeInteger(saved.version)) throw new Error('shape');
+    } catch {
+      const backup = `${file}.corrupt-${this.now()}`;
+      fs.renameSync(file, backup);
+      this.warnings.push(`The notes of an agent could not be read. A recovery copy is at ${backup}.`);
+      return memory.open(null);
+    }
+    if (saved.version > VERSION) throw new Error('The notes were saved by a newer version of Orchestaff.');
+    return memory.open(saved);
   }
-  writeMemory(agentId, text) {
-    if (!this.data.agents.some(a => a.id === agentId)) throw new Error('Not found.');
-    if (typeof text !== 'string' || text.length > MEMORY_MAX) throw new Error('Agent memory is text of at most 100,000 characters.');
-    writeJson(this.memoryFile(agentId), { format: 'orin-agent-memory', version: VERSION, text, updatedAt: this.now() });
+  saveBook(agentId, { next, notes }) {
+    writeJson(this.memoryFile(agentId), { format: memory.FORMAT, version: VERSION, next, notes, updatedAt: this.now() });
+  }
+  notes(agentId) { return this.memoryBook(agentId).notes; }
+  // The user's change.
+  saveNote(agentId, input) {
+    const book = this.memoryBook(agentId);
+    if (input?.workspaceId && !this.workspaceExists(input.workspaceId)) throw new Error('That workspace does not exist.');
+    this.saveBook(agentId, memory.edit(book, input, this.now()));
+  }
+  // The changes of a completed run. Read and written in one step, so two runs that end together keep both.
+  learn(agentId, changes, { workspaceId, executionId }) {
+    if (!workspaceId || !this.workspaceExists(workspaceId)) throw new Error('That workspace does not exist.');
+    const { book, added, removed } = memory.learn(this.memoryBook(agentId), changes, { workspaceId, executionId, at: this.now() });
+    if (added || removed) this.saveBook(agentId, book);
+    return { added, removed };
+  }
+  // The notes for a prompt. Notes that cannot be read never stop the work.
+  notesPrompt(agentId, workspaceId) {
+    try { return memory.prompt(this.notes(agentId), workspaceId); }
+    catch (error) { console.warn('The notes of an agent were left out:', error.message); return ''; }
   }
 }
 

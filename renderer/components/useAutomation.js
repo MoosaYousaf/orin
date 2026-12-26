@@ -29,6 +29,13 @@ export const stateText = run => (run.checking ? 'Checking' : STATES[run.state]);
 // A run that a person has to look at. Paused work with a time goes on by itself.
 export const needsYou = run => run.state === 'waiting' || (run.state === 'paused' && !run.resumeAt);
 export const agentOf = (run, state) => run.agentId || run.delegation?.agentId || state.routines.find(r => r.id === run.source.id)?.agentId || null;
+// What a run did with the notes of its agent, or ''.
+export function notesText(notes) {
+  if (!notes) return '';
+  if (notes.problem) return `Notes not saved: ${notes.problem}`;
+  const say = (n, verb) => n && `${n} ${n === 1 ? 'note' : 'notes'} ${verb}`;
+  return [say(notes.added, 'saved'), say(notes.removed, 'removed')].filter(Boolean).join(', ');
+}
 export const when = at => new Date(at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 // Managers first, each followed by its reports: [agent, level]. A damaged chain still lists every agent once.

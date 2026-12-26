@@ -18,7 +18,7 @@ export function ProjectView({ projectId }) {
   const save = guard(() => instructions !== project.instructions && call('project:update', projectId, { instructions }));
   const rename = guard(async () => { const name = await askText('Project name', project.name); if (name !== null) await call('project:update', projectId, { name }); });
   const remove = guard(async () => {
-    if (!await askConfirm({ title: `Delete “${project.name}”?`, message: `Its ${chats.length} chats and ${files.length} documents are deleted. You cannot undo this.`, confirmLabel: 'Delete project', danger: true })) return;
+    if (!await askConfirm({ title: `Delete “${project.name}”?`, message: `Its ${chats.length} chats and ${files.length} documents are deleted, and the agent notes about it. You cannot undo this.`, confirmLabel: 'Delete project', danger: true })) return;
     await call('workspace:remove', projectId);
     setUi({ projectId: null });
   });

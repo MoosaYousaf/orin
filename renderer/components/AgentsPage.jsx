@@ -4,6 +4,7 @@ import { PanelLeftOpen, Plus, Search, Trash2, Users } from 'lucide-react';
 import { askConfirm, call, openAgents, setUi, useStore } from '../store.js';
 import { AgentForm } from './Agents.jsx';
 import { Mark } from './Mark.jsx';
+import { Memory } from './Memory.jsx';
 import { ProviderLogo } from './ProviderLogo.jsx';
 import { Routines, Runs } from './Routines.jsx';
 import { Select } from './Select.jsx';
@@ -54,7 +55,7 @@ export default function AgentsPage() {
   const agents = state?.agents || [];
   const pick = ['all', 'new'].includes(chosen) || (chosen === 'overseer' && official) || agents.some(a => a.id === chosen) ? chosen : 'all';
   const agent = agents.find(a => a.id === pick) || null;
-  const tab = agent || part !== 'profile' ? part : 'runs';
+  const tab = agent || !['profile', 'memory'].includes(part) ? part : 'runs';
   const linkOf = a => connections.find(c => c.id === a.connectionId);
   const logoOf = a => (linkOf(a) ? <ProviderLogo connection={linkOf(a)} size={18} /> : <Users size={16} />);
   const readOnly = !!state?.readOnly.includes('agents');
@@ -84,7 +85,7 @@ export default function AgentsPage() {
   const manager = agent && agents.find(a => a.id === agent.managerId);
   const facts = agent && [linkOf(agent)?.name || 'Connection unavailable', agent.model || 'Default model', [...(modes.cli || []), ...(modes.api || [])].find(m => m.id === agent.mode)?.label,
     agent.workspaceId ? workspaces.find(w => w.id === agent.workspaceId)?.name || 'Workspace unavailable' : agent.detachedWorkspace && 'Workspace removed', manager && `Reports to ${manager.name}`].filter(Boolean).join(' · ');
-  const tabs = [['runs', 'Runs'], ['routines', 'Routines'], ...(agent ? [['profile', 'Profile']] : [])];
+  const tabs = [['runs', 'Runs'], ['routines', 'Routines'], ...(agent ? [['memory', 'Memory'], ['profile', 'Profile']] : [])];
 
   return <div className="agents-page">
     <header className="topbar drag">
@@ -97,7 +98,7 @@ export default function AgentsPage() {
     <div className="ag-split">
       <nav className="ag-list" aria-label="Agents">
         <label className="side-search"><Search size={14} /><input type="search" value={search} placeholder="Search agents" aria-label="Search agents" spellCheck={false} onChange={e => setSearch(e.target.value)} /></label>
-        <Entry on={pick === 'all'} logo={<Users size={16} />} tone={open ? 'live' : ''} name="All agents" text={open ? `${open} open ${open === 1 ? 'run' : 'runs'}` : `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`} onPick={() => go(tab === 'profile' ? 'runs' : tab, 'all')} />
+        <Entry on={pick === 'all'} logo={<Users size={16} />} tone={open ? 'live' : ''} name="All agents" text={open ? `${open} open ${open === 1 ? 'run' : 'runs'}` : `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`} onPick={() => go(['profile', 'memory'].includes(tab) ? 'runs' : tab, 'all')} />
         {official ? <Entry on={pick === 'overseer'} logo={<Mark size={18} />} name="Overseer runs" text="Plans and engineers" onPick={() => go('runs', 'overseer')} /> : null}
         {waiting.length ? <><h3>Needs you</h3>{waiting.map(([a, run]) => <Entry key={a.id} logo={logoOf(a)} tone="wait" name={a.name} text={run.delegation?.task?.split('\n')[0] || run.reason || stateText(run)} data-needs={a.id} onPick={() => go('runs', a.id)} />)}</> : null}
         {listed.length ? <h3>Team</h3> : null}
@@ -125,6 +126,7 @@ export default function AgentsPage() {
           </div>
           {pick === 'overseer' ? null : <div className="ag-tabs" role="group" aria-label="Parts of this agent">{tabs.map(([id, label]) => <button key={id} aria-pressed={tab === id} className={tab === id ? 'on' : ''} onClick={() => go(id, pick)}>{label}</button>)}</div>}
           {tab === 'profile' ? <AgentForm key={`${agent.id}-${draft}`} initial={agent} agents={agents} readOnly={readOnly} onDirty={value => { dirty.current = value; }} onCancel={() => { dirty.current = false; setDraft(n => n + 1); }} onSave={save} />
+            : tab === 'memory' ? <Memory key={pick} automation={automation} agent={agent} />
             : tab === 'routines' && pick !== 'overseer' ? <Routines key={pick} automation={automation} agent={agent} />
             : <Suspense fallback={null}><AgentActivity agent={agent} overseer={pick === 'overseer'} workspace={workspace}>{pick === 'overseer' ? null : <Runs automation={automation} agent={agent} />}</AgentActivity></Suspense>}
         </>}

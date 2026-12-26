@@ -20,7 +20,7 @@ let state = {
   approvals: [], // approval requests and model questions; questions carry `questions`
   // panes: the thread IDs (or null for empty slots) in the current layout; threadId is the active pane.
   // layout: preset id from layouts.mjs. cols/rows: track fractions.
-  // agentsPage: the open part of the Agents page, 'runs', 'routines', or 'profile', for agentsPick. It covers the conversation, as skillsPage does.
+  // agentsPage: the open part of the Agents page, 'runs', 'routines', 'memory', or 'profile', for agentsPick. It covers the conversation, as skillsPage does.
   // terminal: the Terminal page is open. tabs: the page each sidebar tab (chat, code) showed last.
   ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, agentsPick: 'all', searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,

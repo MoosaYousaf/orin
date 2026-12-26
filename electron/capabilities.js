@@ -2,7 +2,7 @@
 // spend limits and the v0.9.0 actions keep their own independent checks.
 const resources = ['activeAgents', 'activeRoutines', 'savedWorkflows'];
 const features = ['advancedScheduling', 'workflowRecovery', 'verificationPipelines',
-  'historicalAnalytics', 'advancedOrchestration'];
+  'historicalAnalytics', 'advancedOrchestration', 'agentLearning'];
 
 function requirementKind(key) {
   if (key === 'free') return 'free';

@@ -10,7 +10,7 @@ test('community always uses Free allowances and never reads grants', () => {
   assert.deepEqual(state.limits, { activeAgents: 1, activeRoutines: 1, savedWorkflows: 1 });
   assert.deepEqual(state.capabilities, {
     advancedScheduling: false, workflowRecovery: false, verificationPipelines: false,
-    historicalAnalytics: false, advancedOrchestration: false
+    historicalAnalytics: false, advancedOrchestration: false, agentLearning: false
   });
   state.capabilities.workflowRecovery = true;
   state.limits.activeAgents = null;

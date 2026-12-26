@@ -108,8 +108,9 @@ class Planner {
   // has one engineer at a time. It is read at each start, so a lost plan refuses the next engineer and stops none.
   // Its optional check(workspaceId) returns the user's check command as { command, run({ dir, temp, env, signal }) }, or
   // null. Then a merge reaches the run branch only after run() returned { passed: true, code, output } for that commit.
-  constructor({ store, runner, limits, dir, send = () => {}, removeThread = () => {}, policy = () => null }) {
-    Object.assign(this, { store, runner, limits, dir, send, removeThread, policy });
+  // notes(agentId, workspaceId) returns the notes of a named agent for its task, or ''.
+  constructor({ store, runner, limits, dir, send = () => {}, removeThread = () => {}, policy = () => null, notes = () => '' }) {
+    Object.assign(this, { store, runner, limits, dir, send, removeThread, policy, notes });
     this.runs = new Map(); // id -> run
     this.server = null;
     this.port = 0;
@@ -524,6 +525,7 @@ class Planner {
       task.review ? 'You review a project. The current folder is a copy of its files. You are read-only: change nothing. Read the code that the task needs, then answer with findings, each with its file and line. Say what you did not check.'
         : `You are an engineer on a planned project. Work in the current git worktree. Inspect first, implement the narrow change, and verify the specified checks. Report exact commands and outcomes, skipped or blocked checks, and residual risks.`,
       task.instructions ? `Your own instructions:\n${task.instructions}` : '',
+      task.agentId && !follow ? this.notes(task.agentId, run.workspaceId) : '',
       follow ? `Review notes:\n${args.task}` : `Task: ${args.title}\n${args.task}`,
       task.checks ? `Original acceptance checks:\n${task.checks}` : '',
       follow && args.checks ? `Additional review checks:\n${args.checks}` : '',

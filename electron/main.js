@@ -150,6 +150,7 @@ function automationView() {
     routines: automation.list('routines').map(r => ({ ...r, nextAt: coordinator.nextRun(r) })),
     advancedScheduling: !!extensions?.advancedSchedule(),
     workflowRecovery: !!extensions?.recovery(),
+    agentLearning: !!extensions?.learning(),
     // Open work always shows, also when it is older than the latest 100.
     executions: all.filter((e, i) => i >= all.length - 100 || OPEN_EXECUTIONS.includes(e.state)),
     limits: extensions?.snapshot().limits || FREE_LIMITS,
@@ -573,6 +574,8 @@ const handlers = {
     coordinator.pump();
     send('automation-changed', {});
   },
+  'automation:memory': agentId => automation.notes(String(agentId)),
+  'automation:memory-save': (agentId, input) => { automation.saveNote(String(agentId), input); send('automation-changed', {}); },
   'automation:export': () => automation.export(),
   'automation:import': data => { const result = automation.import(data); send('automation-changed', {}); return result; },
   'automation:run': routineId => coordinator.runNow(String(routineId)),
@@ -1166,7 +1169,7 @@ app.whenReady().then(() => {
   decisions = new PendingDecisions({ send });
   runner = new Runner({ store, secrets, mcp, send, audit, files, limits, decisions, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });
-  planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } }, policy: () => extensions?.orchestration() || null });
+  planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } }, policy: () => extensions?.orchestration() || null, notes: (agentId, workspaceId) => automation.notesPrompt(agentId, workspaceId) });
   runner.planner = planner;
   // Automation keeps its own files in Automation/, apart from orin-data.json. A file that cannot be read never stops
   // the launch (see electron/automation/store.js).
@@ -1185,7 +1188,7 @@ app.whenReady().then(() => {
     return command ? ({ id, ...job }) => checkFiles(command, { cwd: store.workspace(workspaceId).path, folder: path.join(checksDir, id), ...job }) : null;
   };
   executions = new ExecutionLog(path.join(automationDir, 'executions'));
-  coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send, recovery: () => extensions?.recovery(), check: teamCheck });
+  coordinator = new Coordinator({ automation, log: executions, runner, store, limits, decisions, send, recovery: () => extensions?.recovery(), learning: () => extensions?.learning() || null, check: teamCheck });
   runner.automation = coordinator;
   runner.agents = () => automation.list('agents');
   coordinator.recover();

@@ -133,9 +133,7 @@ test('automation store: a removed workspace detaches records, and agents in use 
   assert.equal(moved.detachedWorkspace, undefined);
   assert.equal(new AutomationStore(dir).get('agents', agent.id).detachedWorkspace, 'ws1');
 
-  store.writeMemory(agent.id, 'Remember the flaky test.');
-  assert.equal(store.readMemory(agent.id), 'Remember the flaky test.');
-  assert.throws(() => store.writeMemory(agent.id, 'x'.repeat(100001)), /100,000/);
+  store.saveNote(agent.id, { text: 'Remember the flaky test.' });
   assert.throws(() => store.remove('agents', agent.id), /use this agent/);
   store.remove('routines', routine.id);
   store.remove('agents', agent.id);
@@ -147,7 +145,7 @@ test('automation store: export holds settings only; import is all or nothing and
   const agent = source.create('agents', agentInput());
   source.create('routines', routineInput(agent.id));
   source.create('workflows', { name: 'W', workspaceId: 'ws1', steps: [{ id: 's', name: 'S', agentId: agent.id, prompt: 'p' }] });
-  source.writeMemory(agent.id, 'private notes');
+  source.saveNote(agent.id, { text: 'private notes' });
   const file = source.export();
   assert.equal(file.format, 'orin-automation-export');
   assert.ok(!JSON.stringify(file).includes('private notes'));

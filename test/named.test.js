@@ -49,7 +49,7 @@ function held(t, { policy = () => ({ admit: () => '', prompt: '' }), limits = nu
     resolve: id => ({ connection: connections.find(c => c.id === id), preset: { cli: id === 'codex' ? 'codex' : 'claude' } }),
     start: (id, { text }) => { const job = {}; job.ended = new Promise(resolve => { job.end = resolve; }); jobs.set(id, job); packets.set(id, text); },
     done: id => jobs.get(id).ended, stop: id => jobs.get(id).end({ stopped: true, parts: [] }) };
-  const planner = new Planner({ store, runner, limits, dir, policy: () => { const p = policy(); return p && { ...p, admit: x => { asked.push(x); return p.admit(x); } }; } });
+  const planner = new Planner({ store, runner, limits, dir, policy: () => { const p = policy(); return p && { ...p, admit: x => { asked.push(x); return p.admit(x); } }; }, notes: (agentId, workspaceId) => `Notes of ${agentId} in ${workspaceId}` });
   planner.waitMs = 60000;
   t.after(async () => { for (const run of planner.runs.values()) { const left = planner.working(run); planner.endTurn(run); await Promise.all(left.map(w => w.ended)); } for (const d of [repo, dir]) fs.rmSync(d, { recursive: true, force: true }); });
   const list = naming.targets({ workspaceId: 'w', connections, candidates: CANDIDATES, agents: [agent({})] });
@@ -69,6 +69,7 @@ test('named: only the named engineers get work, side by side, and each task keep
   assert.equal(run.used.top, 0, 'the choice of the user does not use the top ration');
   assert.equal(store.thread(run.tasks[0].threadId).mode, 'auto');
   assert.ok(packets.get(run.tasks[1].threadId).includes('You are an engineer'));
+  assert.doesNotMatch(packets.get(run.tasks[1].threadId), /Notes of/, 'a model without a profile has no notes');
   assert.equal(planner.view(run).named, undefined, 'the instructions of an agent stay in main');
 });
 
@@ -89,7 +90,7 @@ test('named: a review is read-only, sees the uncommitted files, commits nothing,
   assert.ok(fs.existsSync(path.join(review.worktree, 'new.txt')));
   assert.equal(sh(repo, 'status', '--porcelain'), before, 'the files and the index of the user do not change');
   const packet = packets.get(review.threadId);
-  assert.match(packet, /You are read-only[\s\S]*Be strict\.[\s\S]*not committed yet[\s\S]*\+two/);
+  assert.match(packet, /You are read-only[\s\S]*Be strict\.\n\nNotes of a in w\n\n[\s\S]*not committed yet[\s\S]*\+two/);
   fs.writeFileSync(path.join(review.worktree, 'stray.txt'), 'x');
   jobs.get(review.threadId).end({ parts: [{ type: 'text', text: 'a.txt:1 is wrong' }] });
   const { content } = await planner.outcome(run, review, Date.now());

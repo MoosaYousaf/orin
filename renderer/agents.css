@@ -47,6 +47,12 @@
 .ag-check .ok { color: var(--success); }
 .ag-check .bad { color: var(--danger); }
 .ag-check pre { max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 8px; background: var(--code); white-space: pre-wrap; }
+.ag-notes { justify-self: start; font-size: 12px; text-align: left; color: var(--text-2); }
+.ag-notes:hover { color: var(--text); text-decoration: underline; }
+.ag-notes.warn { color: var(--warning); }
+.ag-note-text { white-space: pre-wrap; }
+.ag-row .agent-form { flex: 1 1 100%; margin: 0; }
+.ag-foot { display: flex; flex-wrap: wrap; gap: 8px; }
 .ag-none { margin: 6px 0 14px; padding: 0 10px; color: var(--text-3); }
 .ag-body .ag-none { padding: 0; }
 .agent-form { margin: 16px 0; }

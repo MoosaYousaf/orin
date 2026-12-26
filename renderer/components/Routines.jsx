@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm, openThread, errorText } from '../store.js';
-import { agentOf, isOpen, stateText, when } from './useAutomation.js';
+import { useStore, call, askConfirm, openAgents, openThread, errorText } from '../store.js';
+import { agentOf, isOpen, notesText, stateText, when } from './useAutomation.js';
 import { Select } from './Select.jsx';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -169,7 +169,8 @@ export function Runs({ automation: { state, busy, action }, agent }) {
     return <li className="ag-row" key={e.id}>
       <div className="ag-row-main"><strong>{e.delegation?.task ? e.delegation.task.split('\n')[0].slice(0, 120) : routine?.name || 'Deleted routine'}</strong>
         <span>{[e.delegation?.reportOf ? `${name} checks the results` : name, when(e.startedAt || e.createdAt), workspaces.find(w => w.id === e.workspaceId)?.name, cause(e), e.reason, e.state === 'paused' && e.resumeAt && `Goes on: ${when(e.resumeAt)}`, !e.reason && e.state === 'queued' && 'Starts when its workspace and connection are free'].filter(Boolean).join(' · ')}</span>
-        {e.check ? <details className="ag-check"><summary className={e.check.passed ? 'ok' : 'bad'}>{checkText(e.check)} · <code>{e.check.command}</code></summary><pre>{e.check.output || 'No output.'}</pre></details> : null}</div>
+        {e.check ? <details className="ag-check"><summary className={e.check.passed ? 'ok' : 'bad'}>{checkText(e.check)} · <code>{e.check.command}</code></summary><pre>{e.check.output || 'No output.'}</pre></details> : null}
+        {notesText(e.notes) ? <button className={`ag-notes ${e.notes.problem ? 'warn' : ''}`} onClick={() => openAgents('memory', agentOf(e, state))}>{notesText(e.notes)}</button> : null}</div>
       <span className={`ag-state ${e.state}`}>{stateText(e)}</span>
       {there ? <button className="btn sm" onClick={() => openThread(e.threadId)}>Open</button> : null}
       {state.workflowRecovery && !e.delegation && ['failed', 'interrupted'].includes(e.state) && routine?.workspaceId === e.workspaceId && !problem(routine, state.agents) &&

@@ -204,3 +204,19 @@ test('parallel engineers need a complete official policy and live Pro access', (
   host.dispose();
   assert.equal(host.orchestration(), null);
 });
+
+test('an agent learns from its runs only with a complete official module and live Pro access', () => {
+  const learning = { prompt: 'Write notes.', read: () => null };
+  const grant = { plan: 'pro', status: 'active', validUntil: Date.now() + 60000 };
+  const load = () => ({ edition: 'official', learning, readGrant: () => grant, register() {} });
+  assert.equal(setup(() => ({ ...load(), edition: 'community' })).host.learning(), null);
+  assert.equal(setup(() => ({ ...load(), learning: { prompt: 'x' } })).host.learning(), null);
+  assert.equal(setup(() => { throw Error('load'); }).host.learning(), null);
+  const { host } = setup(load);
+  assert.equal(host.learning(), learning);
+  grant.validUntil = Date.now() - 1;
+  assert.equal(host.learning(), null);
+  grant.validUntil = Date.now() + 60000;
+  host.dispose();
+  assert.equal(host.learning(), null);
+});

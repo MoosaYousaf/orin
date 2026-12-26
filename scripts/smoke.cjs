@@ -1843,6 +1843,34 @@ app.whenReady().then(async () => {
       await clickText(win, '.ag-tabs button', 'Runs');
       await until(win, `[...document.querySelectorAll('.run-rows .ag-row')].some(r => r.textContent.includes('Smoke chief checks the results'))`, 'the runs name the agents');
       await shot(win, '10f-team-runs');
+      // Memory: the user's notes. This edition does not learn, so the tab has no switch.
+      const rows = `[...document.querySelectorAll('.note-rows .ag-row')]`, noted = `window.orin.invoke('automation:memory', ${JSON.stringify(team.chief)})`;
+      await clickText(win, '.ag-tabs button', 'Memory');
+      await clickText(win, '.ag-foot button', 'Add note');
+      await until(win, `document.querySelector('.note-form [data-picker="Use in"]')?.textContent.trim() === 'orin'`, 'a new note starts in the workspace of its agent');
+      await setAgentField('.note-form textarea', 'The admin password is hunter22');
+      await clickText(win, '.note-form button', 'Save note');
+      await until(win, `/looks like it holds a key/.test(document.querySelector('.note-form [role="alert"]')?.textContent)`, 'a password is refused');
+      await setAgentField('.note-form textarea', 'The checkout tests need Redis.');
+      await clickText(win, '.note-form button', 'Save note');
+      await until(win, `${rows}.length === 1 && ${rows}[0].textContent.includes('orin') && !document.querySelector('.note-form')`, 'the note is saved in its workspace');
+      await click(win, '[title="Use in all workspaces"]');
+      await until(win, `${rows}[0].textContent.includes('All workspaces') && !document.querySelector('[title="Use in all workspaces"]')`, 'the note moves to all workspaces');
+      await click(win, '[title="Edit note"]');
+      await setAgentField('.note-form textarea', 'The checkout tests need Redis 7.');
+      await clickText(win, '.note-form button', 'Save note');
+      await until(win, `${noted}.then(n => n.length === 1 && n[0].text.endsWith('Redis 7.') && n[0].workspaceId === null) && ${rows}[0].textContent.includes('Redis 7.')`, 'the edit is saved');
+      if (await win.webContents.executeJavaScript(`!!document.querySelector('.ag-body > .check')`)) throw new Error('the community edition shows the learning switch');
+      await shot(win, '10g-memory');
+      await clickText(win, '.ag-tabs button', 'Routines');
+      await clickText(win, '.routine-rows button', 'Run now');
+      await until(win, `${runs}.then(async list => list.length === 6 && list.every(e => e.state === 'completed') && JSON.stringify(await window.orin.invoke('thread', list[3].threadId)).includes('Redis 7.'))`, 'the next run reads the note', 20000);
+      saved.ids.push(...await win.webContents.executeJavaScript(`${runs}.then(list => list.slice(3).map(e => e.threadId))`));
+      await clickText(win, '.ag-tabs button', 'Memory');
+      await clickText(win, '.ag-foot button', 'Forget everything');
+      await click(win, '.dialog .btn.danger');
+      await until(win, `${noted}.then(n => n.length === 0) && !!document.querySelector('.ag-body .ag-none')`, 'Forget everything deletes the notes');
+      process.stdout.write('Agent memory smoke passed: add, refuse a password, all workspaces, edit, read in a run, forget.\n');
       await click(win, '.view-switch [aria-label="Code"]');
       await win.webContents.executeJavaScript(`(async () => {
         for (const id of ${JSON.stringify([...new Set(saved.ids)])}) await window.orin.invoke('thread:delete', id);

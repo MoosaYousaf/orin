@@ -84,8 +84,8 @@ function resetOf(reading, model, ceiling = PLAN_CEILING) {
 class Coordinator {
   // automation: AutomationStore. log: ExecutionLog. store: the main store (threads, workspaces, spend). limits: plan usage
   // (electron/limits.js), optional. decisions: PendingDecisions, so the coordinator sees approvals of its runs.
-  constructor({ automation, log, runner, store, limits = null, decisions = null, send = () => {}, now = Date.now, perProvider = 1, recovery = () => null, check = () => null, advancedSchedule = automation.advancedSchedule }) {
-    Object.assign(this, { automation, log, runner, store, limits, decisions, send, now, recovery, check, advancedSchedule });
+  constructor({ automation, log, runner, store, limits = null, decisions = null, send = () => {}, now = Date.now, perProvider = 1, recovery = () => null, learning = () => null, check = () => null, advancedSchedule = automation.advancedSchedule }) {
+    Object.assign(this, { automation, log, runner, store, limits, decisions, send, now, recovery, learning, check, advancedSchedule });
     this.slots = new Slots({ perProvider });
     this.threads = new Map(); // live thread id -> execution id
     this.pausing = new Map(); // execution id -> reason; the run stops, then the execution pauses
@@ -389,7 +389,7 @@ class Coordinator {
       if (reporting && !await this.verify(id)) return await this.finish(id, null);
       const { team, left } = this.team(execution, agent.id);
       const text = continuing ? this.recovery() : resumed && !reporting ? (execution.auto && this.recovery()) || 'Continue the task. Earlier, Orchestaff paused it for review.'
-        : [reporting ? this.results(delegation.reportOf, this.log.get(id).check) : agent.instructions, reporting ? '' : delegation?.task || routine.prompt, team.length ? brief(team, left) : ''].filter(Boolean).join('\n\n');
+        : [reporting ? this.results(delegation.reportOf, this.log.get(id).check) : agent.instructions, reporting ? '' : this.automation.notesPrompt(agent.id, routine.workspaceId), reporting ? '' : delegation?.task || routine.prompt, team.length ? brief(team, left) : '', this.learns(agent)?.prompt].filter(Boolean).join('\n\n');
       this.set(id, { state: 'running' });
       this.runner.start(threadId, { text });
     } catch (error) {
@@ -445,11 +445,24 @@ class Coordinator {
         if (this.tasks(id).length) this.stopTeam(record); else this.settled(record);
       } else {
         const failed = !assigned && execution.check?.passed === false;
-        const record = this.set(id, { state: failed ? 'failed' : 'completed', replyId: reply.id, reason: failed ? `The check failed (${exit(execution.check)}): ${execution.check.command}`.slice(0, 500) : '' });
+        const notes = failed || assigned ? null : this.learn(execution, reply);
+        const record = this.set(id, { ...(notes ? { notes } : {}), state: failed ? 'failed' : 'completed', replyId: reply.id, reason: failed ? `The check failed (${exit(execution.check)}): ${execution.check.command}`.slice(0, 500) : '' });
         if (!assigned) this.settled(record);
       }
     }
     this.pump();
+  }
+
+  // How a run writes notes for its agent: { prompt, read(text) } of the official build, or null. read returns the changes
+  // in a reply, or null, and throws for a block that it cannot use.
+  learns(agent) { return agent && agent.learn !== false ? this.learning() : null; }
+  // Saves what a completed run learned: { added, removed }, or { problem }. Notes never change the state of the run.
+  learn(execution, reply) {
+    const agent = this.automation.get('agents', execution.delegation?.agentId || execution.agentId);
+    try {
+      const changes = this.learns(agent)?.read(textOf(reply.parts || []));
+      return changes ? this.automation.learn(agent.id, changes, { workspaceId: execution.workspaceId, executionId: execution.id }) : null;
+    } catch (error) { return { problem: String(error.message).slice(0, 300) }; }
   }
 
   // Teams. delegation = { root, parent, agentId, depth, task } for a task, and { root, parent, agentId, depth, owner,

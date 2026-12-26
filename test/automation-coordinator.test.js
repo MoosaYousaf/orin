@@ -43,7 +43,7 @@ class FakeRunner {
   }
 }
 
-function setup({ check, advancedSchedule, now = () => Date.now(), limits = () => null, reading = null, workspaces = ['ws1', 'ws2'], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-coordinator-')) } = {}) {
+function setup({ check, learning, advancedSchedule, now = () => Date.now(), limits = () => null, reading = null, workspaces = ['ws1', 'ws2'], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-coordinator-')) } = {}) {
   let id = 0;
   const store = { data: { threads: [], workspaces: workspaces.map(w => ({ id: w })), spend: {} },
     addThread(workspaceId, settings) { const t = { id: `t${++id}`, workspaceId, messages: [], ...settings }; this.data.threads.unshift(t); return t; } };
@@ -52,7 +52,7 @@ function setup({ check, advancedSchedule, now = () => Date.now(), limits = () =>
   const automation = new AutomationStore(dir, { advancedSchedule, limits, workspaceExists: w => workspaces.includes(w), now });
   const log = new ExecutionLog(path.join(dir, 'executions'), { now });
   const usage = { supports: cli => cli === 'claude' || cli === 'codex', get: async () => reading };
-  const coordinator = new Coordinator({ automation, log, runner, store, limits: usage, decisions, now, ...(check ? { check } : {}) });
+  const coordinator = new Coordinator({ automation, log, runner, store, limits: usage, decisions, now, ...(check ? { check } : {}), ...(learning ? { learning } : {}) });
   runner.automation = coordinator;
   const agent = (extra = {}) => automation.create('agents', { name: 'Agent', connectionId: 'claude-code', model: 'sonnet', mode: 'auto', instructions: 'You keep CI green.', active: true, ...extra });
   const routine = (agentId, extra = {}) => automation.create('routines', { name: 'Nightly', agentId, workspaceId: 'ws1', prompt: 'Run the tests.', schedule: { kind: 'manual' }, enabled: true, ...extra });
@@ -914,4 +914,87 @@ test('unattended: a crash before the run began starts it from the top; a team ke
   const back = alone({ dir: one.dir });
   back.coordinator.recover(); back.coordinator.tick(); await flush();
   assert.match(back.runner.started[0].text, /Run the tests/);
+});
+
+// A stand-in for the learning module of the official build: the reply is the list of changes, or not a list at all.
+const LEARNING = { prompt: 'Write notes.', read: text => { if (!text.startsWith('[')) return null; try { return JSON.parse(text); } catch { throw new Error('unreadable'); } } };
+const saying = value => ({ id: 'm', parts: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] });
+async function runOnce(s, routine, reply) {
+  const { id } = s.coordinator.runNow(routine.id);
+  await flush();
+  const { threadId, text } = s.runner.started.at(-1);
+  if (reply) { s.runner.end(threadId, reply); await flush(); }
+  return { id, threadId, text, record: () => s.log.get(id) };
+}
+
+test('notes: what one run saves, the next run of that workspace reads, and no other workspace', async () => {
+  const s = setup({ learning: () => LEARNING });
+  const agent = s.agent(), here = s.routine(agent.id), there = s.routine(agent.id, { name: 'Other', workspaceId: 'ws2' });
+  s.automation.saveNote(agent.id, { text: 'Use pnpm.' });
+  const first = await runOnce(s, here, saying([{ add: 'The checkout tests need Redis.' }]));
+  assert.match(first.text, /You keep CI green\.\n\n## Your notes[\s\S]*Use pnpm\.[\s\S]*Run the tests\.\n\nWrite notes\.$/);
+  assert.deepEqual([first.record().state, first.record().notes], ['completed', { added: 1, removed: 0 }]);
+  assert.equal(s.automation.notes(agent.id)[1].executionId, first.id);
+  const other = await runOnce(s, there, saying('Done.'));
+  assert.match(other.text, /Use pnpm/);
+  assert.doesNotMatch(other.text, /Redis/);
+  assert.equal(other.record().notes, undefined);
+  assert.match((await runOnce(s, here, saying('Done.'))).text, /\[n2\] \d{4}-\d\d-\d\d: The checkout tests need Redis\./);
+});
+
+test('notes: a failed, stopped, or canceled run saves nothing; a bad block leaves the run completed', async () => {
+  const s = setup({ learning: () => LEARNING });
+  const agent = s.agent(), routine = s.routine(agent.id), fact = saying([{ add: 'A fact.' }]);
+  assert.equal((await runOnce(s, routine, { ...fact, error: 'broken' })).record().state, 'failed');
+  assert.equal((await runOnce(s, routine, { ...fact, stopped: true })).record().state, 'canceled');
+  const live = await runOnce(s, routine);
+  s.coordinator.canceling.add(live.id);
+  s.runner.end(live.threadId, fact);
+  await flush();
+  assert.equal(live.record().state, 'canceled');
+  const bad = (await runOnce(s, routine, saying('[oops'))).record();
+  assert.deepEqual([bad.state, bad.notes], ['completed', { problem: 'unreadable' }]);
+  const secret = (await runOnce(s, routine, saying([{ add: 'Fine.' }, { add: 'The password: hunter22' }]))).record();
+  assert.equal(secret.state, 'completed');
+  assert.match(secret.notes.problem, /key, a token, or a password/);
+  assert.deepEqual(s.automation.notes(agent.id), []);
+});
+
+test('notes: without the plan, or with the switch off, a run reads notes and writes none', async () => {
+  let access = LEARNING;
+  const s = setup({ learning: () => access });
+  const agent = s.agent({ learn: false }), routine = s.routine(agent.id), fact = saying([{ add: 'A fact.' }]);
+  s.automation.saveNote(agent.id, { text: 'Use pnpm.' });
+  const off = await runOnce(s, routine, fact);
+  assert.match(off.text, /Use pnpm/);
+  assert.doesNotMatch(off.text, /Write notes/);
+  s.automation.update('agents', agent.id, { learn: true });
+  const live = await runOnce(s, routine);
+  assert.match(live.text, /Write notes/);
+  access = null; // the plan ends during the run
+  s.runner.end(live.threadId, fact);
+  await flush();
+  assert.equal(live.record().state, 'completed');
+  assert.doesNotMatch((await runOnce(s, routine, fact)).text, /Write notes/);
+  assert.equal(s.automation.notes(agent.id).length, 1);
+});
+
+test('notes: a manager saves after it read the results, not when it assigns, and not when the check failed', async () => {
+  for (const passed of [true, false]) {
+    const block = id => '```orin-delegate\n' + JSON.stringify([{ agent: id, task: 'Do it.' }]) + '\n```';
+    const learning = { prompt: 'Write notes.', read: () => [{ add: 'The team needs Redis.' }] };
+    const s = setup({ learning: () => learning, check: () => async () => ({ command: 'npm test', passed, code: passed ? 0 : 1, output: '' }) });
+    const chief = s.agent(), worker = s.agent({ name: 'Worker', managerId: chief.id, learn: false }), routine = s.routine(chief.id);
+    const first = await runOnce(s, routine, saying(block(worker.id)));
+    assert.equal(first.record().notes, undefined);
+    assert.deepEqual(s.automation.notes(chief.id), []);
+    s.runner.end(s.runner.started.at(-1).threadId, saying('Done.'));
+    await flush(8);
+    assert.match(s.runner.started.at(-1).text, /The agents finished[\s\S]*Write notes\.$/);
+    s.runner.end(s.runner.started.at(-1).threadId, saying('All done.'));
+    await flush(8);
+    const last = s.log.byKey(`${first.id}@report`);
+    assert.deepEqual([last.state, last.notes?.added], passed ? ['completed', 1] : ['failed', undefined]);
+    assert.equal(s.automation.notes(chief.id).length, passed ? 1 : 0);
+  }
 });

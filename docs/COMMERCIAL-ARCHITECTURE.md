@@ -16,6 +16,8 @@ The descriptor has an `edition` of `community` or `official`, a synchronous `reg
 
 An official descriptor can also have `orchestration: { prompt, admit, check? }`. Main gives it to the planner only with live `advancedOrchestration` access. `prompt` is added to the planner's instructions. `admit({ files, working, total })` runs synchronously before each engineer starts and returns a refusal text, or an empty string. `working` lists the engineers of the same run and `total` counts the engineers of all runs. `check(workspaceId)` returns null or `{ command, run({ dir, temp, env, signal }) }`; `run` resolves to `{ passed, code, output }` and gates each merge (Planner runs in `docs/ARCHITECTURE.md`). The bundled module owns the sandbox. The policy cannot raise the planner's own limits, choose a model, or change access.
 
+It can also have `learning: { prompt, read }`. The coordinator asks for it with live `agentLearning` access when a run starts and again when it ends. `prompt` is added to the text of the run. `read(text)` returns null or a list of `{ add }` and `{ remove }`, and throws a reason for the user. The core keeps the limits, the workspace of a note and the credential check (Notes in `docs/ARCHITECTURE.md`).
+
 The context supports these registrations during startup only.
 
 | Method | Responsibility |
@@ -46,7 +48,7 @@ Each handler validates its own arguments and returns only safe display data. Do 
 | Official, plan `pro`, status `active` or `trial`, future integer `validUntil` in epoch milliseconds | Pro through the local deadline |
 | Expired grant or elapsed deadline | Free with expired status |
 
-The five Pro flags are `advancedScheduling`, `workflowRecovery`, `verificationPipelines`, `historicalAnalytics` and `advancedOrchestration`. Unknown requirements fail registration. Use `free` for operations like reading or exporting existing records that must survive downgrade.
+The six Pro flags are `advancedScheduling`, `workflowRecovery`, `verificationPipelines`, `historicalAnalytics`, `advancedOrchestration` and `agentLearning`. Unknown requirements fail registration. Use `free` for operations like reading or exporting existing records that must survive downgrade.
 
 Free has one slot each for `activeAgents`, `activeRoutines` and `savedWorkflows`. A null limit means uncapped local use. Each counted operation must add exactly one slot, commit the updated local count before resolving, and leave no partial write on failure. Multiple windows and internal callers share a per-resource queue. Recheck counts and access at the front of the queue. Use separate operations for deletion and edits that consume no new slot. Bulk or multi-resource transactions will require an explicit atomic implementation. Never enqueue another operation for the same resource from inside its own pending handler.
 

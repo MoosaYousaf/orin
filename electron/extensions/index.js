@@ -84,12 +84,18 @@ function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdit
       if (controller.signal.aborted || !parallel || !policy.snapshot().capabilities.advancedOrchestration) return null;
       return typeof parallel.admit === 'function' && typeof parallel.prompt === 'string' ? parallel : null;
     }
-    return { invoke, dispose, advancedSchedule, recovery, orchestration, snapshot: () => ({ ...policy.snapshot(), settingsPages: [...entries.pages] }) };
+    // How a routine run writes notes for its agent. The coordinator asks again when the run ends.
+    function learning() {
+      const bundled = edition === 'official' && extension.learning;
+      if (controller.signal.aborted || !bundled || !policy.snapshot().capabilities.agentLearning) return null;
+      return typeof bundled.prompt === 'string' && typeof bundled.read === 'function' ? bundled : null;
+    }
+    return { invoke, dispose, advancedSchedule, recovery, orchestration, learning, snapshot: () => ({ ...policy.snapshot(), settingsPages: [...entries.pages] }) };
   } catch {
     dispose();
     console.warn('Orchestaff extensions unavailable. Starting with Free features.');
     const fallback = createPolicy('community');
-    return { invoke, dispose, advancedSchedule: () => null, recovery: () => null, orchestration: () => null, snapshot: () => ({ ...fallback.snapshot(), settingsPages: [] }) };
+    return { invoke, dispose, advancedSchedule: () => null, recovery: () => null, orchestration: () => null, learning: () => null, snapshot: () => ({ ...fallback.snapshot(), settingsPages: [] }) };
   }
 }
 module.exports = { startExtensions };
