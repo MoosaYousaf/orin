@@ -45,7 +45,7 @@ function UsageRing({ thread, preset }) {
   const tone = limits?.status === 'exhausted' ? 'full' : level(known.length ? Math.max(...known.map(w => w.used)) : windows.length ? 0 : contextShare * 100);
   const nearest = known.filter(w => w.used >= WARN).sort((a, b) => b.used - a.used)[0];
   // The label says all that the card shows, because the card opens only for the eye.
-  const label = [limits?.plan, ...windows.map(w => (w.used == null ? `${w.label}: ${windowText(w)}` : `${w.label}: ${w.used}% used, ${leftText(w)}`)), limits?.old && `Last reading ${agoText(limits.at)}`, limits?.note, context].filter(Boolean).join('. ').replaceAll('..', '.');
+  const label = [limits?.plan, ...windows.map(w => (w.used == null ? `${w.label}: ${windowText(w)}` : `${w.label}: ${w.used}% used, ${leftText(w)}`)), limits?.old && `Last reading ${agoText(limits.at)}`, limits?.note, limits?.resets && resetsText(limits.resets), context].filter(Boolean).join('. ').replaceAll('..', '.');
   const r = 6.5;
   return (
     <>
@@ -66,6 +66,7 @@ function UsageRing({ thread, preset }) {
           ))}
           <span className="usage-misc">{context}</span>
           {limits?.note ? <span className="usage-misc">{limits.note}</span> : null}
+          {limits?.resets ? <span className="usage-misc">{resetsText(limits.resets)}. Use it in Settings → Subscriptions.</span> : null}
           {windows.length && limits?.at ? <span className="usage-misc">{limits.old ? 'Last reading' : 'Updated'} {agoText(limits.at)}</span> : null}
         </span>
       </span>

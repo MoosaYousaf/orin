@@ -210,7 +210,13 @@ async function listModels(options) {
 
 // The plan's usage windows from the ChatGPT account (account/rateLimits/read). It needs no earlier Codex reply.
 async function rateLimits(options) {
-  return (await request({ ...options, method: 'account/rateLimits/read', what: 'read its plan usage', timeout: 15000 }))?.rateLimits || null;
+  const result = await request({ ...options, method: 'account/rateLimits/read', what: 'read its plan usage', timeout: 15000 });
+  return result?.rateLimits ? { ...result.rateLimits, resets: result.rateLimitResetCredits } : null;
 }
 
-module.exports = { args, policies, apply, run, listModels, rateLimits, POLICY };
+// Uses one banked reset of the ChatGPT account. Codex picks the reset. The same key never uses a second one.
+async function useReset({ key, ...options }) {
+  return (await request({ ...options, method: 'account/rateLimitResetCredit/consume', params: { idempotencyKey: key }, what: 'confirm the reset', timeout: 30000 }))?.outcome;
+}
+
+module.exports = { args, policies, apply, run, listModels, rateLimits, useReset, POLICY };

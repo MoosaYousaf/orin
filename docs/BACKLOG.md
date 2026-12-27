@@ -74,6 +74,8 @@ Every known kink, fixed one by one before the next install. Status: `todo`, `don
 | B16 | Release v0.7.0. A `v*` tag publishes a public DMG. | — | S | done (v0.7.0 tag; the latest release is v0.9.0) |
 | B23 | `/compact` overflow recovery for API and local models. | — | S | no fix: dropped 2026-12-26 at the user's request. Most providers compact by themselves; B24 replaces it. The existing `/compact` stays. |
 | B24 | Ship: finish a long conversation. It commits and pushes what the user selects, writes a handoff, says if the conversation is safe to delete, and starts a new conversation from the handoff. Design: `docs/superpowers/specs/2026-12-26-ship-design.md`. | As in the design. | M | done (this commit) |
+| B25 | Live Claude usage without a reply, and banked Codex resets in Settings → Subscriptions. Design: `docs/superpowers/specs/2026-12-26-subscriptions-design.md`. | As in the design, parts 1 and 2. | M | done (this commit) |
+| B26 | Several accounts for one CLI, with a manual switch. Same design, part 3. The switch is approved; the pinned user interviews come first. | As in the design, part 3. | L | needs-decision |
 
 ## Workflow plan queue (2026-12-14)
 

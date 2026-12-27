@@ -11,7 +11,7 @@ import { CliUpdate } from './CliUpdate.jsx';
 import { CliForm } from './CliForm.jsx';
 import { ProviderLogo, companyOf } from './ProviderLogo.jsx';
 import { routeLabel } from '../labels.js';
-import { agoText, level, refreshLimits, useLimits, windowText } from '../limits.js';
+import { agoText, level, refreshLimits, resetsText, useLimits, windowText } from '../limits.js';
 import { Select } from './Select.jsx';
 
 const sections = [
@@ -116,6 +116,26 @@ function ModelsPane() {
   );
 }
 
+const RESET_OUTCOME = {
+  reset: 'The Codex limits are reset.',
+  nothingToReset: 'Codex kept the reset, because too little of your plan is used.',
+  noCredit: 'Codex found no banked reset.',
+  alreadyRedeemed: 'That reset was already used.'
+};
+// Codex lets its CLI use a banked reset. Claude offers its resets only on its own usage page.
+const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
+function PlanResets({ connection, cli, resets }) {
+  const [busy, setBusy] = useState(false);
+  if (cli === 'claude') return <span className="plan-note">Claude offers limit resets only on its own page. <button className="link" onClick={() => call('open:external', CLAUDE_USAGE_URL).catch(toast)}>Open Claude usage <ExternalLink size={11} /></button></span>;
+  if (!resets) return null;
+  const use = guard(async () => {
+    if (!await askConfirm({ title: 'Use a banked Codex reset?', message: `You have ${resetsText(resets)}. Codex restores the limits that the reset covers. You cannot undo this.`, confirmLabel: 'Use reset' })) return;
+    setBusy(true);
+    try { const outcome = await call('limits:reset', connection.id); toast(RESET_OUTCOME[outcome] || 'Codex gave an unknown answer. Check your usage.'); }
+    finally { setBusy(false); }
+  });
+  return <div className="plan-resets"><span className="plan-note">{resetsText(resets)}</span><button className="btn sm" disabled={busy} onClick={use}>{busy ? 'Resetting…' : 'Use reset'}</button></div>;
+}
 // Subscription CLIs, grouped by state: ready (with the plan and its usage windows) and not installed.
 function PlanUsage({ connection, cli }) {
   const reading = useLimits(connection.id, cli);
@@ -132,6 +152,7 @@ function PlanUsage({ connection, cli }) {
       ))}
       {reading.windows.length ? <span className="plan-note">{reading.old ? 'Last reading' : 'Updated'} {agoText(reading.at)}</span> : null}
       {reading.note ? <span className="plan-note">{reading.note}</span> : null}
+      <PlanResets connection={connection} cli={cli} resets={reading.resets} />
     </div>
   );
 }

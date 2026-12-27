@@ -1005,6 +1005,7 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .plan-left { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .sub-card > .plan-note { padding-left: 25px; }
 .plan-note { font-size: 12px; color: var(--text-3); }
+.plan-resets { display: flex; align-items: center; gap: 8px; }
 
 /* Planner run panel: plan, tasks, budget use, Apply and Discard. Selection and the live task use background and text only. */
 .run { display: grid; gap: 12px; padding: 12px; font-size: 13px; }

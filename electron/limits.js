@@ -1,6 +1,9 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { writeJson } = require('./atomic');
+const { managedPath } = require('./cli-updates');
 const agyUsage = require('./providers/agy-usage');
+const claudeUsage = require('./providers/claude-usage');
 const codexServer = require('./providers/codex-server');
 const copilotServer = require('./providers/copilot-quota');
 
@@ -12,15 +15,16 @@ const span = minutes => minutes === 300 ? 'Session (5 hours)' : minutes === 1008
   : minutes % 1440 === 0 ? `${minutes / 1440} days` : `${Math.round(minutes / 60)} hours`;
 const unavailable = (status, note) => ({ status, windows: [], note });
 
-// Claude Code plan usage comes only from the rate_limit_event messages of a Claude Code process that Orchestaff runs
-// (stream-json). Orchestaff reads no Claude credential. The CLI sends the event when its rate limit info changes, so a
-// reading expires after EVENT_MS: usage in other apps is not visible. utilization is a fraction of the window and
-// can be above 1 past the cap. unifiedWindows is an internal field; it is used only when it passes validation.
+// Claude Code plan usage has two sources, and Orchestaff reads no Claude credential for them. claudeAccount reads the
+// answer of the CLI to a usage request. claude reads the rate_limit_event messages of a running reply (stream-json),
+// which arrive sooner. The CLI sends the event when its rate limit info changes, so a reading expires after EVENT_MS.
+// In an event, utilization is a fraction of the window and can be above 1 past the cap. In an answer it is a percentage.
+// unifiedWindows is an internal field; it is used only when it passes validation.
 const CLAUDE_WINDOWS = new Map([['five_hour', 'Session (5 hours)'], ['seven_day', 'Week'], ['seven_day_opus', 'Week, Opus'], ['seven_day_sonnet', 'Week, Sonnet']]);
 const ALLOWED = ['allowed', 'allowed_warning'];
 const fraction = n => Number.isFinite(n) && n >= 0;
 function claude(info, previous, now) {
-  const plan = 'Claude Code';
+  const plan = previous?.plan || 'Claude Code';
   if (!info) return { plan, ...unavailable('unknown', 'Plan usage shows after a Claude Code reply in Orchestaff.') };
   const expiry = resetsAt => Math.min(now + EVENT_MS, resetsAt ?? Infinity);
   if (info.status === 'rejected') return { plan, ...unavailable('exhausted', 'Claude Code reported a usage limit.'), resetsAt: seconds(info.resetsAt), expiresAt: expiry(seconds(info.resetsAt)) };
@@ -49,6 +53,26 @@ function claude(info, previous, now) {
   return { plan, windows: [...windows.values()].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)), note: 'Only windows reported by Claude Code are shown.' };
 }
 
+// The weekly windows of one model family have ids that overseer.windowsFor knows, so each counts only for its family.
+const FAMILY = /\b(opus|sonnet|haiku|fable)\b/i;
+function claudeAccount(data, now) {
+  if (!data.rate_limits_available || !data.rate_limits) return { plan: 'Claude Code', ...unavailable('unknown', 'Claude Code reported no plan usage. Check its sign-in.') };
+  const type = data.subscription_type;
+  const plan = typeof type === 'string' && /^[a-z0-9_-]{1,32}$/i.test(type) ? `Claude ${type[0].toUpperCase()}${type.slice(1)}` : 'Claude Code';
+  const windows = new Map();
+  const add = (id, label, w) => {
+    const resetsAt = w?.resets_at == null ? null : Date.parse(w.resets_at);
+    if (windows.has(id) || !fraction(w?.utilization) || Number.isNaN(resetsAt)) return;
+    windows.set(id, { id, label, used: Math.min(100, Math.round(w.utilization)), resetsAt, expiresAt: Math.min(now + EVENT_MS, resetsAt ?? Infinity) });
+  };
+  for (const [id, label] of CLAUDE_WINDOWS) add(id, label, data.rate_limits[id]);
+  for (const w of Array.isArray(data.rate_limits.model_scoped) ? data.rate_limits.model_scoped : []) {
+    const family = FAMILY.exec(w?.display_name)?.[1].toLowerCase();
+    if (family) add(`seven_day_${family}`, `Week, ${family[0].toUpperCase()}${family.slice(1)}`, w);
+  }
+  return { plan, windows: [...windows.values()] };
+}
+
 // The live account read avoids attributing another account's historical session logs to this one.
 // An expired window gives no evidence of how much has been used since reset.
 async function codex({ live, now = Date.now() }) {
@@ -68,7 +92,14 @@ async function codex({ live, now = Date.now() }) {
   }
   const credits = data?.credits;
   const note = credits?.hasCredits && !credits.unlimited && Number(credits.balance) ? `Credits: ${Math.floor(Number(credits.balance))}` : '';
-  return { plan, windows, note };
+  return { plan, windows, note, ...bankedResets(data?.resets) };
+}
+// The banked resets that the account can still use, and when the first one expires. Their ids stay out of the reading.
+function bankedResets(resets) {
+  const count = resets?.availableCount;
+  if (!Number.isInteger(count) || count < 1) return {};
+  const ends = (resets.credits || []).filter(c => c.status === 'available').map(c => seconds(c.expiresAt)).filter(Boolean);
+  return { resets: { count, expiresAt: ends.length ? Math.min(...ends) : null } };
 }
 
 async function copilot({ live }) {
@@ -104,9 +135,12 @@ async function agy({ live, now = Date.now() }) {
 }
 
 const SOURCES = { claude: () => claude(), codex, copilot, agy };
-const LIVE = { codex: codexServer.rateLimits, copilot: copilotServer.quota, agy: agyUsage.usage };
-// `agy usage` takes about 4 seconds, so its reading serves longer.
-const FRESH = { agy: 5 * FRESH_MS };
+const LIVE = { claude: claudeUsage.usage, codex: codexServer.rateLimits, copilot: copilotServer.quota, agy: agyUsage.usage };
+const RESET = { codex: codexServer.useReset };
+// `agy usage` takes about 4 seconds, and a Claude read about 1 second, so their readings serve longer.
+const FRESH = { agy: 5 * FRESH_MS, claude: 2 * FRESH_MS };
+// A full week of one model family leaves the other models of the plan free (overseer.windowsFor).
+const ONE_FAMILY = /^seven_day_/;
 
 function normalize(data, now) {
   const windows = data?.windows || [];
@@ -115,7 +149,7 @@ function normalize(data, now) {
   if (data?.status && !['available', 'exhausted'].includes(data.status)) return { ...data, windows: [] };
   if (data?.status === 'exhausted' && !windows.length) return data;
   if (!windows.length || windows.some(w => !valid(w.used))) return unavailable('unknown', 'Plan usage is unavailable.');
-  return { ...data, windows, status: windows.some(w => w.used >= 100) ? 'exhausted' : 'available',
+  return { ...data, windows, status: windows.some(w => w.used >= 100 && !ONE_FAMILY.test(w.id)) ? 'exhausted' : 'available',
     ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) };
 }
 
@@ -127,14 +161,21 @@ class Limits {
     if (file) try { this.last = Object(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* no saved numbers yet */ }
     this.cache = new Map();
     this.loading = new Map();
+    this.asked = 0; // the last usage request to Claude Code, also a failed one
+    this.attempts = new Map(); // the reset attempts with no answer yet: cli -> { key, job }
   }
   supports(cli) { return Object.hasOwn(this.sources, cli); }
-  live(cli) {
-    if (this.sources !== SOURCES || !LIVE[cli]) return null;
-    const executable = this.cliPath(cli);
+  // The options to start a CLI for its account, or null in tests with their own sources and without the CLI.
+  start(cli) {
+    const executable = this.sources === SOURCES ? this.cliPath(cli) : null;
     if (!executable) return null;
     const env = require('./providers/cli').childEnv();
-    return () => LIVE[cli]({ executable, env });
+    if (cli === 'claude' && managedPath(cli)) env.DISABLE_UPDATES = '1';
+    return { executable, env };
+  }
+  live(cli) {
+    const options = LIVE[cli] && this.start(cli);
+    return options ? () => LIVE[cli](options) : null;
   }
   publish(cli, data) {
     const at = this.now();
@@ -160,21 +201,55 @@ class Limits {
   // After a sign-in or a sign-out the numbers can belong to another account.
   forget(cli) {
     this.cache.delete(cli);
+    if (cli === 'claude') this.asked = 0;
+    this.attempts.delete(cli);
     this.keep(cli, undefined);
   }
   observeClaude(info) {
     if (this.sources === SOURCES && info) this.publish('claude', claude(info, this.cache.get('claude'), this.now()));
   }
+  // The answer of the CLI, or the events when it gives none.
+  async readClaude(force) {
+    const live = force || this.now() - this.asked >= FRESH.claude ? this.live('claude') : null;
+    if (live) {
+      this.asked = this.now();
+      const data = await live().catch(() => null);
+      if (data) {
+        const now = this.now(), reading = normalize(claudeAccount(data, now), now), held = this.cache.get('claude');
+        // The answer can be older than the limit that a reply just reported. That limit counts until its reading expires.
+        const limited = held?.status === 'exhausted' && !held.windows.length && !(held.expiresAt <= now);
+        return limited && reading.status !== 'exhausted' ? held : this.publish('claude', reading);
+      }
+    }
+    const cached = this.cache.get('claude');
+    if (!cached) return this.publish('claude', claude());
+    return cached.expiresAt <= this.now() ? this.publish('claude', normalize(cached, this.now())) : cached;
+  }
+  // Uses one banked reset of the plan and reads the plan again. It gives the provider's outcome.
+  redeem(cli) {
+    const options = RESET[cli] && this.start(cli);
+    if (!options) return Promise.reject(new Error('Orchestaff cannot use a reset of this plan.'));
+    const attempt = this.attempts.get(cli) || { key: crypto.randomUUID(), job: null };
+    this.attempts.set(cli, attempt);
+    // The key stays until an answer arrives, so a retry after a lost answer cannot use a second reset.
+    return attempt.job ??= (async () => {
+      let outcome;
+      try { outcome = await RESET[cli]({ ...options, key: attempt.key }); }
+      catch { throw new Error('The CLI did not confirm the reset. Try again: a second try cannot use a second reset.'); }
+      finally { attempt.job = null; }
+      this.attempts.delete(cli);
+      await this.loading.get(cli);
+      await this.get(cli, { force: true });
+      return outcome;
+    })();
+  }
   async get(cli, { force = false } = {}) {
     if (!this.supports(cli)) return unavailable('unsupported', 'Plan usage is unsupported.');
     if (this.loading.has(cli)) return this.loading.get(cli);
     const cached = this.cache.get(cli);
-    if (cached && cli === 'claude' && this.sources === SOURCES) {
-      return cached.expiresAt <= this.now() ? this.publish(cli, normalize(cached, this.now())) : cached;
-    }
     if (!force && cached && this.now() - cached.at < (FRESH[cli] || FRESH_MS) && !(cached.expiresAt <= this.now())) return cached;
     const job = Promise.resolve().then(async () => {
-      if (cli === 'claude' && this.sources === SOURCES) return this.cache.get(cli) || this.publish(cli, claude());
+      if (cli === 'claude' && this.sources === SOURCES) return this.readClaude(force);
       try { return this.publish(cli, await this.sources[cli]({ live: this.live(cli), now: this.now() })); }
       catch {
         // Provider stderr may contain private details. Never forward it or refresh the timestamp of old numbers.

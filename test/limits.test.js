@@ -200,3 +200,130 @@ test('usage display: old numbers keep their time, and a window that has reset sh
   assert.equal(shownUsage({ status: 'exhausted', note: 'Limit.', windows: [], at: 1, last: { plan: 'P', at: 1, windows: [week] } }, 2).note, 'Limit.');
   assert.deepEqual(shownUsage({ status: 'unknown', note: 'None yet.', windows: [], at: 1 }, 2).windows, []);
 });
+
+// A fake Claude Code that answers get_usage from a file, so one Limits can see several answers.
+function fakeClaude(answer) {
+  const file = path.join(tmp('orin-claude-usage-'), 'answer.json'), log = file + '.log';
+  const reply = value => fs.writeFileSync(file, JSON.stringify(value));
+  reply(answer);
+  const executable = script('claude', `
+const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line), response = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));
+  if (m.type !== 'control_request' || m.request.subtype !== 'get_usage' || !m.request.skip_behaviors) process.exit(3);
+  out({ type: 'system', subtype: 'status' });
+  out({ type: 'control_response', response: response ? { subtype: 'success', request_id: m.request_id, response } : { subtype: 'error', request_id: m.request_id, error: 'private text' } });
+});
+`);
+  return { executable, reply, runs: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []) };
+}
+const usageAnswer = (session, week, more = {}) => ({ subscription_type: 'pro', rate_limits_available: true, rate_limits: {
+  five_hour: { utilization: session, resets_at: '2026-12-27T08:30:00+00:00' }, seven_day: { utilization: week, resets_at: '2027-01-03T02:00:00+00:00' }, seven_day_opus: null, ...more } });
+
+test('limits: Claude usage is read from the CLI with no reply, no hooks, and no connectors', async () => {
+  const fake = fakeClaude(usageAnswer(16.4, 104));
+  let now = Date.parse('2026-12-27T05:00:00Z');
+  const limits = new Limits({ cliPath: () => fake.executable, now: () => now });
+  const reading = await limits.get('claude');
+  assert.equal(reading.plan, 'Claude Pro');
+  assert.deepEqual(reading.windows.map(w => [w.id, w.label, w.used, w.resetsAt]), [
+    ['five_hour', 'Session (5 hours)', 16, Date.parse('2026-12-27T08:30:00Z')], ['seven_day', 'Week', 100, Date.parse('2027-01-03T02:00:00Z')]]);
+  assert.equal(reading.status, 'exhausted');
+  const [argv] = fake.runs();
+  assert.deepEqual(JSON.parse(argv[argv.indexOf('--settings') + 1]), { disableAllHooks: true });
+  assert.ok(argv.includes('--strict-mcp-config') && argv.includes('--no-session-persistence'));
+
+  // The reading serves two minutes. A finished reply forces a new one.
+  fake.reply(usageAnswer(20, 3));
+  now += 60000;
+  assert.equal((await limits.get('claude')).windows[0].used, 16);
+  assert.equal((await limits.get('claude', { force: true })).windows[0].used, 20);
+  now += 120001; fake.reply(usageAnswer(21, 3));
+  assert.equal((await limits.get('claude')).windows[0].used, 21);
+
+  // An event of a running reply updates its window at once and keeps the other one.
+  limits.observeClaude({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.25, resetsAt: Date.parse('2026-12-27T08:30:00Z') / 1000 });
+  assert.deepEqual((await limits.get('claude')).windows.map(w => [w.id, w.used]), [['five_hour', 25], ['seven_day', 3]]);
+  assert.equal((await limits.get('claude')).plan, 'Claude Pro', 'an event does not name the plan, so the name stays');
+  assert.equal(fake.runs().length, 3);
+});
+
+test('limits: a Claude limit that a reply reports outranks an older usage answer', async () => {
+  const fake = fakeClaude(usageAnswer(97, 30));
+  let now = Date.parse('2026-12-27T05:00:00Z');
+  const limits = new Limits({ cliPath: () => fake.executable, now: () => now });
+  await limits.get('claude');
+  limits.observeClaude({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: Date.parse('2026-12-27T08:30:00Z') / 1000 });
+  assert.equal((await limits.get('claude', { force: true })).status, 'exhausted');
+  now += 5 * 60000 + 1; fake.reply(usageAnswer(2, 30));
+  assert.equal((await limits.get('claude')).status, 'available', 'after 5 minutes the answer counts again, for example after a reset');
+});
+
+test('limits: without a usage answer, Claude keeps the events, and does not ask again at once', async () => {
+  const fake = fakeClaude(null);
+  let now = Date.parse('2026-12-27T05:00:00Z');
+  const limits = new Limits({ cliPath: () => fake.executable, now: () => now });
+  const first = await limits.get('claude');
+  assert.deepEqual([first.status, first.windows], ['unknown', []]);
+  assert.ok(!JSON.stringify(first).includes('private'));
+  limits.observeClaude({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.4, resetsAt: now / 1000 + 3600 });
+  await limits.get('claude');
+  assert.equal(fake.runs().length, 1);
+  now += 120001;
+  assert.equal((await limits.get('claude')).windows[0].used, 40, 'the event still counts');
+  assert.equal(fake.runs().length, 2);
+  fake.reply({ subscription_type: null, rate_limits_available: false, rate_limits: null });
+  const signedOut = await limits.get('claude', { force: true });
+  assert.deepEqual([signedOut.status, signedOut.windows], ['unknown', []]);
+  assert.match(signedOut.note, /sign-in/);
+});
+
+test('limits: a full week of one Claude model family stops only that family', async () => {
+  const { planUse } = require('../electron/overseer');
+  const at = new Date(Date.now() + 86400000).toISOString(), window = utilization => ({ utilization, resets_at: at });
+  const fake = fakeClaude(usageAnswer(10, 40, { five_hour: window(10), seven_day: window(40), seven_day_opus: window(100), model_scoped: [{ display_name: 'Fable', ...window(100) }, { display_name: 'Other', ...window(100) }, { display_name: 'Haiku', utilization: 'x' }] }));
+  const reading = await new Limits({ cliPath: () => fake.executable }).get('claude');
+  assert.deepEqual(reading.windows.map(w => [w.id, w.label]), [['five_hour', 'Session (5 hours)'], ['seven_day', 'Week'], ['seven_day_opus', 'Week, Opus'], ['seven_day_fable', 'Week, Fable']]);
+  assert.equal(reading.status, 'available');
+  assert.deepEqual(['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2'].map(model => planUse(reading, model)), [40, 100, 100]);
+});
+
+test('limits: a banked Codex reset is shown and used once, also after an attempt with no answer', async () => {
+  const dir = tmp('orin-codex-reset-'), log = path.join(dir, 'log'), mode = path.join(dir, 'mode');
+  fs.writeFileSync(mode, 'silent');
+  const fake = script('codex', `
+const fs = require('node:fs');
+const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line), mode = fs.readFileSync(${JSON.stringify(mode)}, 'utf8'), used = mode === 'done';
+  if (m.method === 'initialize') out({ id: m.id, result: {} });
+  if (m.method === 'account/rateLimits/read') out({ id: m.id, result: { rateLimits: { planType: 'plus', primary: { usedPercent: used ? 0 : 90, windowDurationMins: 300, resetsAt: 4000000000 } },
+    rateLimitResetCredits: { availableCount: used ? 0 : 2, credits: used ? [] : [{ id: 'private-id', status: 'available', expiresAt: 3000000000 }, { id: 'b', status: 'available', expiresAt: 2900000000 }, { id: 'c', status: 'redeemed', expiresAt: 1 }] } } });
+  if (m.method === 'account/rateLimitResetCredit/consume') {
+    fs.appendFileSync(${JSON.stringify(log)}, m.params.idempotencyKey + '\\n');
+    if (mode === 'silent') process.exit(1);
+    if (mode === 'reset') fs.writeFileSync(${JSON.stringify(mode)}, 'done');
+    out({ id: m.id, result: { outcome: mode === 'reset' ? 'reset' : 'nothingToReset' } });
+  }
+});
+`);
+  const limits = new Limits({ cliPath: () => fake });
+  const reading = await limits.get('codex');
+  assert.deepEqual(reading.resets, { count: 2, expiresAt: 2900000000000 });
+  assert.ok(!JSON.stringify(reading).includes('private-id'));
+  await assert.rejects(limits.redeem('claude'), /cannot use a reset/);
+  await assert.rejects(limits.redeem('codex'), /did not confirm/);
+  fs.writeFileSync(mode, 'reset');
+  const [a, b] = await Promise.all([limits.redeem('codex'), limits.redeem('codex')]);
+  assert.deepEqual([a, b], ['reset', 'reset'], 'a double click is one attempt');
+  const after = await limits.get('codex');
+  assert.deepEqual([after.windows[0].used, after.resets], [0, undefined], 'the numbers are read again');
+  fs.writeFileSync(mode, 'low');
+  assert.equal(await limits.redeem('codex'), 'nothingToReset');
+  const keys = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(keys.length, 3);
+  assert.equal(keys[0], keys[1], 'a retry has the same key, so it cannot use a second reset');
+  assert.notEqual(keys[1], keys[2]);
+});

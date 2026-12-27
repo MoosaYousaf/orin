@@ -109,6 +109,7 @@ Open Settings with ⌘, or the last button in the sidebar. The page buttons are 
 | Feature | Open it | Selector | UI | Main | Test |
 | --- | --- | --- | --- | --- | --- |
 | CLI sign-in, plan usage, updates | Settings → Subscriptions | `.settings-nav button` text "Subscriptions", `.sub-card` | `renderer/components/Settings.jsx`, `renderer/components/CliUpdate.jsx` | `electron/cli-updates.js` | `test/cli-account.test.js`, `test/cli-updates.test.js` |
+| Banked Codex reset, link to Claude resets | Settings → Subscriptions → Use reset | `.plan-resets`, `.sub-card .link` | `renderer/components/Settings.jsx` | `electron/limits.js`, `electron/providers/codex-server.js` | `test/limits.test.js` |
 | Added CLIs (OpenCode, Grok, Muse, any command) | Model menu → terminal icon, or Settings → Subscriptions → Add a CLI | `[aria-label="Add a CLI"]`, `.cli-form`, `.cli-choice` | `renderer/components/CliForm.jsx`, `renderer/components/ProviderLogo.jsx` | `electron/providers/agents.js`, `electron/providers/acp-agent.js`, `electron/providers/text-agent.js` | `test/agents.test.js` |
 | API keys, spend limit | Settings → Models | `.settings-nav button` text "Models" | `renderer/components/Settings.jsx` | `electron/secrets.js`, `electron/spend.js` | `test/spend.test.js` |
 | Ship: handoff to a new conversation | Conversation menu → Ship…, or `/ship` | `.dialog.ship`, `.ship-files`, `.ship-handoff`, `.ship-hint` | `renderer/components/Ship.jsx` | `electron/ship.mjs`, `electron/shipping.js` | `test/ship.test.js` |

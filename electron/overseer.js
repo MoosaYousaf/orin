@@ -19,8 +19,8 @@ function tierOf(model, route) {
 
 // The windows that count for a model. Claude also has weekly windows per model family: a window of one model family counts only for that family.
 function windowsFor(reading, model = '') {
-  const family = /opus/.test(model) ? 'opus' : /sonnet/.test(model) ? 'sonnet' : '';
-  return (reading?.windows || []).filter(w => !/_(opus|sonnet)$/.test(w.id) || w.id.endsWith(`_${family}`));
+  const family = /opus|sonnet|haiku|fable/.exec(model)?.[0] || '';
+  return (reading?.windows || []).filter(w => !/_(opus|sonnet|haiku|fable)$/.test(w.id) || w.id.endsWith(`_${family}`));
 }
 // Highest use of the plan windows that apply to a model.
 function planUse(reading, model = '') {

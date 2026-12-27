@@ -16,6 +16,8 @@ export function resetText(ms) {
   return `resets ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
 }
 export const leftText = w => (w.total ? `${w.left} of ${w.total} left` : `${100 - w.used}% left`);
+// The banked resets of a plan (Codex), for the ring and Settings.
+export const resetsText = resets => `${resets.count} banked reset${resets.count === 1 ? '' : 's'}${resets.expiresAt ? `, ${resets.count === 1 ? 'use' : 'use the first'} by ${new Date(resets.expiresAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : ''}`;
 // The line under or next to a window's bar. used is null after a reset with no new reading (plan-usage.mjs).
 export const windowText = w => (w.used == null ? 'Reset. No new reading yet' : [leftText(w), resetText(w.resetsAt)].filter(Boolean).join(' · '));
 export function agoText(ms) {

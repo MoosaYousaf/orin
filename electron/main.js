@@ -1121,6 +1121,12 @@ const handlers = {
   // Only the current month: the older days are for the official edition, through the extension host.
   'usage:month': () => usageLog.month(store.data),
   'limits:get': (connectionId, force) => { const cli = cliOf(connectionId); return cli ? limits.get(cli, { force: !!force }) : null; },
+  // The user confirmed it in the renderer. A used reset does not come back.
+  'limits:reset': async connectionId => {
+    const cli = accountCli(connectionId), outcome = await limits.redeem(cli);
+    audit('plan-reset', { cli, outcome });
+    return outcome;
+  },
   'update:check': () => checkUpdate(),
   'update:open': () => { if (update?.url && /^https:\/\/github\.com\//.test(update.url)) return shell.openExternal(update.url); },
   'open:external': url => {

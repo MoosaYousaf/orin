@@ -117,7 +117,7 @@ process.env.FAKE_GH_LOG = path.join(ghBin, 'log'); process.env.FAKE_GH_STATE = p
 fs.writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify({ pr: { number: 12, title: 'Parse breaking changes from the changelog', url: 'https://github.com/example/orin/pull/12', state: 'OPEN', isDraft: false, reviewDecision: 'CHANGES_REQUESTED', headRefName: 'feature/parser', baseRefName: 'main', author: { login: 'me' }, updatedAt: '2026-10-29T00:00:00Z' } }));
 // Fixed plan limits: the session window is fine, the week is near its cap.
 const inHours = h => Date.now() + h * 3600 * 1000;
-process.env.ORIN_LIMITS_FIXTURE = JSON.stringify({ claude: { plan: 'Claude Pro', windows: [{ id: 'five_hour', label: 'Session (5 hours)', used: 80, resetsAt: inHours(2) }, { id: 'seven_day', label: 'Week', used: 86, resetsAt: inHours(50) }], note: '' } });
+process.env.ORIN_LIMITS_FIXTURE = JSON.stringify({ claude: { plan: 'Claude Pro', windows: [{ id: 'five_hour', label: 'Session (5 hours)', used: 80, resetsAt: inHours(2) }, { id: 'seven_day', label: 'Week', used: 86, resetsAt: inHours(50) }], note: '' }, codex: { plan: 'ChatGPT Plus', windows: [{ id: 'primary', label: 'Session (5 hours)', used: 30, resetsAt: inHours(3) }], note: '', resets: { count: 2, expiresAt: inHours(300) } } });
 process.env.ORIN_MARKET_FIXTURE = JSON.stringify({ models: [
   { key: 'catalog:anthropic:claude-opus-5-5', source: 'models.dev', provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5', input: 5, output: 25, context: 200000, release: '2026-12-01', openWeights: false, connectionId: 'claude-code', route: 'subscription', via: 'Claude Code' },
   { key: 'openrouter:open/test', source: 'OpenRouter', provider: 'open', id: 'open/test', name: 'Open Test', input: 0, output: 0, context: 32000, release: '2026-12-01', openWeights: true, connectionId: null, route: null, via: 'OpenRouter API key' }
@@ -1203,6 +1203,13 @@ app.whenReady().then(async () => {
     await clickText(win, '.settings-nav button', 'Subscriptions');
     await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Subscriptions' && document.querySelectorAll('.sub-card').length >= 1 && [...document.querySelectorAll('.settings-body h3')].some(h => ['Ready', 'Not installed'].includes(h.textContent))`, 'the Subscriptions page lists the CLIs by state');
     await until(win, `['Codex', 'Claude Code', 'Antigravity'].every(name => [...document.querySelectorAll('.sub-card')].some(card => card.querySelector('strong')?.textContent === name && [...card.querySelectorAll('button')].some(button => button.textContent.includes('Update to latest'))))`, 'Codex, Claude Code, and Antigravity offer CLI updates');
+    // A banked Codex reset asks first. Claude's resets are on its own page.
+    await until(win, `[...document.querySelectorAll('.sub-card .link')].some(b => b.textContent.includes('Open Claude usage'))`, 'the Claude card links to its usage page');
+    await clickText(win, '.plan-resets .btn', 'Use reset');
+    await until(win, `[...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]')].some(d => d.textContent.includes('Use a banked Codex reset?') && d.textContent.includes('2 banked resets'))`, 'a banked reset asks before it is used');
+    await shot(win, '3c-reset-question');
+    await clickText(win, 'button', 'Cancel');
+    await until(win, `!document.body.textContent.includes('Use a banked Codex reset?') && !!document.querySelector('.plan-resets .btn:not(:disabled)')`, 'Cancel keeps the reset');
     await shot(win, '3c-subscriptions');
     await clickText(win, '.settings-nav button', 'Usage');
     await until(win, `document.querySelector('.settings-body h2')?.textContent === 'Usage' && [...document.querySelectorAll('.usage-table tbody tr')].some(row => row.querySelector('strong')?.textContent === 'claude-opus-5-5' && [...row.querySelectorAll('td')].map(cell => cell.textContent).join() === '1,1,200,44K,900,In your plan')`, 'the Usage page lists the totals of the saved reply');
