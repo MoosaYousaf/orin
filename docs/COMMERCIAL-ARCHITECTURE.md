@@ -4,7 +4,7 @@ Orchestaff starts from the same public application in all editions. The [Free ba
 
 ## Build boundary
 
-The public checkout builds with the existing npm scripts. `electron/edition.js` loads the bundled community descriptor synchronously. The default descriptor registers no additional operations. `renderer/extensions/community.js` supplies an empty list of Settings pages.
+The public checkout builds with the existing npm scripts. `electron/edition.js` loads the bundled community descriptor synchronously. The default descriptor registers no additional operations. `renderer/extensions/community.js` supplies an empty list of Settings pages. Each page needs `id`, `label`, `icon` (a lucide-react component), and `Component`.
 
 An official build can replace those two entry points in a separate staging tree. Keep private modules out of the public checkout. No environment variable, user setting, renderer argument, downloaded script or filesystem search selects an edition. Bundled code is trusted application code and can be inspected by customers. This boundary organizes distribution, it cannot guarantee secrecy of shipped code.
 

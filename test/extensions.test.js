@@ -119,11 +119,12 @@ test('registration closes at startup and shutdown aborts pending work and dispos
 
 test('renderer exposes only explicitly registered bundled settings pages', async () => {
   const { settingsPages } = await import('../renderer/extensions/index.js');
-  const page = { id: 'account', label: 'Account', Component: () => null };
+  const page = { id: 'account', label: 'Account', icon: () => null, Component: () => null };
   assert.deepEqual(await settingsPages(['account'], async () => ({ pages: [page, { id: 'other' }] })),
     [{ ...page, id: 'extension:account' }]);
   assert.deepEqual(await settingsPages(['account']), []);
   assert.deepEqual(await settingsPages(['account'], async () => ({ pages: [page, page] })), []);
+  assert.deepEqual(await settingsPages(['account'], async () => ({ pages: [{ ...page, icon: undefined }] })), [], 'each page brings its own icon');
   assert.deepEqual(await settingsPages(['account'], async () => { throw Error('load'); }), []);
 });
 

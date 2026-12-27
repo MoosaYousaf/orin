@@ -465,7 +465,7 @@ export default function Settings() {
       <div className="settings" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1} ref={box}>
         <nav className="settings-nav" aria-label="Settings pages">
           {sections.map(s => <button key={s.id} aria-current={section === s.id ? 'page' : undefined} className={section === s.id ? 'on' : ''} onClick={() => setUi({ settings: s.id })}><s.icon size={15} /> {s.label}</button>)}
-          {additional.map(page => <button key={page.id} aria-current={section === page.id ? 'page' : undefined} className={section === page.id ? 'on' : ''} onClick={() => setUi({ settings: page.id })}><Plug size={15} /> {page.label}</button>)}
+          {additional.map(page => <button key={page.id} aria-current={section === page.id ? 'page' : undefined} className={section === page.id ? 'on' : ''} onClick={() => setUi({ settings: page.id })}><page.icon size={15} /> {page.label}</button>)}
         </nav>
         <div className="settings-body">
           <button className="icon-btn settings-close" title="Close (Esc)" aria-label="Close Settings" onClick={close}><X size={16} /></button>
