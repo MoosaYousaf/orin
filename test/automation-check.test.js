@@ -78,3 +78,38 @@ test('team check: unchanged files keep a pass; a failure runs again unless it is
   assert.equal(await go('sleep 20', { signal: stop.signal }), null);
   assert.equal(fs.existsSync(folder), false);
 });
+
+// `git stash create` refuses each of these states. The copy must still have the current files, never the last commit.
+const NO_STASH = {
+  'an unresolved merge': ({ repo, git }) => {
+    git('checkout', '-q', '--', 'a.txt');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'base\n'); git('add', 'b.txt'); git('commit', '-qm', 'b');
+    git('checkout', '-qb', 'other'); fs.writeFileSync(path.join(repo, 'b.txt'), 'theirs\n'); git('commit', '-qam', 'theirs');
+    git('checkout', '-q', '-'); fs.writeFileSync(path.join(repo, 'b.txt'), 'ours\n'); git('commit', '-qam', 'ours');
+    assert.throws(() => execFileSync('git', ['merge', '-q', 'other'], { cwd: repo, stdio: 'pipe' }));
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n');
+  },
+  'a file added with intent to add': ({ git }) => git('add', '-N', 'new.txt'),
+  'a locked index': ({ repo }) => fs.writeFileSync(path.join(repo, '.git/index.lock'), '')
+};
+for (const [state, enter] of Object.entries(NO_STASH)) test(`team check: with ${state} it still runs on the current files`, async t => {
+  const at = place(t);
+  enter(at);
+  assert.throws(() => execFileSync('git', ['stash', 'create'], { cwd: at.repo, stdio: 'pipe' }), 'the fixture works');
+  const index = fs.readFileSync(path.join(at.repo, '.git/index'));
+  const result = await at.go('cat a.txt new.txt; cat b.txt 2>/dev/null; true');
+  assert.equal(result.passed, true, result.output);
+  assert.match(result.output, /^two\nnew/);
+  if (state === 'an unresolved merge') assert.match(result.output, /<<<<<<< [^]*ours[^]*theirs/, 'the conflict is in the copy');
+  assert.deepEqual(fs.readFileSync(path.join(at.repo, '.git/index')), index, 'the index of the user does not change');
+});
+
+test('team check: when the current files cannot be copied, the check fails and does not run on the last commit', async t => {
+  const at = place(t);
+  NO_STASH['an unresolved merge'](at);
+  fs.truncateSync(path.join(at.repo, 'new.txt'), 26 * 1024 * 1024); // More than a snapshot accepts.
+  const result = await at.go('true');
+  assert.equal(result.passed, false);
+  assert.match(result.output, /could not run the check: .*too large/);
+  assert.equal(at.runs.length, 0);
+});

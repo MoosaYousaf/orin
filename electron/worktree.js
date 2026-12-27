@@ -130,7 +130,9 @@ async function discard(run, branches) {
 const MAX_UNTRACKED = 2000, MAX_UNTRACKED_FILE = 20 * 1024 * 1024, MAX_UNTRACKED_TOTAL = 200 * 1024 * 1024;
 async function startCompare(cwd, folder) {
   const top = await root(cwd);
-  const stash = (await git(top, ['stash', 'create']).catch(() => '')).trim();
+  // An empty answer means no tracked changes. A failure (an unresolved merge, a file from `git add -N`, a locked index)
+  // does not, so the current files come from a snapshot then. When that fails too, there is no copy.
+  const stash = await git(top, ['stash', 'create']).then(out => out.trim(), async () => (await currentFiles({ top })).commit);
   const from = stash || (await git(top, ['rev-parse', 'HEAD'])).trim();
   fs.mkdirSync(path.dirname(folder), { recursive: true });
   await git(top, ['worktree', 'add', '--detach', folder, from]);
