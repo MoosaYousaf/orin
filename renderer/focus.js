@@ -38,6 +38,16 @@ export function useReturnFocus(open, to) {
   return back;
 }
 
+// Runs a command, then focuses what `target` returns, unless the user moved the focus while the command ran.
+export async function focusAfter(run, target) {
+  const from = opener();
+  try { return await run(); }
+  finally {
+    // A menu or dialog that closes with the command gives its focus back first.
+    setTimeout(() => { if (nowhere() || document.activeElement === from) target()?.focus(); });
+  }
+}
+
 const modals = [];
 export const modalOpen = () => modals.length > 0 || !!document.querySelector('dialog:modal');
 

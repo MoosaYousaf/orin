@@ -160,8 +160,10 @@ const hfReady = require('../test/fixtures/fake-hf.cjs').server().then(({ srv, ba
 const { ipcMain } = require('electron');
 const registered = new Set();
 const originalHandle = ipcMain.handle;
+// While this is a promise, the answer to a tmux layout waits for it.
+let layoutHeld = null;
 ipcMain.handle = function (name, handler) {
-  originalHandle.call(this, name, handler);
+  originalHandle.call(this, name, name === 'terminal:layout' ? async (...args) => { const result = await handler(...args); await layoutHeld; return result; } : handler);
   registered.add(name);
 };
 require('../electron/main.js');
@@ -1477,8 +1479,23 @@ app.whenReady().then(async () => {
       await until(win, `document.activeElement?.matches('.xterm-helper-textarea')`, 'a split gives the focus back to the terminal');
       await click(win, '[aria-label="tmux layout"]');
       await until(win, `!!document.querySelector('.layout-grid [aria-label="1 left, 2 right"]')`, 'tmux layout picker opens');
+      // A menu that opens before the layout answers stays open: the terminal takes the focus only if the user did not move it.
+      let releaseLayout;
+      layoutHeld = new Promise(resolve => { releaseLayout = resolve; });
+      const picker = '[data-picker="Terminal workspace"]';
       await click(win, '.layout-grid [aria-label="1 left, 2 right"]');
       await waitPanes(3);
+      await click(win, picker);
+      await until(win, `!!document.activeElement?.closest('.option-pop:popover-open')`, 'the workspace picker opens during a layout change');
+      releaseLayout(); layoutHeld = null;
+      await until(win, `document.querySelectorAll('[aria-label="tmux layout"] line').length === 2`, 'the layout button shows the new layout');
+      await sleep(200);
+      if (!await win.webContents.executeJavaScript(`!!document.activeElement?.closest('.option-pop:popover-open')`)) throw new Error('the end of a layout change closed the workspace picker');
+      await click(win, picker);
+      await until(win, `!document.querySelector('.option-pop')`, 'the workspace picker closes');
+      await click(win, '[aria-label="tmux layout"]');
+      await click(win, '.layout-grid [aria-label="1 left, 2 right"]');
+      await until(win, `document.activeElement?.matches('.xterm-helper-textarea')`, 'a layout gives the focus back to the terminal');
       const mouse = execFileSync(tmuxBin, ['-L', process.env.ORIN_TMUX_SOCKET, 'show', '-t', session, '-v', 'mouse'], { encoding: 'utf8' }).trim();
       if (mouse !== 'on') throw new Error(`tmux mouse mode is not on: ${mouse}`);
     }

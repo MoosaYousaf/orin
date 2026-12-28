@@ -6,6 +6,7 @@ import { Columns2, PanelLeftOpen, RotateCcw, Rows2, X } from 'lucide-react';
 import { useStore, getState, setUi, call, guard, toast, askConfirm, errorText } from '../store.js';
 import { LayoutPicker } from './LayoutPicker.jsx';
 import { Select } from './Select.jsx';
+import { focusAfter } from '../focus.js';
 
 // The Terminal page: a tmux client that main runs in a pseudo terminal (electron/terminal.js). Leaving the page
 // detaches; the tmux session and its programs keep running, and the page attaches to them again. Each code workspace
@@ -33,31 +34,27 @@ export default function TerminalView() {
   const reader = useStore(s => !!s.app.desktop?.screenReader);
   useEffect(() => { if (termRef.current) termRef.current.options.screenReaderMode = reader; }, [reader]);
 
-  const split = guard(async direction => {
-    try { await call('terminal:split', direction); setChosen(null); }
-    finally { termRef.current?.focus(); }
+  // A pane command gives the focus back to the terminal.
+  const command = run => guard((...args) => focusAfter(() => run(...args), () => termRef.current));
+  const split = command(async direction => { await call('terminal:split', direction); setChosen(null); });
+  const equalize = command(async () => { await call('terminal:equalize'); setChosen(null); });
+  const applyLayout = command(async id => {
+    const result = await call('terminal:layout', id);
+    setChosen(id);
+    if (result?.window === 'new') toast('This window has more panes than the layout. tmux opened it in a new window.');
   });
-  const applyLayout = guard(async id => {
-    try {
-      const result = await call('terminal:layout', id);
-      setChosen(id);
-      if (result?.window === 'new') toast('This window has more panes than the layout. tmux opened it in a new window.');
-    } finally { termRef.current?.focus(); }
-  });
-  const closeActive = guard(async () => {
-    try {
-      const command = await call('terminal:pane-command');
-      if (command && !SHELLS.has(command)) {
-        const ok = await askConfirm({
-          title: 'Close the active pane?',
-          message: `${command} runs in it. tmux stops it.`,
-          confirmLabel: 'Close pane',
-          danger: true
-        });
-        if (!ok) return;
-      }
-      await call('terminal:close-pane'); setChosen(null);
-    } finally { termRef.current?.focus(); }
+  const closeActive = command(async () => {
+    const program = await call('terminal:pane-command');
+    if (program && !SHELLS.has(program)) {
+      const ok = await askConfirm({
+        title: 'Close the active pane?',
+        message: `${program} runs in it. tmux stops it.`,
+        confirmLabel: 'Close pane',
+        danger: true
+      });
+      if (!ok) return;
+    }
+    await call('terminal:close-pane'); setChosen(null);
   });
 
   useEffect(() => {
@@ -116,9 +113,7 @@ export default function TerminalView() {
         <div className="top-actions no-drag">
           <button className="icon-btn no-drag" aria-label="Split right (⌘D)" title="Split right (⌘D)" onClick={() => split('right')}><Columns2 size={15} /></button>
           <button className="icon-btn no-drag" aria-label="Split down (⇧⌘D)" title="Split down (⇧⌘D)" onClick={() => split('down')}><Rows2 size={15} /></button>
-          <button className="icon-btn no-drag" aria-label="Equalize panes" title="Equalize panes" onClick={guard(async () => {
-            try { await call('terminal:equalize'); setChosen(null); } finally { termRef.current?.focus(); }
-          })}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M2 2v12M8 2v12M14 2v12M4 8h2m4 0h2" /></svg></button>
+          <button className="icon-btn no-drag" aria-label="Equalize panes" title="Equalize panes" onClick={equalize}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M2 2v12M8 2v12M14 2v12M4 8h2m4 0h2" /></svg></button>
           <LayoutPicker value={chosen} onChange={applyLayout} label="tmux layout" />
           <button className="icon-btn no-drag" aria-label="Close pane" title="Close pane" onClick={closeActive}><X size={15} /></button>
         </div>
