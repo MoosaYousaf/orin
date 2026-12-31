@@ -250,7 +250,9 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .prose p, .prose ul, .prose ol, .prose blockquote, .prose table { margin: 0 0 .85em; }
 .prose h1, .prose h2, .prose h3, .prose h4 { line-height: 1.3; margin: 1.3em 0 .5em; letter-spacing: -.01em; }
 .prose h1 { font-size: 1.35em; } .prose h2 { font-size: 1.2em; } .prose h3 { font-size: 1.05em; }
-.prose ul, .prose ol { padding-left: 1.4em; }
+.prose ul { padding-left: 1.4em; }
+.prose ol { padding-left: max(1.4em, calc(var(--list-marker-width, 1) * 1ch + .65em)); }
+.prose ol > li::marker { font-variant-numeric: tabular-nums; }
 .prose li { margin: .2em 0; }
 .prose a { color: var(--accent); text-decoration: none; }
 .prose a:hover { text-decoration: underline; }
@@ -415,9 +417,16 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .ghost-key { align-self: center; margin: 0 2px 0 0; flex: none; }
 .composer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 20px; box-shadow: var(--shadow); padding: 10px 10px 10px 16px; }
 .composer .input-box { flex: 1; min-width: 0; position: relative; }
-.composer textarea { position: relative; width: 100%; border: 0; background: transparent; resize: none; font-size: 14.5px; line-height: 1.5; min-height: 24px; max-height: 260px; padding: 3px 0; display: block; }
+.composer textarea { position: relative; width: 100%; border: 0; background: transparent; resize: none; font-size: 14.5px; line-height: 1.5; min-height: 24px; max-height: 260px; padding: 3px 0; display: block; overflow-x: hidden; overflow-y: auto; }
+.composer textarea.has-chips { color: transparent; caret-color: var(--text); }
+.composer textarea.has-chips::selection { background: var(--accent); color: var(--on-accent); }
 /* Inline completion: a copy of the text behind the transparent box, with the rest of the suggestion after it. */
-.composer .ghost-mirror { position: absolute; inset: 0; overflow: hidden; pointer-events: none; font-size: 14.5px; line-height: 1.5; padding: 3px 0; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; }
+.composer .ghost-mirror { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; scrollbar-color: transparent transparent; pointer-events: none; font-size: 14.5px; line-height: 1.5; padding: 3px 0; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; }
+.composer .ghost-mirror.has-chips { color: var(--text); }
+.mention-chip { position: relative; background: var(--selected); border-radius: 4px; box-shadow: 0 0 0 1px var(--border); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.mention-at { position: relative; color: transparent; }
+.mention-logo { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: inline-grid; place-items: center; pointer-events: none; line-height: 1; }
+.mention-logo .logo-letter { font-size: 8px; border-radius: 3px; border-width: 1px; }
 .composer .ghost-rest { color: var(--text-3); }
 .composer textarea::placeholder { color: var(--text-3); }
 /* The row under the box stays on one line at every pane width. useFitRow (Composer.jsx) sets the lowest level at which
@@ -515,6 +524,7 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 /* Provider logos: the color identifies the provider. Each one keeps 3:1 on the panel in both themes. */
 .logo { flex: none; }
 .logo-letter { display: grid; place-items: center; font-size: 13px; font-weight: 700; border-radius: 6px; border: 1.5px solid currentColor; }
+.logo-letter::before { content: attr(data-letter); }
 .logo-claude { color: light-dark(#c2572f, #ff9d75); }
 .logo-openai { color: light-dark(#0b8062, #6fe0a8); }
 .logo-gemini, .logo-antigravity { color: light-dark(#1f6fd6, #7fdcff); }
@@ -838,6 +848,7 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .app.focus .msg.assistant > :is(.tool, .thinking) + .prose,
 .app.focus .msg.assistant > .prose + :is(.tool, .thinking) { margin-top: 12px; }
 .app.focus .prose { font: inherit; }
+.app.focus .prose ol { padding-left: max(1.4em, calc((var(--list-marker-width, 1) + 2) * 1ch)); }
 .app.focus .prose :is(h1, h2, h3, h4) { font-size: 1em; font-weight: 700; margin: 1em 0 .4em; }
 .app.focus .prose :is(p, ul, ol) { margin: 0 0 .6em; }
 .app.focus .tool { border: 0; background: none; margin: 4px 0; overflow: visible; }
@@ -846,6 +857,7 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .app.focus .composer { border-radius: 6px; border: 1px solid var(--border-strong); box-shadow: none; background: var(--bg); padding: 6px 6px 6px 26px; position: relative; }
 .app.focus .composer .input-box::before { content: '>'; position: absolute; left: -15px; top: 3px; font: 13px/1.55 var(--mono); color: var(--text-3); }
 .app.focus .composer textarea, .app.focus .composer .ghost-mirror { font: 13px/1.55 var(--mono); }
+.app.focus .mention-logo .logo { width: 10px; height: 10px; }
 .app.focus .composer-row { font-family: var(--mono); }
 
 /* Desktop settings */
@@ -943,6 +955,7 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 ::highlight(orin-find-current) { background-color: var(--accent); color: var(--on-accent); }
 /* In the message box the typed text is drawn by the box over its mirror, so the current match gets a strong grey. */
 .composer .ghost-mirror span::highlight(orin-find-current) { background-color: rgba(128, 128, 128, .7); color: transparent; }
+.composer .ghost-mirror.has-chips span::highlight(orin-find-current) { color: var(--text); }
 
 /* Sidebar search across all conversations. */
 .side-search { margin: 6px 10px 8px; height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-radius: 7px; border: 1px solid var(--border); color: var(--text-3); }

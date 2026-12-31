@@ -1,7 +1,7 @@
 // The engineers that the user names in a message with @: the user's own agents, and the models of ready CLIs.
 // A message that names one or more goes to the Overseer (planner.js) on the conversation's own model, which hands each
-// part to the named engineer. Main reads the names from the text, so a sent message needs no extra field.
-const TOKEN = /(?:^|\s)@((?:[^\s\\]|\\ )+)/g;
+// part to the named engineer. Routing reads the text; the mentions field saved on a sent message is only for display.
+const { tokenizeMentions } = require('./mention-syntax.mjs');
 const slug = name => String(name).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60);
 
 // candidates: overseer.candidates with all: true. agents: the active agents of the Automation store.
@@ -32,8 +32,8 @@ function targets({ candidates = [], agents = [], connections = [], workspaceId }
 function named(text, list, isFile = () => false) {
   const byRef = new Map(list.map(t => [t.ref.toLowerCase(), t]));
   const found = [];
-  for (const [, raw] of String(text).matchAll(TOKEN)) {
-    const ref = raw.replace(/[.,;:!?)]+$/, ''), target = byRef.get(ref.toLowerCase());
+  for (const { ref } of tokenizeMentions(text)) {
+    const target = byRef.get(ref.toLowerCase());
     if (target && !found.includes(target) && !isFile(ref)) found.push(target);
   }
   return found;

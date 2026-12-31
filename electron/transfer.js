@@ -10,7 +10,7 @@ const FORMAT = 'orin-conversation';
 const MAX_FILES = 50 * 1024 * 1024;
 const PART_TYPES = new Set(['text', 'thinking', 'tool', 'image', 'file']);
 const { history } = require('./artifacts.mjs');
-const MESSAGE_FIELDS = ['artifactLabel', 'artifactActions', 'role', 'at', 'parts', 'model', 'connectionId', 'compact', 'error', 'stopped', 'duration', 'prompt'];
+const MESSAGE_FIELDS = ['artifactLabel', 'artifactActions', 'role', 'at', 'parts', 'model', 'connectionId', 'compact', 'error', 'stopped', 'duration', 'prompt', 'mentions'];
 
 function toJson(thread) {
   let budget = MAX_FILES;
@@ -57,7 +57,11 @@ const PART_FIELDS = {
   image: { mediaType: v => /^image\/(png|jpeg|gif|webp)$/.test(v), data: v => isString(v) && BASE64.test(v), name: optional(isString) },
   file: { name: isString, data: optional(v => isString(v) && BASE64.test(v)), missing: optional(v => typeof v === 'boolean'), mediaType: optional(isString), size: optional(Number.isFinite) }
 };
-const MESSAGE_TYPES = { artifactLabel: optional(v => typeof v === 'string' && /^Artifact [a-z0-9-]+ v[1-9]\d*$/.test(v)), at: optional(Number.isFinite), model: optional(isString), connectionId: optional(isString), error: optional(isString), stopped: optional(v => typeof v === 'boolean'), duration: optional(Number.isFinite), prompt: optional(isString) };
+const isMention = v => v && typeof v === 'object' && !Array.isArray(v)
+  && Object.keys(v).length === 2
+  && isString(v.ref) && v.ref.length > 0 && v.ref.length <= 200
+  && isString(v.connectionId) && v.connectionId.length > 0 && v.connectionId.length <= 200;
+const MESSAGE_TYPES = { artifactLabel: optional(v => typeof v === 'string' && /^Artifact [a-z0-9-]+ v[1-9]\d*$/.test(v)), at: optional(Number.isFinite), model: optional(isString), connectionId: optional(isString), error: optional(isString), stopped: optional(v => typeof v === 'boolean'), duration: optional(Number.isFinite), prompt: optional(isString), mentions: optional(v => Array.isArray(v) && v.length <= 50 && v.every(isMention)) };
 const decoded = data => Math.floor((data?.length || 0) * 3 / 4);
 
 // Checks an export and returns { title, messages }. File parts keep their data until writeFiles places them.

@@ -1,12 +1,14 @@
 import { selectedEntry } from '../artifact-state.mjs';
 import { reference } from '../../electron/artifacts.mjs';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { completeMentions } from '../../electron/mention-syntax.mjs';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Square, Plus, Mic, Paperclip, AtSign, Sparkles, SquareSlash, ChevronLeft, Columns2, X } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { modesOf } from '../labels.js';
 import { useStore, getState, call, guard, toast, askConfirm, askText, setUi, newThread, openThread, openInSplit, focusPane, shipThread } from '../store.js';
 import { isLong } from '../../electron/ship.mjs';
-import { CommandMenu, useCommands, useMenuItems, trigger, builtin, BUILTINS, optionId } from './CommandMenu.jsx';
+import { CommandMenu, useCommands, useMentionTargets, useMenuItems, trigger, builtin, BUILTINS, optionId } from './CommandMenu.jsx';
+import { MentionChip } from './MentionChip.jsx';
 import { startVoice, stopVoice, cancelVoice } from '../voice/voice.js';
 import { PromptLibrary } from './PromptLibrary.jsx';
 import { ModelPicker } from './ModelPicker.jsx';
@@ -360,11 +362,19 @@ export function Composer({ thread, workspace, modelLabel }) {
   const mode = modes.find(m => m.id === thread.mode) || modes[0];
 
   const update = value => { setText(value); drafts.set(thread.id, value); persist(thread.id); };
+  const [caret, setCaret] = useState(null);
+  const hasAt = text.includes('@');
+  const mentionTargets = useMentionTargets(hasAt, workspace.id, thread.id);
+  const chips = useMemo(
+    () => (hasAt && mentionTargets.length ? completeMentions(text, mentionTargets, { caret }) : []),
+    [hasAt, mentionTargets, text, caret]
+  );
+  const hasChips = chips.length > 0;
   // The / or @ menu follows the caret. A closed menu stays closed until the trigger word changes.
   const [menu, setMenu] = useState(null);
   const [index, setIndex] = useState(0);
   const dismissed = useRef(null); // a ref, so an onSelect in the same event sees the Escape at once
-  const items = useMenuItems(menu, workspace.id, thread);
+  const items = useMenuItems(menu, workspace.id, thread, mentionTargets);
   const follow = (value, caret) => {
     const found = trigger(value, caret);
     const key = found && `${found.kind}:${found.start}`;
@@ -386,6 +396,7 @@ export function Composer({ thread, workspace, modelLabel }) {
     if (!el) return;
     el.style.height = 'auto';
     if (text) el.style.height = Math.min(el.scrollHeight, 260) + 'px';
+    if (mirror.current) mirror.current.scrollTop = el.scrollTop;
   }, [text]);
   useEffect(() => {
     const onDraft = e => { if (e.detail === thread.id) { setText(drafts.get(thread.id) ?? ''); input.current?.focus(); } };
@@ -415,7 +426,7 @@ export function Composer({ thread, workspace, modelLabel }) {
     const pad = before && !/\s$/.test(before) ? ' ' : '';
     const value = before + pad + '@' + text.slice(caret), at = caret + pad.length + 1;
     update(value);
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(at, at); dismissed.current = null; follow(value, at); });
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(at, at); setCaret(at); dismissed.current = null; follow(value, at); });
   };
   // Orchestaff's own commands run here, for every model, and never go to the model.
   const signal = name => window.dispatchEvent(new CustomEvent('orin-picker', { detail: `${thread.id}:${name}` }));
@@ -448,7 +459,7 @@ export function Composer({ thread, workspace, modelLabel }) {
     const el = input.current;
     if (item.kind === 'builtin' && !item.hint) { runBuiltin({ name: item.name, args: '' }); return; }
     update(`/${item.name} ${rest.trimStart()}`); setMenu(null);
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(item.name.length + 2, item.name.length + 2); });
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(item.name.length + 2, item.name.length + 2); setCaret(item.name.length + 2); });
   };
   // A picked item: commands as above; files go into the text.
   const choose = item => {
@@ -469,9 +480,21 @@ export function Composer({ thread, workspace, modelLabel }) {
     update(value);
     // A folder keeps the menu open, so the search goes on inside it.
     if (item.kind === 'folder') follow(value, head.length); else setMenu(null);
-    requestAnimationFrame(() => el.setSelectionRange(head.length, head.length));
+    requestAnimationFrame(() => { el.setSelectionRange(head.length, head.length); setCaret(head.length); });
   };
   const onKey = e => {
+    if (e.key === 'Backspace' && !e.nativeEvent.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      const el = e.currentTarget;
+      if (el.selectionStart === el.selectionEnd) {
+        const hit = chips.find(c => c.end === el.selectionStart);
+        if (hit) {
+          e.preventDefault();
+          el.setSelectionRange(hit.start, hit.end);
+          document.execCommand('delete');
+          return;
+        }
+      }
+    }
     if (menu && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length) { e.preventDefault(); setIndex(i => (i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length); return; }
     if (menu && (e.key === 'Enter' || e.key === 'Tab') && items[index] && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); choose(items[index]); return; }
     if (menu && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismissed.current = `${menu.kind}:${menu.start}`; setMenu(null); return; }
@@ -521,6 +544,21 @@ export function Composer({ thread, workspace, modelLabel }) {
     setting({ mode: id });
   };
 
+  const mirrorNodes = useMemo(() => {
+    if (!hasChips) return <span>{text}</span>;
+    const parts = [];
+    let cursor = 0;
+    for (const chip of chips) {
+      if (chip.start > cursor) parts.push(<span key={`t-${cursor}`}>{text.slice(cursor, chip.start)}</span>);
+      const connection = app.connections.find(c => c.id === chip.target.connectionId);
+      const tokenText = text.slice(chip.start, chip.end);
+      parts.push(<MentionChip key={`c-${chip.start}`} mention={chip.target.ref} text={tokenText} connection={connection} />);
+      cursor = chip.end;
+    }
+    if (cursor < text.length) parts.push(<span key={`t-${cursor}`}>{text.slice(cursor)}</span>);
+    return parts;
+  }, [hasChips, chips, text, app.connections]);
+
   return (
     <div className="composer-wrap">
       <CommandMenu id={`commands-${thread.id}`} open={menu} items={items} index={index} onPick={choose} onHover={setIndex} />
@@ -558,15 +596,20 @@ export function Composer({ thread, workspace, modelLabel }) {
         </div>}
         <div className="input-box">
           {/* The mirror repeats the typed text behind the box: it shows the rest of a completion, and ⌘F finds typed words in it. */}
-          <div className="ghost-mirror" ref={mirror} aria-hidden="true"><span>{text}</span>{rest ? <span className="ghost-rest">{rest}</span> : null}</div>
+          <div className={hasChips ? 'ghost-mirror has-chips' : 'ghost-mirror'} ref={mirror} aria-hidden="true">
+            {mirrorNodes}
+            {rest ? <span className="ghost-rest">{rest}</span> : text.endsWith('\n') ? <br /> : null}
+          </div>
           <textarea
-            ref={input} autoFocus={getState().ui.threadId === thread.id} rows={1} value={text} className={ghost ? 'ghost' : ''}
+            ref={input} autoFocus={getState().ui.threadId === thread.id} rows={1} value={text}
+            className={[ghost && 'ghost', hasChips && 'has-chips'].filter(Boolean).join(' ') || undefined}
             placeholder={ghost || `Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}… (/ for commands, @ for agents and files)`}
             aria-label={`Message ${thread.planner ? 'the Overseer' : modelLabel.split(' · ')[0]}`} aria-autocomplete="list" aria-haspopup="listbox"
             aria-controls={menu ? `commands-${thread.id}` : undefined} aria-activedescendant={menu && items[index] ? optionId(`commands-${thread.id}`, index) : undefined}
-            onChange={e => { update(e.target.value); follow(e.target.value, e.target.selectionStart); }}
-            onSelect={e => { setAtEnd(e.target.selectionStart === e.target.value.length); if (menu || e.target.value.includes('@') || e.target.value.startsWith('/')) follow(e.target.value, e.target.selectionStart); }}
-            onBlur={() => setMenu(null)}
+            onFocus={e => setCaret(e.target.selectionStart)}
+            onChange={e => { setCaret(e.target.selectionStart); update(e.target.value); follow(e.target.value, e.target.selectionStart); }}
+            onSelect={e => { setAtEnd(e.target.selectionStart === e.target.value.length); setCaret(e.target.selectionStart); if (menu || e.target.value.includes('@') || e.target.value.startsWith('/')) follow(e.target.value, e.target.selectionStart); }}
+            onBlur={() => { setMenu(null); setCaret(null); }}
             onPaste={e => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); attach(files); } }}
             onKeyDown={onKey}
             onScroll={e => { if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop; }}

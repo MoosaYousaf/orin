@@ -156,6 +156,39 @@ test('named: names turn the Overseer on for the run, stay for an answer, and end
   assert.equal(engineer.planner, undefined, 'an engineer cannot call others');
 });
 
+test('named: sent messages save mentions with only ref and connectionId, and omit them when empty', t => {
+  const home = tmp('orin-mentions-home-'), repo = tmp('orin-mentions-ws-'), saved = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { process.env.HOME = saved; for (const d of [home, repo]) fs.rmSync(d, { recursive: true, force: true }); });
+  sh(repo, 'init', '-q', '-b', 'main'); fs.writeFileSync(path.join(repo, 'a'), 'a'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'base');
+  const store = new Store(path.join(home, 'data.json'));
+  const workspace = store.addWorkspace(repo);
+  const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: { enabledConfigs: () => [], cliConfigs: async () => [] }, send: () => {} });
+  runner.planner = new Planner({ store, runner, limits: null, dir: path.join(home, 'Runs') });
+  runner.overseerCandidates = () => CANDIDATES;
+  const real = runner.resolve.bind(runner);
+  runner.resolve = id => { const found = real(id); return { ...found, connection: { ...found.connection, ready: true } }; };
+  runner.execute = async () => {};
+
+  const thread = store.addThread(workspace.id, { connectionId: 'claude-code', model: '', effort: '', mode: 'auto' });
+  runner.start(thread.id, { text: 'Ask @GPT and @unknown' });
+  assert.deepEqual(thread.messages[0].mentions, [{ ref: 'gpt', connectionId: 'codex' }]);
+  assert.deepEqual(Object.keys(thread.messages[0].mentions[0]).sort(), ['connectionId', 'ref']);
+
+  runner.runs.delete(thread.id);
+  runner.start(thread.id, { text: 'No mention here' });
+  assert.equal('mentions' in thread.messages[1], false);
+
+  runner.runs.delete(thread.id);
+  fs.writeFileSync(path.join(repo, 'gpt'), 'a real file');
+  runner.start(thread.id, { text: 'Read @gpt' });
+  assert.equal('mentions' in thread.messages[2], false);
+
+  runner.runs.delete(thread.id);
+  runner.start(thread.id, { text: 'Ask @opus instead', editMessageId: thread.messages[2].id });
+  assert.deepEqual(thread.messages[2].mentions, [{ ref: 'opus', connectionId: 'claude-code' }]);
+});
+
 test('named: the coordinator gets the names as the only choices of the dispatch tool', async t => {
   const { planner, named } = held(t);
   const run = await planner.ensure('planner', { turn: 'm', named: named(['gpt', 'opus']) });

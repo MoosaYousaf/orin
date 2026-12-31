@@ -44,3 +44,34 @@ test('conversation export: JSON round trip keeps text, thinking, tool calls, ima
   assert.throws(() => transfer.parse('{"format":"other"}'), /not an Orchestaff conversation/);
   assert.throws(() => transfer.parse('not json'), /not an Orchestaff conversation/);
 });
+
+test('conversation export: round trip keeps mentions, old exports without mentions import, and malformed mentions fail', () => {
+  const mentions = [{ ref: 'gpt', connectionId: 'codex' }, { ref: 'opus', connectionId: 'claude-code' }];
+  const withMentions = { id: 't', title: 'Mentions', createdAt: 1, messages: [
+    { id: 'm1', at: 2, role: 'user', mentions, parts: [{ type: 'text', text: 'Ask @gpt and @opus' }] }
+  ] };
+  const imported = transfer.parse(transfer.toJson(withMentions));
+  assert.deepEqual(imported.messages[0].mentions, mentions);
+
+  const withoutMentions = { format: transfer.FORMAT, version: 1, title: 'Old', createdAt: 1, messages: [
+    { role: 'user', parts: [{ type: 'text', text: 'Ask @gpt' }] }
+  ] };
+  const oldImported = transfer.parse(JSON.stringify(withoutMentions));
+  assert.equal(oldImported.messages[0].mentions, undefined);
+
+  const badValues = [
+    null,
+    '@gpt',
+    [123],
+    [{ ref: 'gpt' }],
+    [{ ref: 'gpt', connectionId: 'codex', label: 'extra' }],
+    [{ ref: '', connectionId: 'codex' }],
+    [{ ref: 'x'.repeat(201), connectionId: 'codex' }],
+    [{ ref: 'gpt', connectionId: 'y'.repeat(201) }],
+    Array.from({ length: 51 }, (_, i) => ({ ref: `m${i}`, connectionId: 'codex' }))
+  ];
+  for (const bad of badValues) {
+    const payload = { format: transfer.FORMAT, version: 1, title: 'Bad', createdAt: 1, messages: [{ role: 'user', mentions: bad, parts: [{ type: 'text', text: 'hi' }] }] };
+    assert.throws(() => transfer.parse(JSON.stringify(payload)), /invalid mentions/);
+  }
+});

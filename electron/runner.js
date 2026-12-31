@@ -347,7 +347,8 @@ class Runner {
     if (oneTurn && preset.kind === 'cli' && thread.sessionId && !thread.replay) {
       this.store.update(threadId, { catchUp: thread.catchUp ?? history.length });
     }
-    const user = this.store.append(threadId, { role: 'user', ...(context && { artifactLabel: context.label }), parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
+    const mentions = named.length ? named.map(({ ref, connectionId }) => ({ ref, connectionId })) : null;
+    const user = this.store.append(threadId, { role: 'user', ...(context && { artifactLabel: context.label }), ...(mentions && { mentions }), parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
     const draft = new Draft();
     if (preset.cli === 'claude') draft.onClaudeLimit = info => this.limits?.observeClaude?.(info);
     const controller = new AbortController();
