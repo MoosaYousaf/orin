@@ -1,6 +1,7 @@
+import { agoText } from '../limits.js';
 import { useEffect, useState } from 'react';
-import { Plus, Pencil, Trash2 } from 'lucide-react';
-import { useStore, call, askConfirm, openAgents, openThread, errorText } from '../store.js';
+import { ChevronRight, Plus, Pencil, Trash2 } from 'lucide-react';
+import { useStore, call, getState, setUi, askConfirm, openAgents, openThread, errorText } from '../store.js';
 import { agentOf, isOpen, notesText, stateText, when } from './useAutomation.js';
 import { Select } from './Select.jsx';
 
@@ -48,7 +49,8 @@ function RoutineForm({ initial, agent: owner, canContinue, advancedSchedule, can
   };
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const set = key => value => setForm(f => ({ ...f, [key]: value }));
+  const change = patch => { setUi({ agentsDirty: 'routine' }); setForm(f => ({ ...f, ...patch })); };
+  const set = key => value => change({ [key]: value });
   const field = key => e => set(key)(e.target.type === 'checkbox' ? e.target.checked : e.target.value);
   const agent = agents.find(a => a.id === form.agentId);
   const workspace = workspaces.find(w => w.id === form.workspaceId);
@@ -64,7 +66,7 @@ function RoutineForm({ initial, agent: owner, canContinue, advancedSchedule, can
     <label className="field"><span>Name</span><input value={form.name} maxLength={100} onChange={field('name')} /></label>
     <label className="field"><span>Agent</span><Select label="Agent" value={form.agentId} placeholder="Choose an agent" options={agents.map(a => [a.id, a.name + (a.active ? '' : ' (inactive)')])} onPick={agentId => {
       const next = agents.find(a => a.id === agentId);
-      setForm(f => ({ ...f, agentId, workspaceId: f.workspaceId || (workspaces.some(w => w.id === next?.workspaceId) ? next.workspaceId : '') }));
+      change({ agentId, workspaceId: form.workspaceId || (workspaces.some(w => w.id === next?.workspaceId) ? next.workspaceId : '') });
     }} /></label>
     {agent && !agent.active && <p className="hint warn">This agent is inactive. Activate it, or the routine cannot run.</p>}
     {danger && <p className="hint warn">This agent has full access. Its runs change files and run commands without asking you.</p>}
@@ -77,7 +79,7 @@ function RoutineForm({ initial, agent: owner, canContinue, advancedSchedule, can
       {form.kind === 'weekly' && <Select label="Day" value={Number(form.day)} onPick={set('day')} options={DAYS.map((name, day) => [day, name])} />}
       {(form.kind === 'daily' || form.kind === 'weekly') && <input aria-label="Time" type="time" value={form.at} onChange={field('at')} />}
     </div></div>
-    {advanced && canSchedule && <Editor value={draft} sources={sources} onChange={value => setDrafts({ ...drafts, [form.kind]: value })} error={invalid} />}
+    {advanced && canSchedule && <Editor value={draft} sources={sources} onChange={value => { setUi({ agentsDirty: 'routine' }); setDrafts({ ...drafts, [form.kind]: value }); }} error={invalid} />}
     {locked && <p className="hint warn" role="status">
       {saved && <>Saved schedule: {scheduleText(saved, routines, advancedSchedule)}. </>}
       Advanced scheduling is unavailable. {invalid ? 'Choose a basic schedule to save these changes or cancel to discard them.' : 'Keep this schedule paused or choose a basic schedule.'}
@@ -110,18 +112,28 @@ function problem(routine, agents) {
 }
 
 // The routines of one agent, or of all of them.
-export function Routines({ automation: { state, busy, action }, agent }) {
+export function Routines({ automation: { state, busy, action }, agent, workspace, setAgentsWorkspace, startNew }) {
   const { workspaces, connections, modes } = useStore(s => s.app);
   const advancedSchedule = useAdvancedSchedule();
-  const [editing, setEditing] = useState(null);
+  const [editing, setEditing] = useState(startNew ? 'new' : null);
   const canSchedule = !!advancedSchedule && state.advancedScheduling === true;
   const readOnly = state.readOnly.includes('routines');
   const locked = readOnly || busy || !!editing;
-  const routines = state.routines.filter(r => !agent || r.agentId === agent.id);
-  const save = async (id, input) => { await call('automation:save', 'routines', id || null, input); setEditing(null); action(async () => {}); };
+  const routines = state.routines.filter(r => (!agent || r.agentId === agent.id) && (!workspace || r.workspaceId === workspace));
+  const cancel = () => { setUi({ agentsDirty: false }); setEditing(null); };
+  const save = async (id, input) => {
+    const { agentsReset, agentsPick } = getState().ui;
+    const saved = await call('automation:save', 'routines', id || null, input);
+    const ui = getState().ui;
+    if (ui.agentsPage === 'routines' && ui.agentsReset === agentsReset && ui.agentsPick === agentsPick) {
+      cancel();
+      setAgentsWorkspace(filter => filter && filter !== saved.workspaceId ? '' : filter);
+    }
+    action(async () => {});
+  };
   return <>
     {readOnly && <p className="hint warn">Routines are read only in this version of Orchestaff.</p>}
-    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agent={agent} agents={state.agents} canContinue={state.workflowRecovery} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={() => setEditing(null)} onSave={save} />}
+    {editing && <RoutineForm routines={state.routines} key={editing.id || 'new'} initial={editing === 'new' ? null : editing} agent={agent} agents={state.agents} canContinue={state.workflowRecovery} {...{ workspaces, modes, connections, advancedSchedule, canSchedule }} onCancel={cancel} onSave={save} />}
     <ul className="ag-rows routine-rows">{routines.map(routine => {
       const why = problem(routine, state.agents), manual = routine.schedule.kind === 'manual';
       const paused = extended(routine.schedule.kind) && !canSchedule;
@@ -135,7 +147,7 @@ export function Routines({ automation: { state, busy, action }, agent }) {
         <button className="icon-btn" title="Delete routine" aria-label={`Delete ${routine.name}`} disabled={locked} onClick={() => action(async () => { if (await askConfirm({ title: `Delete ${routine.name}?`, message: `This deletes the routine${active ? ' and cancels its open run' : ''}. Its conversations stay.`, confirmLabel: 'Delete', danger: true })) await call('automation:remove', 'routines', routine.id); })}><Trash2 size={14} /></button>
       </li>;
     })}</ul>
-    {!routines.length && !editing ? <p className="ag-none">A routine gives an agent the same task on a schedule or by hand. Orchestaff must be open and the Mac awake.</p> : null}
+    {!routines.length && !editing ? <p className="ag-none">{workspace ? 'No routines in this workspace.' : 'A routine gives an agent the same task on a schedule or by hand. Orchestaff must be open and the Mac awake.'}</p> : null}
     {!editing && state.agents.length ? <button className="btn" disabled={readOnly || busy} onClick={() => setEditing('new')}><Plus size={14} /> Add routine</button> : null}
   </>;
 }
@@ -143,7 +155,7 @@ export function Routines({ automation: { state, busy, action }, agent }) {
 const checkText = check => (!check ? '' : check.passed ? 'Check passed' : 'Check failed');
 
 // The runs of one agent, or of all of them: open work first, then the newest.
-export function Runs({ automation: { state, busy, action }, agent }) {
+export function Runs({ automation: { state, busy, action }, agent, workspace, hideEmpty }) {
   const { workspaces, threads } = useStore(s => s.app);
   const advancedSchedule = useAdvancedSchedule();
   const recover = (execution, mode) => action(async () => {
@@ -157,29 +169,59 @@ export function Runs({ automation: { state, busy, action }, agent }) {
     if (confirmed) await call('automation:recover', execution.id, mode);
   });
   const newest = state.executions.toReversed();
-  const mine = newest.filter(e => !agent || agentOf(e, state) === agent.id);
+  const mine = newest.filter(e => (!agent || agentOf(e, state) === agent.id) && (!workspace || e.workspaceId === workspace));
   const open = mine.filter(isOpen);
   const recent = [...open, ...mine.filter(e => !isOpen(e))].slice(0, Math.max(RECENT, open.length));
   const cause = e => (e.trigger.recovery ? (e.trigger.recovery.mode === 'retry' ? 'Retry' : 'Continuation') : e.trigger.event ? scheduleText({ ...e.trigger.event, kind: 'event' }, state.routines, advancedSchedule) : e.trigger.kind === 'schedule' ? 'Scheduled' : 'By hand');
-  if (!recent.length) return <p className="ag-none">No runs yet. {state.routines.some(r => !agent || r.agentId === agent.id) ? 'Start one from Routines.' : 'Add a routine to give work.'}</p>;
+  if (!recent.length && hideEmpty) return null;
+  if (!recent.length) return <p className="ag-none">{workspace ? 'No runs in this workspace.' : 'No runs yet.'}</p>;
+  const showWorkspace = recent.some(e => e.workspaceId !== recent[0].workspaceId);
+  const firstCause = cause(recent[0]);
+  const showCause = recent.some(e => cause(e) !== firstCause);
   return <ul className="ag-rows run-rows">{recent.map(e => {
     const routine = state.routines.find(r => r.id === e.source.id);
     const name = e.agentName || state.agents.find(a => a.id === agentOf(e, state))?.name || 'Agent';
     const there = e.threadId && threads.some(t => t.id === e.threadId);
-    return <li className="ag-row" key={e.id}>
-      <div className="ag-row-main"><strong>{e.delegation?.task ? e.delegation.task.split('\n')[0].slice(0, 120) : routine?.name || 'Deleted routine'}</strong>
-        <span>{[e.delegation?.reportOf ? `${name} checks the results` : name, when(e.startedAt || e.createdAt), workspaces.find(w => w.id === e.workspaceId)?.name, cause(e), e.reason, e.state === 'paused' && e.resumeAt && `Goes on: ${when(e.resumeAt)}`, !e.reason && e.state === 'queued' && 'Starts when its workspace and connection are free'].filter(Boolean).join(' · ')}</span>
-        {e.check ? <details className="ag-check"><summary className={e.check.passed ? 'ok' : 'bad'}>{checkText(e.check)} · <code>{e.check.command}</code></summary><pre>{e.check.output || 'No output.'}</pre></details> : null}
-        {notesText(e.notes) ? <button className={`ag-notes ${e.notes.problem ? 'warn' : ''}`} onClick={() => openAgents('memory', agentOf(e, state))}>{notesText(e.notes)}</button> : null}</div>
-      <span className={`ag-state ${e.state}`}>{stateText(e)}</span>
-      {there ? <button className="btn sm" onClick={() => openThread(e.threadId)}>Open</button> : null}
-      {state.workflowRecovery && !e.delegation && ['failed', 'interrupted'].includes(e.state) && routine?.workspaceId === e.workspaceId && !problem(routine, state.agents) &&
-        !newest.some(other => other.source.id === e.source.id && isOpen(other)) ? <>
-        {there ? <button className="btn sm" disabled={busy} onClick={() => recover(e, 'continue')}>Continue</button> : null}
-        <button className="btn sm" disabled={busy} onClick={() => recover(e, 'retry')}>Retry</button>
-      </> : null}
-      {e.state === 'paused' ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:resume', e.id))}>{e.resumeAt ? 'Resume now' : 'Resume'}</button> : null}
-      {isOpen(e) ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:cancel', e.id))}>Cancel</button> : null}
+    const at = new Date(e.startedAt || e.createdAt);
+    const hasTime = Number.isFinite(at.getTime());
+    const title = e.delegation?.task?.split('\n')[0] || e.routineName || routine?.name || routine?.prompt?.split('\n')[0] || 'Deleted routine';
+    const runTitle = e.delegation?.reportOf ? `${title} · Results review` : title;
+    const status = stateText(e);
+    const reason = typeof e.reason === 'string' && e.reason.trim().replace(/[.!]+$/, '').toLowerCase() !== status?.toLowerCase() ? e.reason : '';
+    const details = [
+      e.delegation?.reportOf ? `${name} checks the results` : name,
+      showWorkspace && (workspaces.find(w => w.id === e.workspaceId)?.name || 'Workspace unavailable'),
+      showCause && cause(e), !routine && e.routineName && 'Deleted routine',
+      reason, e.state === 'paused' && e.resumeAt && `Goes on: ${when(e.resumeAt)}`,
+      !e.reason && e.state === 'queued' && 'Starts when its workspace and connection are free'
+    ].filter(Boolean);
+    const content = <>
+      <span className="ag-run-title"><strong>{runTitle}</strong>{there && <ChevronRight size={14} aria-hidden="true" />}</span>
+      <span className="ag-run-details">
+        <span className="ag-run-timing">
+          {hasTime && <><time dateTime={at.toISOString()} title={at.toLocaleString()}>{agoText(at.getTime())}</time><span aria-hidden="true">·</span></>}
+          <span className={`ag-state ${e.state}`}>{status}</span>
+        </span>
+        <span>{details.join(' · ')}</span>
+      </span>
+    </>;
+    const canRecover = state.workflowRecovery && !e.delegation && ['failed', 'interrupted'].includes(e.state) &&
+      routine?.workspaceId === e.workspaceId && !problem(routine, state.agents) &&
+      !newest.some(other => other.source.id === e.source.id && isOpen(other));
+    const notes = notesText(e.notes);
+    return <li className="ag-row ag-run-row" key={e.id}>
+      {there ? <button type="button" className="ag-run-open" title="Open" onClick={() => openThread(e.threadId)}>{content}</button>
+        : <div className="ag-run-static">{content}</div>}
+      {e.check ? <details className="ag-check"><summary className={e.check.passed ? 'ok' : 'bad'}>{checkText(e.check)} · <code>{e.check.command}</code></summary><pre>{e.check.output || 'No output.'}</pre></details> : null}
+      {(notes || canRecover || isOpen(e)) && <div className="ag-run-actions">
+        {notes ? <button className={`ag-notes ${e.notes.problem ? 'warn' : ''}`} onClick={() => openAgents('memory', agentOf(e, state))}>{notes}</button> : null}
+        {canRecover && <>
+          {there ? <button className="btn sm" disabled={busy} onClick={() => recover(e, 'continue')}>Continue</button> : null}
+          <button className="btn sm" disabled={busy} onClick={() => recover(e, 'retry')}>Retry</button>
+        </>}
+        {e.state === 'paused' ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:resume', e.id))}>{e.resumeAt ? 'Resume now' : 'Resume'}</button> : null}
+        {isOpen(e) ? <button className="btn sm" disabled={busy} onClick={() => action(() => call('automation:cancel', e.id))}>Cancel</button> : null}
+      </div>}
     </li>;
   })}</ul>;
 }

@@ -15,7 +15,7 @@ const main = files('electron', /\.(js|mjs)$/);
 const none = (hits, fix) => assert.ok(!hits.length, `${fix}\n${hits.join('\n')}`);
 
 // The main-process modules that the renderer shares. They are pure: no imports.
-const SHARED = ['electron/artifacts.mjs', 'electron/ship.mjs'];
+const SHARED = ['electron/artifacts.mjs', 'electron/ship.mjs', 'electron/mention-syntax.mjs'];
 const PACKAGES = /^(react|react-dom|react-markdown|remark-gfm|lucide-react|mermaid|@xterm\/[\w-]+)(\/|$)/;
 function badImports(source, file) {
   const names = [/^\s*import\s*['"]([^'"\n]+)['"]/gm, /^\s*(?:import|export|\})[^'"\n]*\bfrom\s*['"]([^'"\n]+)['"]/gm, /\b(?:import|require)\(\s*['"]([^'"\n]+)['"]\s*\)/g]

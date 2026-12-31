@@ -63,10 +63,31 @@ export function useCommands(open, workspaceId, { connectionId, model, id }) {
   return commands;
 }
 
-export function useMenuItems(open, workspaceId, thread) {
+export function useMentionTargets(active, workspaceId, threadId) {
+  const [targets, setTargets] = useState([]);
+  const scope = useRef({ threadId, workspaceId });
+  useEffect(() => {
+    const switched = scope.current.threadId !== threadId || scope.current.workspaceId !== workspaceId;
+    scope.current = { threadId, workspaceId };
+    if (switched || !active || !workspaceId) setTargets([]);
+    if (!active || !workspaceId) return;
+    let live = true, timer = 0;
+    const load = () => call('mentions:targets', workspaceId).then(
+      list => { if (live && Array.isArray(list)) setTargets(list); },
+      () => {}
+    );
+    load();
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(() => { timer = 0; if (live) load(); }, 300); };
+    const offChanged = window.orin.on('changed', schedule);
+    const offAutomation = window.orin.on('automation-changed', schedule);
+    return () => { live = false; clearTimeout(timer); offChanged(); offAutomation(); };
+  }, [active, workspaceId, threadId]);
+  return targets;
+}
+
+export function useMenuItems(open, workspaceId, thread, targets = []) {
   const commands = useCommands(open?.kind === 'slash', workspaceId, thread);
   const [files, setFiles] = useState([]);
-  const [targets, setTargets] = useState([]);
   const kind = open?.kind, query = open?.query ?? '';
   useEffect(() => {
     if (kind !== 'mention' || !workspaceId) return;
@@ -74,12 +95,6 @@ export function useMenuItems(open, workspaceId, thread) {
     const timer = setTimeout(() => call('files:search', workspaceId, query).then(list => { if (live) setFiles(list); }, () => {}), 60);
     return () => { live = false; clearTimeout(timer); };
   }, [kind, query, workspaceId]);
-  useEffect(() => {
-    if (kind !== 'mention' || !workspaceId) { setTargets([]); return; }
-    let live = true;
-    call('mentions:targets', workspaceId).then(list => { if (live) setTargets(list); }, () => {});
-    return () => { live = false; };
-  }, [kind, workspaceId]);
   if (kind === 'slash') return [...rank(BUILTINS.map(c => ({ ...c, kind: 'builtin' })), query), ...rank(commands || [], query)].slice(0, 60);
   if (kind === 'mention') {
     const words = query.toLowerCase().split(/[\s-]+/).filter(Boolean);

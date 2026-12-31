@@ -133,3 +133,17 @@ test('styles: the small mark has the same letters as the app icon', () => {
   const mark = fs.readFileSync(path.join(__dirname, '../renderer/components/Mark.jsx'), 'utf8');
   assert.ok(mark.includes(plainMark().match(/ d="([^"]+)"/)[1]), 'Copy the path that plainMark() in scripts/crayon-mark.cjs gives into Mark.jsx, and run npm run icons.');
 });
+
+test('styles: selected agent rows keep text legible in both themes', () => {
+  const selected = rules.find(r => r.selector === '.ag-entry.on');
+  const mix = selected?.body.match(/color-mix\(in srgb, var\(--sidebar\), var\(--text\) (\d+)%\)/);
+  assert.ok(mix, 'Use the sidebar and text tokens for the dark selected Agents row.');
+  const textWeight = Number(mix[1]) / 100;
+  for (const [theme, t] of Object.entries({ light, dark })) {
+    const background = over(theme === 'dark' ? `rgba(${rgba(t.text)}, ${textWeight})` : t.selected, rgba(t.sidebar));
+    for (const token of ['text', 'text-2', 'warning', 'accent']) {
+      const ratio = contrast(rgba(t[token]), background);
+      assert.ok(ratio >= 4.5, `${theme} ${token} on selected Agents row is ${ratio.toFixed(2)}:1`);
+    }
+  }
+});

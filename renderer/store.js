@@ -1,3 +1,4 @@
+import { agentPageTarget } from './agents-nav.mjs';
 import { reference } from '../electron/artifacts.mjs';
 import { safe } from '../electron/ship.mjs';
 import { artifactStream, panelSize, selectedEntry } from './artifact-state.mjs';
@@ -23,7 +24,7 @@ let state = {
   // layout: preset id from layouts.mjs. cols/rows: track fractions.
   // agentsPage: the open part of the Agents page, 'runs', 'routines', 'memory', or 'profile', for agentsPick. It covers the conversation, as skillsPage does.
   // terminal: the Terminal page is open. tabs: the page each sidebar tab (chat, code) showed last.
-  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, agentsPick: 'all', searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
+  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, agentsPick: 'all', agentsStarter: null, agentsDraft: 0, agentsLast: { part: 'runs', pick: 'all' }, agentsReset: 0, agentsDirty: false, searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
   runs: {}, // planner run id -> run (electron/planner.js view)
@@ -54,7 +55,15 @@ export function set(patch) {
   }
   emit();
 }
-export const setUi = patch => set(s => ({ ui: { ...s.ui, ...(patch.panes && patch.panes !== s.ui.panes ? { replacements: {}, pending: {} } : {}), ...patch } }));
+const applyUi = patch => set(s => ({ ui: { ...s.ui, ...(patch.panes && patch.panes !== s.ui.panes ? { replacements: {}, pending: {} } : {}), ...patch, ...(patch.agentsPage === null ? { agentsDirty: false } : {}) } }));
+export function setUi(patch) {
+  const { ui } = state;
+  const leavesDraft = ('agentsPage' in patch && patch.agentsPage !== ui.agentsPage) ||
+    ('agentsPick' in patch && patch.agentsPick !== ui.agentsPick) ||
+    ('agentsDraft' in patch && patch.agentsDraft !== ui.agentsDraft);
+  const apply = () => applyUi(patch);
+  return leavesDraft ? leaveAgentDraft(apply) : apply();
+}
 const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 export const useStore = selector => useSyncExternalStore(subscribe, () => selector(state));
 
@@ -128,7 +137,7 @@ function show(id, split = false, prefer = 'cols') {
   // A thread of the other tab starts a new layout there; the tab it leaves keeps its page.
   const next = leaving ? { layout: 'single', panes: [id] } : nextFor(id, split, prefer);
   const axes = next.layout === state.ui.layout && !leaving ? { cols: state.ui.cols, rows: state.ui.rows } : resetAxes(next.layout);
-  setUi({ threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, searchTarget: null, ...next, ...axes,
+  return setUi({ threadId: id, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, searchTarget: null, ...next, ...axes,
     workspaceId: workspace?.id ?? state.ui.workspaceId, view, tabs: leaving ? remembered() : state.ui.tabs });
 }
 
@@ -139,6 +148,10 @@ const remembered = () => {
 };
 // Switching tabs opens the page the tab showed last. A tab that showed nothing yet opens its newest conversation.
 export function switchView(next) {
+  return leaveAgentDraft(() => showView(next));
+}
+
+function showView(next) {
   const { ui, app } = state;
   if (next === ui.view) return setUi({ skillsPage: null, agentsPage: null });
   const tabs = remembered();
@@ -166,27 +179,51 @@ export function switchView(next) {
   if (page.threadId) loadThread(page.threadId).catch(toast);
 }
 export const openSkills = (workspaceId, tab = 'mine') => setUi({ skillsTab: tab, skillsPage: workspaceId || state.ui.workspaceId || state.app.workspaces[0]?.id || true, agentsPage: null, settings: null });
-// pick: an agent id, 'all', 'overseer', or 'new'. Without one the page shows what it showed last.
-export const openAgents = (part = 'runs', pick) => setUi({ agentsPage: part, ...(pick ? { agentsPick: pick } : {}), skillsPage: null, settings: null });
+// Confirm before replacing a form or starting navigation with side effects.
+let discardingAgentDraft = false;
+function leaveAgentDraft(proceed) {
+  if (!state.ui.agentsPage || !state.ui.agentsDirty) return proceed();
+  if (discardingAgentDraft) return;
+  discardingAgentDraft = true;
+  const form = state.ui.agentsDirty === 'routine' ? 'routine' : 'profile';
+  return askConfirm({ title: `Discard the changes to this ${form}?`, message: 'They are not saved yet.', confirmLabel: 'Discard', danger: true })
+    .then(discard => {
+      if (!discard) return;
+      applyUi({ agentsDirty: false, agentsReset: state.ui.agentsReset + 1 });
+      return proceed();
+    })
+    .finally(() => { discardingAgentDraft = false; });
+}
+
+// The mode button resumes the last saved selection. A new form is only opened by an explicit request.
+export function openAgents(part, pick, starter = null) {
+  const target = agentPageTarget(state.ui.agentsLast, part, pick);
+  return setUi({
+    agentsPage: target.part, agentsPick: target.pick, skillsPage: null, settings: null,
+    ...(target.pick === 'new'
+      ? { agentsStarter: starter, agentsDraft: state.ui.agentsDraft + 1 }
+      : { agentsStarter: null, agentsLast: target })
+  });
+}
 export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, workspaceId: id, ...emptyPanes() });
 export const openTerminal = () => setUi({ skillsPage: null, agentsPage: null, terminal: true, threadId: null, projectId: null, market: false, ...emptyPanes() });
 export const openMarket = tab => setUi({ skillsPage: null, agentsPage: null, market: true, terminal: false, threadId: null, projectId: null, ...emptyPanes(), ...(typeof tab === 'string' ? { marketTab: tab } : {}) });
-export async function openThread(id) {
+export const openThread = async id => leaveAgentDraft(async () => {
   show(id);
   await loadThread(id);
-}
-export async function openSearchResult(id, messageId, query) {
+});
+export const openSearchResult = async (id, messageId, query) => leaveAgentDraft(async () => {
   show(id);
   setUi({ searchTarget: { threadId: id, messageId, query } });
   await loadThread(id);
-}
-export async function openInSplit(id, prefer = 'cols') {
+});
+export const openInSplit = async (id, prefer = 'cols') => leaveAgentDraft(async () => {
   if (state.ui.threadId && state.ui.panes.includes(state.ui.threadId) && !state.ui.panes.includes(id)) {
     place({ layout: state.ui.layout, panes: state.ui.panes, threadId: state.ui.threadId }, id, prefer);
   }
   show(id, true, prefer);
   await loadThread(id);
-}
+});
 const workspaceOf = id => state.app.threads.find(t => t.id === id)?.workspaceId;
 let operation = 0;
 function reserve(next, indexes, workspaceId) {
@@ -228,7 +265,8 @@ export function setLayout(id) {
   const pending = reserve({ ...next, ...resetAxes(next.layout), threadId: active }, indexes, workspaceOf(threadId));
   return Promise.all(indexes.map(i => populate(i, pending[i], false)));
 }
-export async function fillSlot(index, id) {
+export const fillSlot = async (index, id) => leaveAgentDraft(() => showInSlot(index, id));
+async function showInSlot(index, id) {
   const { panes } = state.ui;
   if (panes.includes(id)) { focusPane(id); await loadThread(id); return; }
   if (index < 0 || index >= panes.length) { await openThread(id); return; }
@@ -259,7 +297,8 @@ export function closePane(id) {
   if (index !== -1) closeSlot(index);
 }
 // Without a workspace id, the new conversation goes to the selected workspace if it fits the view, else the first that fits.
-export async function newThread(workspaceId, { split = false, prefer = 'cols', slot = null } = {}) {
+export const newThread = async (workspaceId, options) => leaveAgentDraft(() => createThread(workspaceId, options));
+async function createThread(workspaceId, { split = false, prefer = 'cols', slot = null } = {}) {
   const { app, ui } = state;
   if (split || slot !== null) workspaceId ??= workspaceOf(ui.threadId);
   const selected = app.workspaces.find(w => w.id === ui.workspaceId);
@@ -276,7 +315,7 @@ export async function newThread(workspaceId, { split = false, prefer = 'cols', s
     const next = place(ui, marker, prefer);
     const index = next.panes.indexOf(marker);
     next.panes = next.panes.map(id => id === marker ? null : id);
-    const pending = reserve({ ...next, ...(next.layout !== ui.layout ? resetAxes(next.layout) : {}) }, [index], workspaceId);
+    const pending = reserve({ ...next, agentsPage: null, ...(next.layout !== ui.layout ? resetAxes(next.layout) : {}) }, [index], workspaceId);
     return populate(index, pending[index], true);
   }
   const previous = ui.panes[slot];
@@ -342,7 +381,10 @@ export function start() {
     if (action === 'settings') setUi({ settings: 'models' });
     if (action === 'new-thread') guard(newThread)();
     if (action === 'sidebar') setUi({ sidebar: !state.ui.sidebar });
-    if (action === 'sidebar-search') { setUi({ sidebar: true, focus: false }); requestAnimationFrame(() => document.querySelector('.side-search input')?.focus()); }
+    if (action === 'sidebar-search') leaveAgentDraft(() => {
+      setUi({ agentsPage: null, sidebar: true, focus: false });
+      requestAnimationFrame(() => document.querySelector('[aria-label="Search conversations"]')?.focus());
+    });
     if (action === 'split') {
       if (state.ui.terminal) window.dispatchEvent(new CustomEvent('orin-terminal', { detail: 'split-right' }));
       else guard(() => newThread(undefined, { split: true, prefer: 'cols' }))();
@@ -387,7 +429,8 @@ export function closeDialog(result) {
 }
 
 // File → Import Conversation: into the current workspace (or the first one), then open it.
-export async function importThread() {
+export const importThread = async () => leaveAgentDraft(importConversation);
+async function importConversation() {
   const workspaceId = state.ui.workspaceId || state.app.workspaces[0]?.id;
   if (!workspaceId) throw new Error('Add a workspace first.');
   const id = await call('thread:import', workspaceId);

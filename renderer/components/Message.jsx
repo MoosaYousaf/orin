@@ -1,12 +1,15 @@
 import { TurnAgents } from './TurnAgents.jsx';
+import { MentionChip } from './MentionChip.jsx';
 import { ReplyLink, transform } from './ReplyLink.jsx';
 import { linkReferences } from '../reply-links.mjs';
+import { mentionLinks } from '../mention-links.mjs';
+import { orderedListMarkerWidth } from '../list-indent.mjs';
 import { blocksFor } from '../artifact-state.mjs';
 import { ReplyBlock } from './Artifacts.jsx';
 import { saveAsSkill } from './SkillReview.jsx';
 import { DetailsQuery } from './FindBar.jsx';
 import { review, reviewText, TEST_LABEL } from '../review.mjs';
-import { createContext, useContext, memo, useState, useRef, useLayoutEffect, useEffect } from 'react';
+import { createContext, useContext, memo, useMemo, useState, useRef, useLayoutEffect, useEffect } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChevronRight, Check, Copy, BookPlus, Bookmark, Wrench, CircleAlert, Ban, Clock, GitBranch, RotateCcw, Pencil, Download, Eye, Code, Play } from 'lucide-react';
@@ -74,10 +77,21 @@ function CodeBlock({ node, children, ...props }) {
     </>
   );
 }
-const markdownComponents = { pre: Block, a: ReplyLink };
+function MentionNode({ 'data-mention': mention, 'data-connection': connectionId, children }) {
+  const connections = useStore(s => s.app?.connections);
+  const connection = connections?.find(c => c.id === connectionId);
+  const text = typeof children === 'string' ? children : Array.isArray(children) ? children.join('') : String(children ?? '');
+  return <MentionChip mention={mention} text={text} connection={connection} />;
+}
+function OrderedList({ node, style, ...props }) {
+  return <ol {...props} style={{ ...style, '--list-marker-width': orderedListMarkerWidth(node) }} />;
+}
+const markdownComponents = { pre: Block, a: ReplyLink, ol: OrderedList };
+const mentionComponents = { ...markdownComponents, 'orin-mention': MentionNode };
 
-const Prose = memo(function Prose({ text, artifacts = false }) {
-  return <ArtifactContext.Provider value={artifacts}><div className="prose"><Markdown remarkPlugins={plugins} components={markdownComponents} urlTransform={transform}>{text}</Markdown></div></ArtifactContext.Provider>;
+const Prose = memo(function Prose({ text, artifacts = false, mentions = null }) {
+  const remarkPlugins = useMemo(() => (mentions?.length ? [remarkGfm, linkReferences, [mentionLinks, mentions]] : plugins), [mentions]);
+  return <ArtifactContext.Provider value={artifacts}><div className="prose"><Markdown remarkPlugins={remarkPlugins} components={mentions?.length ? mentionComponents : markdownComponents} urlTransform={transform}>{text}</Markdown></div></ArtifactContext.Provider>;
 });
 
 function Thinking({ text, live }) {
@@ -212,11 +226,11 @@ function ReplyText({ part, index, messageIndex, live, interrupted, artifacts }) 
   return children;
 }
 
-function Parts({ parts, live, artifacts = false, messageIndex, interrupted }) {
+function Parts({ parts, live, artifacts = false, messageIndex, interrupted, mentions = null }) {
   return parts.map((part, i) => {
     if (part.type === 'text') {
       if (!part.text) return null;
-      if (!live && messageIndex == null) return <Prose key={i} text={part.text} artifacts={artifacts} />;
+      if (!live && messageIndex == null) return <Prose key={i} text={part.text} artifacts={artifacts} mentions={mentions} />;
       return <ReplyText key={i} part={part} index={i} messageIndex={messageIndex} live={live} interrupted={interrupted} artifacts={artifacts} />;
     }
     if (part.type === 'thinking') return <Thinking key={i} text={part.text} live={live && i === parts.length - 1} />;
@@ -340,7 +354,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, tu
       <article className="msg user" data-message-id={message.id}>
         {message.artifactLabel && <div className="msg-note">{message.artifactLabel}</div>}
         {tiles.length ? <Attachments files={tiles} /> : null}
-        {rest.length ? <div className="user-bubble"><Parts parts={rest} /></div> : null}
+        {rest.length ? <div className="user-bubble"><Parts parts={rest} mentions={message.mentions?.length ? message.mentions : null} /></div> : null}
         <div className="msg-actions">
           <CopyAction text={textOf(message)} />
           {!busy ? <Action label="Edit" onClick={() => setEditing(true)}><Pencil size={14} /></Action> : null}

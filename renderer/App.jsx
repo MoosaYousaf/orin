@@ -1,11 +1,13 @@
+import { agentWorkspace } from './agents-nav.mjs';
 import { panelSize } from './artifact-state.mjs';
 import { SkillDraft } from './components/SkillReview.jsx';
-import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { FindBar, DetailsQuery } from './components/FindBar.jsx';
 import { useStore, getState, setUi, focusPane, toggleFocus, equal } from './store.js';
 import { LAYOUTS, gridStyle, dividers, dividerStyle, resize } from './layouts.mjs';
 import { EmptyPane } from './components/EmptyPane.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
+import { useAutomation } from './components/useAutomation.js';
 import { ThreadView, Home } from './components/ThreadView.jsx';
 import { SidePanel } from './components/SidePanel.jsx';
 import { ProjectView } from './components/ProjectView.jsx';
@@ -149,7 +151,20 @@ export function App() {
   const market = useStore(s => s.ui.market);
   const sidebar = useStore(s => s.ui.sidebar);
   const skillsPage = useStore(s => s.ui.skillsPage);
-  const agentsPage = useStore(s => s.ui.agentsPage);
+  const part = useStore(s => s.ui.agentsPage);
+  const agentsReset = useStore(s => s.ui.agentsReset);
+  const chosen = useStore(s => s.ui.agentsPick);
+  const official = useStore(s => s.app?.access?.edition === 'official');
+  const workspaces = useStore(s => s.app?.workspaces);
+  const conversationNav = useRef({ query: '', scroll: 0 });
+  const [workspaceFilter, setAgentsWorkspace] = useState('');
+  const automation = useAutomation(!!part);
+  const agent = automation.state?.agents.find(a => a.id === chosen) || null;
+  const pick = agent || chosen === 'new' || (official && chosen === 'overseer') ? chosen : 'all';
+  const tab = agent || !['profile', 'memory'].includes(part) ? part : 'runs';
+  const workspace = workspaces?.some(w => w.id === workspaceFilter) ? workspaceFilter : '';
+  const scope = useMemo(() => automation.state && agentWorkspace(automation.state, workspace), [automation.state, workspace]);
+  const agentsPage = part ? { automation, agent, pick, tab, official, workspace, scope, setAgentsWorkspace } : null;
   const panel = useStore(s => !s.ui.skillsPage && !s.ui.agentsPage && (s.ui.panel !== 'artifacts' || s.ui.artifact?.threadId === s.ui.threadId) && s.ui.panel);
   const settings = useStore(s => s.ui.settings);
   const toast = useStore(s => s.toast);
@@ -189,9 +204,9 @@ export function App() {
   return (
     <PanelReturn ref={restore} open={artifacts} threadId={threadId} jumping={jumping}>
     <div style={artifacts ? { '--artifact-width': size.width + 'px' } : undefined} className={`app ${artifacts ? drawer ? 'artifact-drawer' : 'artifact-split' : ''} ${sidebar && !focus ? '' : 'no-sidebar'} ${panel && !focus && !drawer ? 'with-panel' : ''} ${focus && threadId ? 'focus' : ''}`}>
-      {sidebar && !focus ? <Sidebar /> : null}
+      {sidebar && !focus ? <Sidebar agentsPage={agentsPage} conversationNav={conversationNav} /> : null}
       <DetailsQuery.Provider value={details}><main className="main" inert={drawer} onWheelCapture={() => { if (restore.current) restore.current.moved = true; }}
-        onPointerDownCapture={() => { if (artifacts && restore.current) restore.current.moved = true; }}>{skillsPage ? <Suspense fallback={null}><SkillsPage /></Suspense> : agentsPage ? <Suspense fallback={null}><AgentsPage /></Suspense> : market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
+        onPointerDownCapture={() => { if (artifacts && restore.current) restore.current.moved = true; }}>{skillsPage ? <Suspense fallback={null}><SkillsPage /></Suspense> : agentsPage ? <Suspense fallback={null}><AgentsPage key={agentsReset} {...agentsPage} sidebarVisible={sidebar && !focus} /></Suspense> : market ? <Suspense fallback={null}><Market /></Suspense> : terminal ? <Suspense fallback={null}><TerminalView /></Suspense> : threadId ? <Panes /> : projectId ? <ProjectView key={projectId} projectId={projectId} /> : <Home />}</main></DetailsQuery.Provider>
       {panel && !focus ? <SidePanel size={size} /> : null}
       {settings ? <Suspense fallback={null}><Settings /></Suspense> : null}
       <SkillDraft />
