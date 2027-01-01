@@ -197,3 +197,32 @@ test('shortenMiddle keeps both ends, and clockDue ticks each second only near a 
   assert.equal(clockDue(1000, 2000, [90_000]), true);
   assert.equal(clockDue(200_000, 201_000, [90_000]), false);
 });
+
+test('extractContent exposes every argument leaf in its text or reason', async () => {
+  const { extractContent, inspectContent } = await view;
+  let seed = 73, nextLeaf = 0;
+  const random = n => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
+  const leaf = () => {
+    const marker = `<leaf-${nextLeaf++}>`;
+    return nextLeaf % 3 === 0 ? `  ${marker} \r\n  continued` : marker;
+  };
+  const make = depth => {
+    if (!depth) return [leaf(), 100000 + nextLeaf, true, false, null][random(5)];
+    switch (random(4)) {
+      case 0: return leaf();
+      case 1: return Array.from({ length: 1 + random(4) }, () => make(depth - 1));
+      case 2: return { first: make(depth - 1), second: make(depth - 1) };
+      default: return make(0);
+    }
+  };
+  const leaves = value => value !== null && typeof value === 'object' ? Object.values(value).flatMap(leaves) : [String(value)];
+  const hidden = 'x'.repeat(800);
+  const example = extractContent({ tool: 'Command', input: { command: 'ls', description: { hidden } } });
+  assert.ok(example.text.includes(hidden));
+  assert.equal(inspectContent(example.text).truncated, true);
+  for (let i = 0; i < 200; i++) {
+    const input = { command: leaf(), description: make(3), extra: make(3) };
+    const { text, reason } = extractContent({ tool: 'Command', input, description: 'External reason' });
+    for (const value of leaves(input)) assert.ok(text.includes(value) || reason.includes(value), `Missing ${value}`);
+  }
+});

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 const { Store, migrate } = require('../electron/store');
-const { Draft } = require('../electron/draft');
+const { Draft, draftInput } = require('../electron/draft');
 const acp = require('../electron/providers/copilot-acp');
 const agyAcp = require('../electron/providers/agy-acp');
 const cli = require('../electron/providers/cli');
@@ -569,4 +569,43 @@ test('git: a routine can identify the exact commit without reading HEAD afterwar
   run('add', 'data.txt');
   const out = await git.commit(cwd, 'first', { fullHash: true });
   assert.ok(out.startsWith('[') && out.includes(' ' + run('rev-parse', 'HEAD') + ']'));
+});
+
+test('Codex file changes keep every path and kind when saved input is clipped', async () => {
+  const { apply } = require('../electron/providers/codex-server');
+  const { changedPaths } = await import('../electron/ship.mjs');
+  for (const count of [1, 300]) {
+    const changes = Array.from({ length: count }, (_, i) => ({
+      path: `src/${'long-directory/'.repeat(4)}file-${i}.js`,
+      kind: i % 2 ? 'delete' : 'update',
+      diff: 'x'.repeat(count === 1 ? 13000 : 120)
+    }));
+    const draft = new Draft();
+    const params = { item: { type: 'fileChange', id: 'change', changes, status: 'completed' } };
+    apply('item/started', params, draft);
+    apply('item/completed', params, draft);
+    const parts = draft.final();
+    assert.ok(Array.isArray(parts[0].input));
+    assert.deepEqual(draftInput(changes), parts[0].input);
+    assert.deepEqual(parts[0].input.map(({ path, kind }) => ({ path, kind })), changes.map(({ path, kind }) => ({ path, kind })));
+    assert.ok(parts[0].input.every(change => change.diff.includes('…') && change.diff.length < changes[0].diff.length));
+    assert.deepEqual(changedPaths([{ role: 'assistant', parts }]), changes.map(change => change.path));
+  }
+});
+
+test('Draft bounds tool metadata and results while retaining the call identity', () => {
+  const draft = new Draft();
+  const id = 'i'.repeat(5000), name = 'n'.repeat(5000), server = 's'.repeat(5000), cwd = '/' + 'w'.repeat(6000);
+  draft.tool({ id, name, server, cwd });
+  draft.tool({ id, cwd });
+  draft.toolResult(id, { output: { text: 'o'.repeat(30000) } });
+  assert.equal(draft.final().length, 1);
+  const [part] = draft.final();
+  assert.equal(part.status, 'done');
+  for (const field of ['id', 'name', 'server', 'cwd']) {
+    assert.ok(part[field].length <= 4096, field);
+    assert.match(part[field], /…/);
+  }
+  assert.ok(JSON.stringify(part.output).length <= 20000);
+  assert.match(JSON.stringify(part.output), /…/);
 });

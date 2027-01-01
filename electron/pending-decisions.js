@@ -38,8 +38,14 @@ class PendingDecisions {
     const entry = { id, kind, threadId, executionId, request, fallback, settle, finish, createdAt: this.now(), expiresAt, endsAt, unattended, timer: null };
     this.entries.set(id, entry);
     if (endsAt !== null) {
-      entry.timer = setTimeout(() => this.end(id, 'expired'), Math.max(0, endsAt - this.now()));
-      entry.timer.unref?.();
+      const arm = () => {
+        entry.timer = setTimeout(() => {
+          if (this.now() >= endsAt) this.end(id, 'expired');
+          else arm();
+        }, Math.max(0, Math.min(endsAt - this.now(), 30000)));
+        entry.timer.unref?.();
+      };
+      arm();
     }
     this.emit('open', entry);
     if (unattended?.policy === 'stop') { this.end(id, 'unattended'); return { id, decision, cancel() {} }; }
