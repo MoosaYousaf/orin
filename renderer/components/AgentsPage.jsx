@@ -1,75 +1,56 @@
-import { lazy, Suspense, useRef, useState } from 'react';
-import '../agents.css';
-import { PanelLeftOpen, Plus, Search, Trash2, Users } from 'lucide-react';
-import { askConfirm, call, openAgents, setUi, useStore } from '../store.js';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronRight, ClipboardCheck, FlaskConical, GitPullRequest, PanelLeftOpen, Plus, Trash2 } from 'lucide-react';
+import { agentOf, agentStatus, isOpen, needsLabel, nextRoutine, organization, runCounts, summaryLine, when } from '../agents-nav.mjs';
+import { askConfirm, call, getState, openAgents, setUi, toggleFocus, useStore } from '../store.js';
 import { AgentForm } from './Agents.jsx';
-import { Mark } from './Mark.jsx';
 import { Memory } from './Memory.jsx';
-import { ProviderLogo } from './ProviderLogo.jsx';
+import { RequestInbox } from './RequestInbox.jsx';
 import { Routines, Runs } from './Routines.jsx';
 import { Select } from './Select.jsx';
-import { agentOf, isOpen, needsYou, organization, stateText, useAutomation, when } from './useAutomation.js';
+import { stateText } from './useAutomation.js';
 
 const AgentActivity = lazy(() => import('../extensions/AgentActivity.jsx'));
 
-const minutes = from => { const m = Math.floor((Date.now() - from) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h`; };
+const starters = {
+  nightly: {
+    name: 'Nightly test check', icon: FlaskConical, detail: 'Report test failures. Works well as a daily routine.',
+    instructions: 'Run the workspace test suite and report failures with relevant output. If a test needs to write files and access prevents it, report what was blocked.'
+  },
+  morning: {
+    name: 'Morning change summary', icon: ClipboardCheck, detail: 'Summarize changes since yesterday. Works well as a daily routine.',
+    instructions: 'Inspect the workspace and git history. Summarize what changed since yesterday, including notable files and unresolved issues. Do not modify files.'
+  },
+  review: {
+    name: 'Code review', icon: GitPullRequest, detail: 'Review uncommitted changes.',
+    instructions: 'Review staged and unstaged changes for bugs and missing coverage. Report findings with file and line references. Do not modify files.'
+  }
+};
 
-// What an agent does now, in a few words. tone: 'live', 'wait', or 'idle'.
-function statusOf(agent, state, connection) {
-  const runs = state.executions.filter(e => isOpen(e) && agentOf(e, state) === agent.id);
-  const wait = runs.find(needsYou), run = wait || runs.find(e => e.state !== 'queued') || runs[0];
-  if (run) return { tone: wait ? 'wait' : ['starting', 'running'].includes(run.state) ? 'live' : 'idle', text: `${stateText(run)} · ${minutes(run.startedAt || run.createdAt)}` };
-  if (agent.held) return { tone: 'off', text: 'Held by plan limit' };
-  if (!agent.active) return { tone: 'off', text: 'Inactive' };
-  if (!connection?.ready || connection.capped) return { tone: 'wait', text: 'Connection unavailable' };
-  const next = Math.min(...state.routines.filter(r => r.agentId === agent.id && r.nextAt).map(r => r.nextAt));
-  return { tone: 'idle', text: Number.isFinite(next) ? `Next: ${when(next)}` : 'Idle' };
-}
-
-function Entry({ on, level = 0, logo, tone, name, text, onPick, ...rest }) {
-  return <button className={`ag-entry ${on ? 'on' : ''}`} aria-current={on || undefined} style={level ? { paddingInlineStart: 10 + Math.min(level, 4) * 18 } : undefined} onClick={onPick} {...rest}>
-    <span className={`ag-logo ${tone || ''}`}>{logo}</span>
-    <span className="ag-entry-text"><strong>{name}</strong><small>{text}</small></span>
-  </button>;
-}
-
-// The Agents page: the team on the left, and the runs, routines, and profile of the selected agent on the right.
-export default function AgentsPage() {
-  const sidebar = useStore(s => s.ui.sidebar);
-  const part = useStore(s => s.ui.agentsPage);
-  const chosen = useStore(s => s.ui.agentsPick);
+export default function AgentsPage({ automation, agent, pick, tab, official, workspace, scope, setAgentsWorkspace, sidebarVisible }) {
+  const focus = useStore(s => s.ui.focus);
+  const starter = useStore(s => s.ui.agentsStarter);
+  const reset = useStore(s => s.ui.agentsReset);
+  const newDraft = useStore(s => s.ui.agentsDraft);
+  const requestCount = useStore(s => s.approvals.length);
   const { connections, workspaces, modes } = useStore(s => s.app);
-  const official = useStore(s => s.app.access?.edition === 'official');
-  const automation = useAutomation();
   const { state, error, busy, action } = automation;
-  const [search, setSearch] = useState('');
-  const [workspace, setWorkspace] = useState('');
   const [draft, setDraft] = useState(0);
-  // An open profile form with changes asks before it goes away.
-  const dirty = useRef(false);
-  const go = async (nextPart, pick) => {
-    if (dirty.current && !await askConfirm({ title: 'Discard the changes to this profile?', message: 'They are not saved yet.', confirmLabel: 'Discard', danger: true })) return;
-    dirty.current = false;
-    openAgents(nextPart, pick);
-  };
+  const [newRoutineFor, setNewRoutineFor] = useState(null);
+  const [inboxVisible, setInboxVisible] = useState(false);
+  const inboxRef = useRef(null);
+  const showRequest = useCallback(id => inboxRef.current?.showRequest(id) || false, []);
+  useEffect(() => { if (tab === 'routines') setNewRoutineFor(null); }, [tab]);
+  useEffect(() => { if (pick !== 'all') setInboxVisible(false); }, [pick]);
   const agents = state?.agents || [];
-  const pick = ['all', 'new'].includes(chosen) || (chosen === 'overseer' && official) || agents.some(a => a.id === chosen) ? chosen : 'all';
-  const agent = agents.find(a => a.id === pick) || null;
-  const tab = agent || !['profile', 'memory'].includes(part) ? part : 'runs';
-  const linkOf = a => connections.find(c => c.id === a.connectionId);
-  const logoOf = a => (linkOf(a) ? <ProviderLogo connection={linkOf(a)} size={18} /> : <Users size={16} />);
   const readOnly = !!state?.readOnly.includes('agents');
-  const query = search.trim().toLowerCase();
-  const listed = organization(agents).filter(([a]) => (!query || [a.name, a.model, linkOf(a)?.name].join(' ').toLowerCase().includes(query)) &&
-    (!workspace || a.workspaceId === workspace || state.routines.some(r => r.agentId === a.id && r.workspaceId === workspace)));
-  const waiting = state ? agents.map(a => [a, state.executions.find(e => needsYou(e) && agentOf(e, state) === a.id)]).filter(([, run]) => run) : [];
-  const open = state?.executions.filter(isOpen).length || 0;
   const save = async (id, input) => {
     const saved = await call('automation:save', 'agents', id || null, input);
-    dirty.current = false;
     await action(async () => {});
-    setDraft(n => n + 1);
-    if (!id) openAgents('profile', saved.id);
+    const ui = getState().ui;
+    if (ui.agentsReset !== reset || ui.agentsPage !== 'profile' || ui.agentsPick !== pick || (pick === 'new' && ui.agentsDraft !== newDraft)) return;
+    setUi({ agentsDirty: false });
+    if (id) setDraft(n => n + 1);
+    else openAgents('profile', saved.id);
   };
   const toggle = () => action(async () => {
     if (!agent.active && !(await call('models:list', agent.connectionId)).some(m => m.id === agent.model)) throw new Error('This model is unavailable. Change the profile before you activate it.');
@@ -78,59 +59,102 @@ export default function AgentsPage() {
   const remove = () => action(async () => {
     if (!await askConfirm({ title: `Delete ${agent.name}?`, message: 'This deletes the saved profile and its notes.', confirmLabel: 'Delete', danger: true })) return;
     await call('automation:remove', 'agents', agent.id);
-    dirty.current = false;
+    setUi({ agentsDirty: false });
     openAgents('runs', 'all');
   });
-  const status = agent && statusOf(agent, state, linkOf(agent));
   const manager = agent && agents.find(a => a.id === agent.managerId);
-  const facts = agent && [linkOf(agent)?.name || 'Connection unavailable', agent.model || 'Default model', [...(modes.cli || []), ...(modes.api || [])].find(m => m.id === agent.mode)?.label,
-    agent.workspaceId ? workspaces.find(w => w.id === agent.workspaceId)?.name || 'Workspace unavailable' : agent.detachedWorkspace && 'Workspace removed', manager && `Reports to ${manager.name}`].filter(Boolean).join(' · ');
+  const routines = agent ? state.routines.filter(r => r.agentId === agent.id) : [];
+  const runs = agent ? state.executions.filter(e => agentOf(e, state) === agent.id) : [];
+  const last = runs.reduce((previous, run) => !isOpen(run) &&
+    (!previous || (run.endedAt || run.createdAt) > (previous.endedAt || previous.createdAt)) ? run : previous, null);
+  const next = nextRoutine(routines);
+  const connection = agent && connections.find(c => c.id === agent.connectionId);
+  const status = agent && agentStatus(agent, runs, connection);
+  const facts = agent && [
+    `State: ${status.label || status.detail || 'Active'}`,
+    status.label && status.detail,
+    next && `Next: ${next.name}, ${when(next.nextAt)}`,
+    last && `Last result: ${stateText(last)}`,
+    [connection?.name, agent.model || 'Default model',
+      [...(modes.cli || []), ...(modes.api || [])].find(m => m.id === agent.mode)?.label].filter(Boolean).join(' · '),
+    agent.workspaceId ? `Workspace: ${workspaces.find(w => w.id === agent.workspaceId)?.name || 'Unavailable'}` : agent.detachedWorkspace && 'Workspace removed',
+    manager && `Reports to ${manager.name}`
+  ].filter(Boolean);
   const tabs = [['runs', 'Runs'], ['routines', 'Routines'], ...(agent ? [['memory', 'Memory'], ['profile', 'Profile']] : [])];
+  const heading = agent?.name || (pick === 'new' ? 'New agent' : pick === 'overseer' ? 'Overseer runs' : 'Overview');
+  const inWorkspace = scope && runCounts(scope.executions).waiting;
+  const headerWaiting = agent ? runCounts(scope?.byAgent.get(agent.id) || []).waiting : pick === 'all' ? requestCount : 0;
+  const summary = scope && pick === 'all' && summaryLine(scope, undefined, requestCount);
+  const go = (nextPart, nextPick) => { if (nextPart !== tab || nextPick !== pick) openAgents(nextPart, nextPick); };
+  const onDirty = agentsDirty => setUi({ agentsDirty });
+  const options = sidebarVisible ? [] : [
+    ['all', ['Overview', needsLabel(requestCount)].filter(Boolean).join(' · ')],
+    ...(official ? [['overseer', 'Overseer runs']] : []),
+    ...(pick === 'new' ? [{ id: 'new', label: heading, disabled: true }] : []),
+    ...organization(agents, a => scope.includes(a)).map(([a]) => {
+      const { waiting } = runCounts(scope.byAgent.get(a.id) || []);
+      return [a.id, [a.name, needsLabel(waiting)].filter(Boolean).join(' · ')];
+    })
+  ];
+  if (!sidebarVisible && agent && !options.some(option => Array.isArray(option) && option[0] === pick)) {
+    options.push({ id: pick, label: `${agent.name} (outside this workspace)`, disabled: true });
+  }
+  const empty = pick === 'all' && !agents.length && !state?.executions.length && !state?.routines.length;
 
-  return <div className="agents-page">
-    <header className="topbar drag">
-      {!sidebar ? <button className="icon-btn no-drag" title="Show sidebar" onClick={() => setUi({ sidebar: true })}><PanelLeftOpen size={16} /></button> : null}
-      <span className="crumb-title">Agents</span>
-      <span className="grow" />
-      {workspaces.length > 1 ? <Select label="Filter by workspace" value={workspace} onPick={setWorkspace} options={[['', 'All workspaces'], ...workspaces.map(w => [w.id, w.name])]} /> : null}
-      <button className="btn primary sm no-drag" disabled={!state || readOnly} onClick={() => go('profile', 'new')}><Plus size={14} /> New agent</button>
-    </header>
-    <div className="ag-split">
-      <nav className="ag-list" aria-label="Agents">
-        <label className="side-search"><Search size={14} /><input type="search" value={search} placeholder="Search agents" aria-label="Search agents" spellCheck={false} onChange={e => setSearch(e.target.value)} /></label>
-        <Entry on={pick === 'all'} logo={<Users size={16} />} tone={open ? 'live' : ''} name="All agents" text={open ? `${open} open ${open === 1 ? 'run' : 'runs'}` : `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`} onPick={() => go(['profile', 'memory'].includes(tab) ? 'runs' : tab, 'all')} />
-        {official ? <Entry on={pick === 'overseer'} logo={<Mark size={18} />} name="Overseer runs" text="Plans and engineers" onPick={() => go('runs', 'overseer')} /> : null}
-        {waiting.length ? <><h3>Needs you</h3>{waiting.map(([a, run]) => <Entry key={a.id} logo={logoOf(a)} tone="wait" name={a.name} text={run.delegation?.task?.split('\n')[0] || run.reason || stateText(run)} data-needs={a.id} onPick={() => go('runs', a.id)} />)}</> : null}
-        {listed.length ? <h3>Team</h3> : null}
-        {listed.map(([a, level]) => { const now = statusOf(a, state, linkOf(a)); return <Entry key={a.id} on={pick === a.id} level={level} logo={logoOf(a)} tone={now.tone} name={a.name} text={now.text} data-agent={a.id} onPick={() => go(tab, a.id)} />; })}
-        {state && !agents.length ? <p className="ag-none">No agents yet.</p> : state && !listed.length ? <p className="ag-none">No agent matches.</p> : null}
-      </nav>
-      <main className="ag-main"><div className="ag-body">
-        {state?.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
-        {readOnly ? <p className="hint warn">Agent profiles are read only in this version of Orchestaff.</p> : null}
-        {error ? <p className="hint warn" role="alert">{error}</p> : null}
-        {!state ? null : pick === 'new' ? <>
-          <h2>New agent</h2>
-          <p className="ag-facts">An agent is a model with a job. A manager gives tasks to the active agents that report to it. Each run uses your plan or API credit.</p>
-          <AgentForm key="new" initial={null} agents={agents} readOnly={readOnly} onDirty={value => { dirty.current = value; }} onCancel={() => go('runs', 'all')} onSave={save} />
-        </> : <>
-          <div className="ag-head">
-            <div className="grow">
-              <h2>{agent ? agent.name : pick === 'overseer' ? 'Overseer runs' : 'All agents'}</h2>
-              <p className="ag-facts">{agent ? <><span className={`ag-dot ${status.tone}`} />{status.text} · {facts}</> : pick === 'overseer' ? 'Each run has a plan and engineers in their own git worktrees.' : agents.length ? 'The runs and routines of the whole team.' : 'Add an agent, then give it a routine.'}</p>
-            </div>
-            {agent ? <>
-              <button className="btn" disabled={readOnly || busy} onClick={toggle}>{agent.active ? 'Deactivate' : 'Activate'}</button>
-              <button className="icon-btn" title="Delete agent" aria-label={`Delete ${agent.name}`} disabled={readOnly || busy} onClick={remove}><Trash2 size={15} /></button>
-            </> : null}
+  return <div className={`agents-page${pick === 'new' || tab === 'profile' ? ' ag-form-view' : ''}${empty && state ? ' ag-empty-view' : ''}`}>
+    <div className="ag-main">
+      <header className="ag-head drag">
+        <div className="ag-header-inner">
+          <div className="ag-header-title">
+            <h1 title={heading}>{heading}</h1>
+            {!sidebarVisible && <div className="ag-view-picker no-drag">
+              <Select label="Agent view" title="Switch agent view" value={pick} onPick={id => go(id === 'overseer' || pick === 'new' ? 'runs' : tab, id)} options={options} />
+            </div>}
+            {!sidebarVisible && headerWaiting > 0 && <span className="ag-title-attention">{needsLabel(headerWaiting)}</span>}
           </div>
-          {pick === 'overseer' ? null : <div className="ag-tabs" role="group" aria-label="Parts of this agent">{tabs.map(([id, label]) => <button key={id} aria-pressed={tab === id} className={tab === id ? 'on' : ''} onClick={() => go(id, pick)}>{label}</button>)}</div>}
-          {tab === 'profile' ? <AgentForm key={`${agent.id}-${draft}`} initial={agent} agents={agents} readOnly={readOnly} onDirty={value => { dirty.current = value; }} onCancel={() => { dirty.current = false; setDraft(n => n + 1); }} onSave={save} />
-            : tab === 'memory' ? <Memory key={pick} automation={automation} agent={agent} />
-            : tab === 'routines' && pick !== 'overseer' ? <Routines key={pick} automation={automation} agent={agent} />
-            : <Suspense fallback={null}><AgentActivity agent={agent} overseer={pick === 'overseer'} workspace={workspace}>{pick === 'overseer' ? null : <Runs automation={automation} agent={agent} />}</AgentActivity></Suspense>}
-        </>}
-      </div></main>
+          <div className="ag-header-controls no-drag">
+            {workspaces.length > 0 && <Select label="Filter by workspace" value={workspace} onPick={setAgentsWorkspace} options={[['', 'All workspaces'], ...workspaces.map(w => [w.id, w.name])]} />}
+            {agent && <button className="btn sm" disabled={readOnly || busy} onClick={toggle}>{agent.active ? 'Deactivate' : 'Activate'}</button>}
+            {!sidebarVisible && pick !== 'new' && <button className="btn sm" disabled={!state || readOnly} onClick={() => openAgents('profile', 'new')}><Plus size={14} /> New agent</button>}
+            {!sidebarVisible && <button className="icon-btn" title="Show sidebar" onClick={() => { if (focus) toggleFocus(false); setUi({ sidebar: true }); }}><PanelLeftOpen size={16} /></button>}
+          </div>
+        </div>
+      </header>
+      <div className="ag-body">
+        {state?.warnings.map((warning, i) => <p className="hint warn" key={i}>{warning}</p>)}
+        {readOnly && <p className="hint warn">Agent profiles are read only in this version of Orchestaff.</p>}
+        {error && <p className="hint warn" role="alert">{error}</p>}
+        {scope?.elsewhere > 0 && <button className="link ag-other-workspaces" onClick={() => setAgentsWorkspace('')}>
+          {scope.elsewhere}{inWorkspace ? ' more' : ''} {scope.elsewhere === 1 ? 'needs' : 'need'} you in other workspaces
+        </button>}
+        {state && (pick === 'new' ? <AgentForm key={newDraft} starter={starters[starter]} initial={null} agents={agents} readOnly={readOnly} onDirty={onDirty} onCancel={() => openAgents()} onSave={save} />
+          : <>
+            {facts ? <p className="ag-facts ag-agent-facts">{facts.map((fact, i) => <span key={i}>{fact}</span>)}</p>
+              : summary && <p className="ag-facts">{summary}</p>}
+            {pick === 'all' && tab !== 'profile' && <RequestInbox controlRef={inboxRef} onVisibilityChange={setInboxVisible} />}
+            {!empty && pick !== 'overseer' && <div className="ag-tabs" role="group" aria-label={agent ? 'Agent sections' : 'Overview sections'}>{tabs.map(([id, label]) => <button key={id} aria-pressed={tab === id} className={tab === id ? 'on' : ''} onClick={() => go(id, pick)}>{label}</button>)}</div>}
+            {empty && <section className="ag-empty" aria-label="Agent starters">
+              {workspace && <p className="ag-facts">No agents in this workspace.</p>}
+              <h2>Create your first agent</h2>
+              <p>An agent is a model with a standing job you can run by hand or on a schedule.</p>
+              <ul className="ag-nav-list">
+                {Object.entries(starters).map(([id, { name, icon: Icon, detail }]) => <li key={id}>
+                  <button className="ag-starter" disabled={readOnly} onClick={() => openAgents('profile', 'new', id)}>
+                    <Icon size={18} aria-hidden="true" /><span><strong>{name}</strong><small>{detail}</small></span><ChevronRight size={16} aria-hidden="true" />
+                  </button>
+                </li>)}
+              </ul>
+            </section>}
+            {tab === 'profile' ? <>
+              <AgentForm key={`${agent.id}-${draft}`} initial={agent} agents={agents} readOnly={readOnly} onDirty={onDirty} onCancel={() => { onDirty(false); setDraft(n => n + 1); }} onSave={save} />
+              <button className="ag-delete" title="Delete agent" aria-label={`Delete ${agent.name}`} disabled={readOnly || busy} onClick={remove}><Trash2 size={14} /> Delete agent</button>
+            </> : tab === 'memory' ? <Memory key={pick} automation={automation} agent={agent} />
+              : !empty && tab === 'routines' && pick !== 'overseer' ? <Routines key={pick} automation={automation} agent={agent} workspace={workspace} setAgentsWorkspace={setAgentsWorkspace} startNew={newRoutineFor === pick} />
+              : <Suspense fallback={null}><AgentActivity agent={agent} overseer={pick === 'overseer'} workspace={workspace} requestsAbove={pick === 'all' && inboxVisible} showRequest={showRequest}>{pick === 'overseer' ? null : <Runs automation={automation} agent={agent} workspace={workspace} hideEmpty={empty} />}</AgentActivity></Suspense>}
+            {agent && tab === 'runs' && !routines.length && <button className="link ag-add-routine" disabled={state.readOnly.includes('routines') || busy}
+              onClick={() => { setNewRoutineFor(pick); go('routines', pick); }}>Add a routine</button>}
+          </>)}
+      </div>
     </div>
   </div>;
 }

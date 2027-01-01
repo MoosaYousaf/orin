@@ -13,6 +13,8 @@ export function TurnAgents({ threadId, turn }) {
   const runs = useStore(s => s.runs);
   const threads = useStore(s => s.app.threads);
   const connections = useStore(s => s.app.connections);
+  const approvals = useStore(s => s.approvals);
+  const waitingThreads = useMemo(() => new Set(approvals.map(a => a.threadId)), [approvals]);
   const tasks = useMemo(() => (turn ? Object.values(runs).filter(r => r.threadId === threadId).flatMap(r => r.tasks.filter(t => t.turn === turn)) : []), [runs, threadId, turn]);
   const working = tasks.filter(t => ['queued', 'running'].includes(t.status)).length;
   const [now, setNow] = useState(Date.now());
@@ -31,11 +33,13 @@ export function TurnAgents({ threadId, turn }) {
         const connection = connections.find(c => c.id === t.engineer.connectionId);
         const open = threads.some(x => x.id === t.threadId);
         const time = t.startedAt ? elapsed((t.endedAt || now) - t.startedAt) : '';
+        const waiting = waitingThreads.has(t.threadId);
+        const label = waiting ? 'Waiting for you' : t.review && t.status === 'running' ? 'Reviewing' : STATE[t.status] || t.status;
         const body = <>
           {connection ? <ProviderLogo connection={connection} size={15} /> : <span className="logo" />}
           <strong>{t.name || t.engineer.label.split(' · ')[0]}</strong>
           <span className="turn-agent-task">{t.title}</span>
-          <span className={`turn-agent-state ${t.status}`}>{t.review && t.status === 'running' ? 'Reviewing' : STATE[t.status] || t.status}{time ? ` · ${time}` : ''}</span>
+          <span className={`turn-agent-state ${waiting ? 'waiting' : t.status}`}>{label}{time ? ` · ${time}` : ''}</span>
           {open ? <ChevronRight size={13} aria-hidden="true" /> : null}
         </>;
         return open

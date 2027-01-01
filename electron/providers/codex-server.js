@@ -12,7 +12,10 @@ const policies = {
 function args(mode, config = []) {
   return [...(mode === 'ask' ? [] : ['-c', 'web_search="live"']), ...config, 'app-server'];
 }
+const MAX_ACTIVE_ITEMS = 2000;
 const NAMES = { 'item/commandExecution/requestApproval': 'Command', 'item/fileChange/requestApproval': 'File change' };
+const itemKey = ({ threadId, turnId, itemId }) => JSON.stringify([threadId, turnId, itemId]);
+const agrees = (left, right) => left == null || right == null || left === right;
 
 const asText = value => (typeof value === 'string' ? value : Array.isArray(value) ? value.map(v => v.text ?? JSON.stringify(v)).join('\n') : JSON.stringify(value ?? ''));
 
@@ -49,7 +52,23 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   const write = message => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + '\n'); };
   const calls = new Map(); // request id -> { resolve, reject }
   const asking = new Map(); // server request id -> cancel
-  let nextId = 1, turnId;
+  const activeItems = new Map();
+  let nextId = 1, threadId, turnId, usageTurnId, turnOpen = false, acked = false;
+  const held = []; // turn/completed before the turn/start response: only that response says whose turn ended
+  const findItem = origin => {
+    if (origin.threadId != null && origin.turnId != null) {
+      const exact = activeItems.get(itemKey(origin));
+      if (exact) return exact;
+    }
+    // A missing ID can match only when the item ID identifies a single active item.
+    let only;
+    for (const entry of activeItems.values()) {
+      if (entry.itemId !== origin.itemId) continue;
+      if (only) return;
+      only = entry;
+    }
+    if (only && agrees(only.threadId, origin.threadId) && agrees(only.turnId, origin.turnId)) return only;
+  };
   const request = (method, params) => new Promise((resolve, reject) => { const id = nextId++; calls.set(id, { method, resolve, reject }); write({ id, method, params }); });
 
   let finished, failure = null, stderr = '';
@@ -59,11 +78,20 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   // A server request waits for the user; anything Orchestaff does not handle gets an error so the turn does not hang.
   const serve = message => {
     // A user input request: answers are keyed by question id. An empty answer set means the user skipped.
-    if (message.method === 'item/tool/requestUserInput' && question) {
+    if (message.method === 'item/tool/requestUserInput') {
       const p = message.params || {};
-      draft.tool({ id: p.itemId, name: 'Question', input: p.questions?.map(q => q.question).join('\n') });
+      if (!question || typeof p.itemId !== 'string' || !p.itemId || !Array.isArray(p.questions) ||
+          !p.questions.every(q => typeof q?.id === 'string' && typeof q.question === 'string' &&
+            (q.header == null || typeof q.header === 'string') &&
+            (q.options == null || Array.isArray(q.options) && q.options.every(o => typeof o?.label === 'string' &&
+              (o.description == null || typeof o.description === 'string'))))) {
+        write({ id: message.id, result: { answers: {} } });
+        return;
+      }
+      draft.tool({ id: p.itemId, name: 'Question', input: p.questions.map(q => q.question).join('\n') });
       draft.setStatus(p.itemId, 'pending');
-      const { decision, cancel } = question({ callId: p.itemId, questions: p.questions || [] });
+      const fromMcp = findItem(p)?.item.type === 'mcpToolCall';
+      const { decision, cancel } = question({ callId: p.itemId, questions: p.questions }, fromMcp ? 'mcp' : 'cli');
       asking.set(message.id, cancel);
       decision.then(answers => {
         asking.delete(message.id);
@@ -77,10 +105,17 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     if (!name || !approve) { write({ id: message.id, error: { code: -32601, message: `Orchestaff does not handle ${message.method}.` } }); return; }
     const p = message.params || {};
     const callId = p.itemId;
-    const shown = draft.parts.find(part => part.type === 'tool' && part.id === callId);
-    draft.tool({ id: callId, name, input: p.command ?? shown?.input });
+    const item = findItem(p)?.item;
+    const { input, cwd: commandCwd } = name === 'Command'
+      ? { input: p.command ?? (item?.type === 'commandExecution' ? item.command : undefined),
+          cwd: p.cwd ?? (item?.type === 'commandExecution' ? item.cwd : undefined) }
+      : { input: item?.type === 'fileChange' ? item.changes : undefined, cwd: p.cwd };
+    const hasDetail = name === 'Command' ? typeof input === 'string' && !!input.trim() : Array.isArray(input) && input.length > 0;
+    draft.tool({ id: callId, name, input });
     draft.setStatus(callId, 'pending');
-    const { decision, cancel } = approve({ callId, name, tool: name, input: p.command ?? shown?.input, description: p.reason || (p.cwd ? `In ${p.cwd}` : undefined), blockedPath: p.grantRoot || undefined });
+    const { decision, cancel } = approve({ callId, name, tool: name, input, description: p.reason || undefined,
+      cwd: commandCwd || undefined, ...(commandCwd ? { cwdLabel: 'command' } : {}), blockedPath: p.grantRoot || undefined,
+      hasDetail, ...(!hasDetail ? { detailNote: name === 'Command' ? 'No command was provided for this item.' : 'No file changes were provided for this item.' } : {}) });
     asking.set(message.id, cancel);
     decision.then(answer => {
       asking.delete(message.id);
@@ -88,23 +123,71 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       write({ id: message.id, result: { decision: answer === 'deny' ? 'decline' : 'accept' } });
     });
   };
+  const notify = message => {
+    const { method, params: payload } = message;
+    const params = payload || {};
+    const { item, turn, threadId: originThread } = params;
+    const originTurn = turn?.id ?? params.turnId;
+    const mainThread = agrees(threadId, originThread);
+    const mainTurn = mainThread && agrees(turnId, originTurn);
+
+    // On resume Codex replays the preceding turn's usage before acknowledging turn/start.
+    if (method === 'thread/tokenUsage/updated' && (!usageTurnId || params.turnId !== usageTurnId)) return;
+    if (method === 'turn/started' && turnOpen && mainTurn) {
+      // Before the response, this can be a replayed old turn.
+      if (acked) turnId ??= originTurn;
+      usageTurnId = originTurn;
+    }
+    if (method === 'turn/completed') {
+      if (!turnOpen) return;
+      if (!acked) { held.push(message); return; }
+      if (!mainTurn) {
+        for (const [key, entry] of activeItems) {
+          const sameThread = originThread != null && entry.threadId === originThread;
+          const sameOtherTurn = originTurn != null && originTurn !== turnId && entry.turnId === originTurn;
+          if ((sameThread || sameOtherTurn) && agrees(originThread, entry.threadId) && agrees(originTurn, entry.turnId)) activeItems.delete(key);
+        }
+        return;
+      }
+      activeItems.clear();
+      usageTurnId = undefined;
+      turnOpen = false;
+    }
+    // A different turn on the same identified thread is stale. A turn ID alone may belong to a worker.
+    if (originThread != null && originThread === threadId && !mainTurn &&
+        method !== 'serverRequest/resolved' && method !== 'thread/tokenUsage/updated') return;
+    if (turnOpen && typeof item?.id === 'string') {
+      const origin = { threadId: originThread, turnId: originTurn, itemId: item.id };
+      const key = itemKey(origin);
+      if (method === 'item/started' && (activeItems.has(key) || activeItems.size < MAX_ACTIVE_ITEMS)) {
+        activeItems.set(key, { ...origin, item });
+      } else if (method === 'item/completed') {
+        const entry = activeItems.get(key) || findItem(origin);
+        if (entry) activeItems.delete(itemKey(entry));
+      }
+    }
+    try { apply(method, params, draft); } catch (error) { fail(error); }
+    // The server withdrew a request, for example because the turn ended.
+    if (method === 'serverRequest/resolved') { asking.get(params.requestId)?.(); asking.delete(params.requestId); }
+    if (method === 'turn/completed') finished();
+  };
   const handle = line => {
     if (!line.trim()) return;
     let message;
     try { message = JSON.parse(line); } catch { return; }
     if (message.method && message.id !== undefined) serve(message);
-    else if (message.method) {
-      // On resume Codex replays the preceding turn's usage before acknowledging turn/start.
-      if (message.method === 'turn/started') turnId = message.params?.turn?.id;
-      if (message.method === 'thread/tokenUsage/updated' && (!turnId || message.params?.turnId !== turnId)) return;
-      try { apply(message.method, message.params || {}, draft); } catch (error) { fail(error); }
-      // The server withdrew a request, for example because the turn ended.
-      if (message.method === 'serverRequest/resolved') { asking.get(message.params?.requestId)?.(); asking.delete(message.params?.requestId); }
-      if (message.method === 'turn/completed') finished();
-    } else if (calls.has(message.id)) {
+    else if (message.method) notify(message);
+    else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
-      if (call.method === 'turn/start') turnId = message.result?.turn?.id;
+      if (call.method === 'turn/start') {
+        if (!message.error) {
+          acked = true;
+          turnId = message.result?.turn?.id;
+          usageTurnId = turnId ?? usageTurnId;
+          held.splice(0).forEach(notify);
+        }
+      }
       if (message.error) call.reject(new Error(message.error.message || 'Codex app-server error.'));
       else call.resolve(message.result);
     }
@@ -120,6 +203,10 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });
   child.on('error', fail);
   child.on('close', code => {
+    // With no response, a held failure is still the best reason, unless turn/started named another turn.
+    const lost = !acked && held.map(m => m.params).find(p => p?.turn?.status === 'failed' &&
+      agrees(threadId, p.threadId) && agrees(usageTurnId, p.turn.id));
+    if (lost) fail(new Error(lost.turn.error?.message || 'Codex turn failed.'));
     for (const call of calls.values()) call.reject(new Error(stderr.trim() || `Codex app-server exited with code ${code}.`));
     calls.clear();
     fail(new Error(stderr.trim() || `Codex app-server exited with code ${code}.`));
@@ -142,8 +229,10 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       settings.config = { 'skills.config': [...keep, ...disabledSkills.map(path => ({ path, enabled: false }))] };
     }
     const started = resume ? await request('thread/resume', { threadId: resume, ...settings, excludeTurns: true }) : await request('thread/start', settings);
-    onSession(started.thread.id);
-    await request('turn/start', { threadId: started.thread.id, input: [
+    threadId = started.thread.id;
+    onSession(threadId);
+    turnOpen = true;
+    await request('turn/start', { threadId, input: [
       { type: 'text', text: input, text_elements: [] },
       ...images.map(({ mediaType, data }) => ({ type: 'image', url: `data:${mediaType};base64,${data}` }))
     ], ...(effort ? { effort } : {}) });

@@ -1,12 +1,15 @@
 import { TurnAgents } from './TurnAgents.jsx';
+import { MentionChip } from './MentionChip.jsx';
 import { ReplyLink, transform } from './ReplyLink.jsx';
 import { linkReferences } from '../reply-links.mjs';
+import { mentionLinks } from '../mention-links.mjs';
+import { orderedListMarkerWidth } from '../list-indent.mjs';
 import { blocksFor } from '../artifact-state.mjs';
 import { ReplyBlock } from './Artifacts.jsx';
 import { saveAsSkill } from './SkillReview.jsx';
 import { DetailsQuery } from './FindBar.jsx';
 import { review, reviewText, TEST_LABEL } from '../review.mjs';
-import { createContext, useContext, memo, useState, useRef, useLayoutEffect, useEffect } from 'react';
+import { createContext, useContext, memo, useMemo, useState, useRef, useLayoutEffect, useEffect } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChevronRight, Check, Copy, BookPlus, Bookmark, Wrench, CircleAlert, Ban, Clock, GitBranch, RotateCcw, Pencil, Download, Eye, Code, Play } from 'lucide-react';
@@ -15,7 +18,8 @@ import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
 import { listKeys, useReturnFocus } from '../focus.js';
 import { notesText } from './useAutomation.js';
-import { useStore, answerApproval, answerQuestion, guard, call, openAgents, toast, copyText } from '../store.js';
+import { useStore, guard, call, openAgents, toast, copyText } from '../store.js';
+import { Approval, Question, useRequestNow } from './Requests.jsx';
 
 const plugins = [remarkGfm, linkReferences];
 const ArtifactContext = createContext(false);
@@ -74,10 +78,21 @@ function CodeBlock({ node, children, ...props }) {
     </>
   );
 }
-const markdownComponents = { pre: Block, a: ReplyLink };
+function MentionNode({ 'data-mention': mention, 'data-connection': connectionId, children }) {
+  const connections = useStore(s => s.app?.connections);
+  const connection = connections?.find(c => c.id === connectionId);
+  const text = typeof children === 'string' ? children : Array.isArray(children) ? children.join('') : String(children ?? '');
+  return <MentionChip mention={mention} text={text} connection={connection} />;
+}
+function OrderedList({ node, style, ...props }) {
+  return <ol {...props} style={{ ...style, '--list-marker-width': orderedListMarkerWidth(node) }} />;
+}
+const markdownComponents = { pre: Block, a: ReplyLink, ol: OrderedList };
+const mentionComponents = { ...markdownComponents, 'orin-mention': MentionNode };
 
-const Prose = memo(function Prose({ text, artifacts = false }) {
-  return <ArtifactContext.Provider value={artifacts}><div className="prose"><Markdown remarkPlugins={plugins} components={markdownComponents} urlTransform={transform}>{text}</Markdown></div></ArtifactContext.Provider>;
+const Prose = memo(function Prose({ text, artifacts = false, mentions = null }) {
+  const remarkPlugins = useMemo(() => (mentions?.length ? [remarkGfm, linkReferences, [mentionLinks, mentions]] : plugins), [mentions]);
+  return <ArtifactContext.Provider value={artifacts}><div className="prose"><Markdown remarkPlugins={remarkPlugins} components={mentions?.length ? mentionComponents : markdownComponents} urlTransform={transform}>{text}</Markdown></div></ArtifactContext.Provider>;
 });
 
 function Thinking({ text, live }) {
@@ -129,68 +144,6 @@ function ToolCall({ part, live }) {
   </>;
 }
 
-function Approval({ request }) {
-  const act = decision => guard(() => answerApproval(request.id, decision));
-  if (request.kind === 'sign-in') return (
-    <div className="approval" role="group" aria-label="Connector sign-in">
-      <div className="approval-title"><strong>{request.server}</strong> needs you to sign in.</div>
-      <div className="approval-detail">Sign in opens its page in your browser. The reply continues after you approve. Skip continues without {request.server}.</div>
-      <div className="approval-actions">
-        <button className="btn" onClick={act('deny')}>Skip</button>
-        <button className="btn primary" onClick={act('allow')}>Sign in</button>
-      </div>
-    </div>
-  );
-  return (
-    <div className="approval" role="group" aria-label="Tool approval">
-      <div className="approval-title">Allow <strong>{request.server}</strong> to run <code>{request.tool}</code>?</div>
-      {request.description ? <div className="approval-detail">{request.description}</div> : null}
-      {request.blockedPath ? <div className="approval-detail">Path: <code>{request.blockedPath}</code></div> : null}
-      <pre className="approval-input">{show(request.input)}</pre>
-      <div className="approval-actions">
-        <button className="btn" onClick={act('deny')}>Deny</button>
-        <button className="btn" onClick={act('always')}>Always allow {request.tool} in this chat</button>
-        <button className="btn primary" onClick={act('allow')}>Allow once</button>
-      </div>
-    </div>
-  );
-}
-
-// Questions from the model. Each question takes one option (or several with multiSelect), or the user's own text.
-function Question({ request }) {
-  const [picked, setPicked] = useState({}); // question id -> labels
-  const [other, setOther] = useState({}); // question id -> typed answer
-  const toggle = (q, label) => setPicked(p => {
-    const now = p[q.id] || [];
-    return { ...p, [q.id]: q.multiSelect ? (now.includes(label) ? now.filter(l => l !== label) : [...now, label]) : [label] };
-  });
-  const answers = Object.fromEntries(request.questions.map(q => [q.id, [...(picked[q.id] || []), ...(other[q.id]?.trim() ? [other[q.id].trim()] : [])].slice(0, q.multiSelect ? 99 : 1)]));
-  const ready = request.questions.every(q => answers[q.id].length);
-  const send = value => guard(() => answerQuestion(request.id, value))();
-  return (
-    <div className="question" role="group" aria-label="Questions from the model">
-      {request.questions.map(q => (
-        <fieldset key={q.id} className="question-item">
-          <legend>{q.header ? <span className="question-header">{q.header}</span> : null}{q.question}</legend>
-          <div className="question-options">
-            {q.options.map(o => (
-              <button key={o.label} className={`question-option ${(picked[q.id] || []).includes(o.label) ? 'on' : ''}`} aria-pressed={(picked[q.id] || []).includes(o.label)} onClick={() => { toggle(q, o.label); if (!q.multiSelect) setOther(t => ({ ...t, [q.id]: '' })); }}>
-                <strong>{o.label}</strong>{o.description ? <span>{o.description}</span> : null}
-              </button>
-            ))}
-          </div>
-          <input className="question-other" aria-label={`Your own answer: ${q.question}`} placeholder={q.multiSelect ? 'Add your own answer' : 'Or type your own answer'} value={other[q.id] || ''}
-            onChange={e => { const value = e.target.value; setOther(t => ({ ...t, [q.id]: value })); if (!q.multiSelect && value) setPicked(p => ({ ...p, [q.id]: [] })); }} />
-        </fieldset>
-      ))}
-      <div className="approval-actions">
-        <button className="btn" onClick={() => send(null)}>Skip</button>
-        <button className="btn primary" disabled={!ready} onClick={() => send(answers)}>Send answers</button>
-      </div>
-    </div>
-  );
-}
-
 function ReplyText({ part, index, messageIndex, live, interrupted, artifacts }) {
   const blocks = blocksFor(part);
   if (!blocks.length) return <Prose text={part.text} artifacts={artifacts} />;
@@ -212,11 +165,11 @@ function ReplyText({ part, index, messageIndex, live, interrupted, artifacts }) 
   return children;
 }
 
-function Parts({ parts, live, artifacts = false, messageIndex, interrupted }) {
+function Parts({ parts, live, artifacts = false, messageIndex, interrupted, mentions = null }) {
   return parts.map((part, i) => {
     if (part.type === 'text') {
       if (!part.text) return null;
-      if (!live && messageIndex == null) return <Prose key={i} text={part.text} artifacts={artifacts} />;
+      if (!live && messageIndex == null) return <Prose key={i} text={part.text} artifacts={artifacts} mentions={mentions} />;
       return <ReplyText key={i} part={part} index={i} messageIndex={messageIndex} live={live} interrupted={interrupted} artifacts={artifacts} />;
     }
     if (part.type === 'thinking') return <Thinking key={i} text={part.text} live={live && i === parts.length - 1} />;
@@ -340,7 +293,7 @@ export const Message = memo(function Message({ message, messageIndex, thread, tu
       <article className="msg user" data-message-id={message.id}>
         {message.artifactLabel && <div className="msg-note">{message.artifactLabel}</div>}
         {tiles.length ? <Attachments files={tiles} /> : null}
-        {rest.length ? <div className="user-bubble"><Parts parts={rest} /></div> : null}
+        {rest.length ? <div className="user-bubble"><Parts parts={rest} mentions={message.mentions?.length ? message.mentions : null} /></div> : null}
         <div className="msg-actions">
           <CopyAction text={textOf(message)} />
           {!busy ? <Action label="Edit" onClick={() => setEditing(true)}><Pencil size={14} /></Action> : null}
@@ -458,13 +411,18 @@ export function LiveMessage({ threadId, turn, modelLabel, automated }) {
   const parts = useStore(s => s.live[threadId]);
   const startedAt = useStore(s => s.started[threadId]);
   const approvals = useStore(s => s.approvals);
-  if (!parts) return null;
+  const thread = useStore(s => s.app?.threads?.find(t => t.id === threadId) || null);
   const mine = approvals.filter(a => a.threadId === threadId);
+  const deadlines = parts ? mine.map(a => a.endsAt ?? a.expiresAt).filter(Number.isFinite) : [];
+  const now = useRequestNow(deadlines);
+  if (!parts) return null;
   return (
     <article className="msg assistant live">
       <div className="msg-meta">{modelLabel}</div>
       <NotesContext.Provider value={automated ? LIVE_NOTES : null}><Parts parts={parts} live /></NotesContext.Provider>
-      {mine.map(a => (a.questions ? <Question key={a.id} request={a} /> : <Approval key={a.id} request={a} />))}
+      {mine.map(a => (a.questions
+        ? <Question key={a.id} request={a} thread={thread} now={now} />
+        : <Approval key={a.id} request={a} thread={thread} now={now} />))}
       <TurnAgents threadId={threadId} turn={turn} />
       <Activity parts={parts} startedAt={startedAt} waiting={mine.length > 0} />
     </article>

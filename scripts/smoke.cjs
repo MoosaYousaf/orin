@@ -30,6 +30,18 @@ const writeReview = version => fs.writeFileSync(path.join(reviewedFolder, 'SKILL
 writeReview(1);
 const now = Date.now();
 const text = t => ({ type: 'text', text: t });
+const longWord = 'UnbrokenContent'.repeat(9);
+const listFixture = [
+  '1. First\n2. Second\n   - Nested bullet\n3. Third',
+  '- A bullet\n- [x] A task',
+  '10. Tenth\n11. Eleventh\n12. Twelfth',
+  '99) Ninety-nine\n100) One hundred',
+  '999. Nine hundred ninety-nine\n1000. One thousand',
+  `## ${longWord}`,
+  `> ${longWord}`,
+  ['Column', '---', 'Value'].map(word => `| ${Array(12).fill(word).join(' | ')} |`).join('\n'),
+  `\`\`\`text\n${longWord}\n\`\`\``
+].join('\n\n');
 const pineSource = '//@version=6\nindicator("Key Levels")\nplot(close)';
 const sessionsSource = '//@version=6\nindicator("Sessions")\nplot(open)';
 // A file part whose file exists in the thread's folder, the way files:attach and write_file leave it.
@@ -74,6 +86,9 @@ fs.writeFileSync(path.join(process.env.ORIN_USER_DATA, 'orin-data.json'), JSON.s
       fileSeed('out', 'totals.csv', 'region,total\nNorth,12\n'),
       text('```markdown visual "Note"\n**Preview note**\n```\n```markdown artifact sales "Revenue"\nFirst revision\n```\n```markdown artifact sales "Revenue"\nSecond revision\n```'),
       text('# Quarterly totals\n\n```csv totals.csv\nregion,total\nNorth,12\nSouth,9\n```\n\n```python\nprint("done")\n```\n\n```html\n<p id="out">waiting</p><script>document.getElementById("out").textContent = "ran " + (typeof require) + " " + (typeof window.orin)</script>\n```\n\n```mermaid\nflowchart LR\n  Plan --> Build --> Ship\n```\n\n```pinescript KeyLevels.pine\n' + pineSource + '\n```\n\n```text\n' + sessionsSource + '\n```')] }
+  ] }, { id: 'list-fixture', workspaceId: 'w1', title: 'List marker fixture', connectionId: 'claude-code', model: 'claude-opus-5-5', createdAt: now - 90000, updatedAt: now - 90000, messages: [
+    { id: 'list-user', at: now, role: 'user', parts: [text(longWord)] },
+    { id: 'list-reply', at: now, role: 'assistant', parts: [text(listFixture), { type: 'thinking', text: longWord }] }
   ] }]
 }));
 // The workspace is a Git repository with a GitHub origin. A fake gh answers with one pull request.
@@ -163,7 +178,14 @@ const originalHandle = ipcMain.handle;
 // While this is a promise, the answer to a tmux layout waits for it.
 let layoutHeld = null;
 ipcMain.handle = function (name, handler) {
-  originalHandle.call(this, name, name === 'terminal:layout' ? async (...args) => { const result = await handler(...args); await layoutHeld; return result; } : handler);
+  if (name === 'run:approve') {
+    originalHandle.call(this, name, (event, id, ...args) => {
+      if (id === 'inbox-answer-error') throw new Error('Smoke could not save the answer.');
+      return handler(event, id, ...args);
+    });
+  } else {
+    originalHandle.call(this, name, name === 'terminal:layout' ? async (...args) => { const result = await handler(...args); await layoutHeld; return result; } : handler);
+  }
   registered.add(name);
 };
 require('../electron/main.js');
@@ -274,15 +296,150 @@ async function keyboard(win) {
   await until(win, on('.composer textarea'), 'Next Area goes to the message box');
   if (!await page(`(document.querySelector('.announcer')?.textContent || '').length > 0`)) throw new Error('nothing was announced for VoiceOver');
 }
-async function shot(win, name) {
+async function shot(win, name, viewport) {
   if (!process.env.SMOKE_SHOTS) return;
   fs.mkdirSync(process.env.SMOKE_SHOTS, { recursive: true });
   for (const theme of ['light', 'dark']) {
     nativeTheme.themeSource = theme;
     await sleep(500); // theme-dependent drawings (Mermaid) redraw after a short delay
-    fs.writeFileSync(path.join(process.env.SMOKE_SHOTS, `${name}-${theme}.png`), (await win.webContents.capturePage()).toPNG());
+    let bytes;
+    if (viewport) {
+      const { data } = await win.webContents.debugger.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, ...viewport, scale: 1 } });
+      bytes = Buffer.from(data, 'base64');
+    } else {
+      bytes = (await win.webContents.capturePage()).toPNG();
+    }
+    fs.writeFileSync(path.join(process.env.SMOKE_SHOTS, `${name}-${theme}.png`), bytes);
   }
   nativeTheme.themeSource = 'system';
+}
+
+// Horizontal client edges of the clipping ancestors, including the settled message's paint containment.
+function horizontalClip(element) {
+  let left = 0, right = innerWidth;
+  for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    const style = getComputedStyle(ancestor);
+    if (style.overflowX === 'visible' && style.contentVisibility === 'visible' && !/\b(paint|strict|content)\b/.test(style.contain)) continue;
+    const edge = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
+    left = Math.max(left, edge);
+    right = Math.min(right, edge + ancestor.clientWidth);
+  }
+  return { left, right };
+}
+
+function checkListMarkers(reply, clip) {
+  const lists = [...reply.querySelectorAll('.prose > ol')];
+  const ends = lists.map(list => list.start + list.children.length - 1);
+  if (ends.join() !== '3,12,100,1000') return `unexpected list endings ${ends}`;
+  if (reply.matches('.live') || getComputedStyle(reply).contentVisibility !== 'auto') return 'expected a settled, paint-contained reply';
+  const probe = document.body.appendChild(document.createElement('span'));
+  probe.style.cssText = 'position: fixed; visibility: hidden; white-space: pre';
+  try {
+    for (const [index, list] of lists.entries()) {
+      for (const [offset, item] of [...list.children].entries()) {
+        const marker = `${list.start + offset}.`;
+        const style = getComputedStyle(item, '::marker');
+        for (const property of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariantNumeric']) probe.style[property] = style[property];
+        probe.textContent = marker + ' ';
+        const required = probe.getBoundingClientRect().width;
+        const itemStyle = getComputedStyle(item);
+        const available = item.getBoundingClientRect().left + parseFloat(itemStyle.paddingLeft) + parseFloat(itemStyle.borderLeftWidth) - clip(item).left;
+        if (itemStyle.display !== 'list-item' || itemStyle.listStylePosition !== 'outside' || itemStyle.listStyleType !== 'decimal' || required > available + .1) {
+          return `ordered marker ${marker} in list ending ${ends[index]} needs ${required.toFixed(2)}px with ${available.toFixed(2)}px available`;
+        }
+      }
+    }
+    if (!document.querySelector('.app.focus')) {
+      const style = getComputedStyle(lists[0]);
+      if (Math.abs(parseFloat(style.paddingLeft) - 1.4 * parseFloat(style.fontSize)) > 1) return 'one-digit normal indent moved by more than 1px';
+    }
+    const bullets = [...reply.querySelectorAll('ul > li')];
+    if (bullets.length !== 3 || !reply.querySelector('ol ul li') || !reply.querySelector('ul input:checked')) return 'expected a nested bullet and a checked task';
+    for (const item of bullets) {
+      const style = getComputedStyle(item.parentElement);
+      const indent = 1.4 * parseFloat(style.fontSize);
+      if (Math.abs(parseFloat(style.paddingLeft) - indent) > .1 || item.getBoundingClientRect().left - clip(item).left < indent - .1) return 'bullet gutter changed or is clipped';
+    }
+  } finally {
+    probe.remove();
+  }
+}
+
+function checkFocusContent(reply, clip) {
+  const wrapped = [document.querySelector('[data-message-id="list-user"] .user-bubble'), ...['h2', 'blockquote', '.thinking-body'].map(selector => reply.querySelector(selector))];
+  for (const element of wrapped) {
+    if (!element) return 'missing wrapped content in the clipping fixture';
+    element.scrollIntoView({ block: 'nearest' });
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const { left, right } = clip(element);
+    const rects = [...range.getClientRects()];
+    if (!rects.length) return 'missing text geometry in the clipping fixture';
+    const outside = rects.find(rect => rect.left < left - 1 || rect.right > right + 1);
+    if (outside) return `${element.className || element.tagName} text spans ${outside.left.toFixed(1)}–${outside.right.toFixed(1)}px, clip is ${left.toFixed(1)}–${right.toFixed(1)}px`;
+  }
+  for (const [selector, head, tail] of [['table', 'th:first-child', 'td:last-child'], ['pre', 'code', 'code']]) {
+    const scroll = reply.querySelector(selector);
+    scroll.scrollIntoView({ block: 'nearest' });
+    const first = scroll.querySelector(head);
+    const last = scroll.querySelector(tail);
+    const range = document.createRange();
+    const { left, right } = clip(last);
+    range.selectNodeContents(first);
+    const start = range.getBoundingClientRect().left;
+    range.selectNodeContents(last);
+    scroll.scrollLeft = scroll.scrollWidth;
+    const end = range.getBoundingClientRect().right;
+    scroll.scrollLeft = 0;
+    if (getComputedStyle(scroll).overflowX !== 'auto' || start < left - 1 || start > right || end < left || end > right + 1) return `an edge of ${selector} is clipped`;
+  }
+}
+
+async function reviewListMarkers(win) {
+  const reply = '[data-message-id="list-reply"]';
+  const send = (method, params) => win.webContents.debugger.sendCommand(method, params);
+  const page = code => win.webContents.executeJavaScript(code);
+  await clickText(win, '.thread-row', 'List marker fixture');
+  await until(win, `!!document.querySelector('${reply} ol')`, 'saved list fixture renders');
+  await click(win, '.top-actions [title="Focus mode (⇧⌘F)"]');
+  await until(win, `!!document.querySelector('.app.focus ${reply}')`, 'list fixture in focus mode');
+  try {
+    for (const mode of ['focus', 'normal']) {
+      for (const width of [1200, 620]) {
+        const height = 850;
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        await until(win, `innerWidth === ${width} && innerHeight === ${height}`, 'list review viewport');
+        await page(`document.querySelector('${reply} ol').scrollIntoView({ block: 'start' })`);
+        const markerFailure = await page(`(${checkListMarkers})(document.querySelector('${reply}'), ${horizontalClip})`);
+        if (markerFailure) throw new Error(`${mode} at ${width}px: ${markerFailure}`);
+        if (mode === 'focus') {
+          const thinking = `${reply} .thinking .disclosure`;
+          if (!await page(`document.querySelector('${thinking}').getAttribute('aria-expanded') === 'true'`)) await click(win, thinking);
+          await until(win, `!!document.querySelector('${reply} .thinking-body')`, 'fixture thinking is expanded');
+          const contentFailure = await page(`(${checkFocusContent})(document.querySelector('${reply}'), ${horizontalClip})`);
+          if (contentFailure) throw new Error(`${mode} at ${width}px: ${contentFailure}`);
+          if (process.env.SMOKE_SHOTS) {
+            await page(`document.querySelector('${reply}').closest('.scroller').scrollTop = 0`);
+            await until(win, `(() => {
+              const message = document.querySelector('${reply}');
+              const bounds = message.closest('.scroller').getBoundingClientRect();
+              const lists = message.querySelectorAll('ol');
+              return lists[0].getBoundingClientRect().top >= bounds.top && lists[3].getBoundingClientRect().bottom <= bounds.bottom;
+            })()`, 'all ordered lists fit in the focus screenshot');
+            await shot(win, `focus-lists-${width}`, { width, height });
+          }
+        }
+      }
+      if (mode === 'focus') {
+        await page(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await until(win, `!document.querySelector('.app.focus') && !!document.querySelector('.sidebar')`, 'list fixture returns to normal mode');
+      }
+    }
+  } finally {
+    await send('Emulation.clearDeviceMetricsOverride');
+  }
+  await page(`window.orin.invoke('thread:delete', 'list-fixture')`);
+  process.stdout.write('List marker smoke passed: settled lists and focus content at 1200px and 620px.\n');
 }
 
 // Exercise exact CSS viewport sizes even on a smaller laptop display.
@@ -320,6 +477,39 @@ async function reviewArtifacts(win) {
     await send('Emulation.clearDeviceMetricsOverride');
   }
   await until(win, 'innerWidth === ' + wide, 'the window has its own width again');
+}
+
+async function reviewAgentsLayout(win) {
+  const send = (method, params) => win.webContents.debugger.sendCommand(method, params);
+  const originalWidth = await win.webContents.executeJavaScript('innerWidth');
+  const fits = `[document.documentElement, ...document.querySelectorAll('.sidebar, .agents-page, .ag-head, .ag-main, .ag-body, .ag-nav, .agent-form')].every(e => e.scrollWidth <= e.clientWidth + 1)`;
+  const aligned = `(() => {
+    const edges = selector => {
+      const node = document.querySelector(selector), rect = node.getBoundingClientRect(), style = getComputedStyle(node);
+      return [rect.left + parseFloat(style.paddingLeft), rect.right - parseFloat(style.paddingRight)];
+    };
+    const body = edges('.ag-body');
+    return edges('.ag-header-inner').every((edge, i) => Math.abs(edge - body[i]) <= 1);
+  })()`;
+  try {
+    for (const [width, height] of [[1440, 900], [620, 640]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await until(win, `innerWidth === ${width} && ${fits} && ${aligned}`, `Agents fits and aligns at ${width}px with the sidebar open`);
+      await shot(win, width === 620 ? 'agents-narrow' : 'agents-profile', { width, height });
+      win.webContents.send('menu', 'sidebar');
+      await until(win, `!document.querySelector('.sidebar') && !!document.querySelector('[data-picker="Agent view"]') && ${fits} && ${aligned}`, `Agents fits and aligns at ${width}px with the sidebar collapsed`);
+      await until(win, `document.querySelector('[data-picker="Agent view"]')?.getAttribute('aria-label')?.includes('Smoke engineer') && document.querySelector('.ag-head h1')?.getBoundingClientRect().width > 40 && document.querySelectorAll('.agents-page .primary').length === 1`, 'the collapsed profile shows its title and one primary action');
+      if (width === 1440) await shot(win, 'agents-collapsed', { width, height });
+      await choose(win, '[data-picker="Agent view"]', 'Smoke reviewer');
+      await until(win, `document.querySelector('.ag-head h1')?.textContent === 'Smoke reviewer'`, 'the collapsed picker reaches a nested report');
+      await choose(win, '[data-picker="Agent view"]', 'Smoke engineer');
+      await click(win, '.agents-page [title="Show sidebar"]');
+      await until(win, `document.querySelector('.ag-entry[aria-current] strong')?.textContent === 'Smoke engineer'`, 'reopening the sidebar preserves selection');
+    }
+  } finally {
+    await send('Emulation.clearDeviceMetricsOverride');
+  }
+  await until(win, `innerWidth === ${originalWidth}`, 'the Agents viewport returns to the window size');
 }
 
 const errors = [];
@@ -372,6 +562,8 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelectorAll('.market-row').length === 2`, 'Market restores both weight groups');
     await clickText(win, '.market-row .btn', 'Use in a new conversation');
     await until(win, `document.querySelector('.chip[title="Choose a model"] .chip-label')?.textContent.includes('Opus')`, 'Market starts a conversation with the chosen model');
+    await until(win, `/near the usage limit/.test(document.querySelector('.toast')?.textContent || '')`, 'a toast warns once near the cap');
+    await reviewListMarkers(win);
     await clickText(win, '.thread-row', 'Parse the release notes');
     await until(win, `document.querySelectorAll('.msg').length === 2 && !!document.querySelector('.prose table')`, 'messages render');
     await until(win, `!!document.querySelector('.top-actions [title="Terminal (tmux)"]') && !['Rename', 'Delete conversation', 'Show folder in Finder'].some(t => document.querySelector(\`.top-actions [title="\${t}"]\`))`, 'the thread header has no rename, delete, or Finder buttons');
@@ -379,7 +571,6 @@ app.whenReady().then(async () => {
     await until(win, `(() => { const fill = document.querySelector('.usage-fill'); return fill?.getAttribute('pathLength') === '100' && fill.getAttribute('stroke-dasharray') === '80 20' && getComputedStyle(fill).strokeLinecap === 'butt'; })()`, '80 percent usage fills exactly 80 percent of the circumference');
     await until(win, `(() => { const card = document.querySelector('.usage-card')?.textContent || ''; return card.includes('Claude Pro') && card.includes('Week86% used') && card.includes('14% left') && card.includes('Context: 45.2k of 1M tokens (5%)'); })()`, 'usage card shows windows, what is left, and the context');
     await until(win, `document.querySelector('.composer-row .usage-ring').classList.contains('high') && document.querySelector('.limit-warn')?.textContent === 'Week: 14% left'`, 'a window near its cap warns');
-    await until(win, `/near the usage limit/.test(document.querySelector('.toast')?.textContent || '')`, 'a toast warns once near the cap');
     await win.webContents.executeJavaScript(`document.querySelector('.usage-card').style.display = 'flex'`);
     await shot(win, '1a-usage');
     await click(win, '.composer-row [data-picker="Access mode"]');
@@ -441,19 +632,68 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.cmd-menu .cmd-call .cmd-source')?.textContent === 'Model'`, 'the @ menu lists models');
     await shot(win, '1c-mention-agents');
     await composerKey('Enter');
-    await until(win, `/^Ask @claude-opus[\\w-]* $/.test(document.querySelector('.composer textarea').value) && !document.querySelector('.cmd-menu')`, 'a picked model goes into the text');
+    await until(win, `/^Ask @claude-opus[\\w-]* $/.test(document.querySelector('.composer textarea').value) && !document.querySelector('.cmd-menu') && !!document.querySelector('.composer .mention-chip') && !!document.querySelector('.composer .mention-chip .mention-logo .logo')`, 'a picked model renders as an inline chip with its logo');
+    await shot(win, '1c-mention-chip');
+    await until(win, `(() => {
+      const t = document.querySelector('.composer textarea');
+      const chip = document.querySelector('.composer .mention-chip');
+      if (!t || !chip || chip.textContent !== '@' + chip.dataset.mention) return false;
+      const cs = getComputedStyle(t);
+      const probe = document.body.appendChild(document.createElement('span'));
+      probe.style.cssText = 'position:fixed;visibility:hidden;white-space:pre;font:' + cs.font + ';letter-spacing:' + cs.letterSpacing;
+      probe.textContent = chip.textContent;
+      const diff = Math.abs(chip.getBoundingClientRect().width - probe.getBoundingClientRect().width);
+      probe.remove();
+      return diff <= 0.5;
+    })()`, 'mention chip keeps the width of the raw @ref text');
+    // Backspace after the trailing space removes only the space; Backspace right after the chip deletes the mention, and Undo restores it.
+    const pickedRef = await win.webContents.executeJavaScript(`document.querySelector('.composer .mention-chip').dataset.mention`);
+    await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.composer textarea'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); })()`);
+    await key(win, 'Backspace');
+    await until(win, `document.querySelector('.composer textarea').value === ${JSON.stringify('Ask @')} + ${JSON.stringify(pickedRef)}`, 'Backspace after trailing space deletes only the space');
+    await win.webContents.insertText(' ');
+    await until(win, `document.querySelector('.composer textarea').value === ${JSON.stringify('Ask @')} + ${JSON.stringify(pickedRef)} + ' ' && !!document.querySelector('.composer .mention-chip')`, 're-adding the space restores the chip');
+    await key(win, 'Left');
+    await key(win, 'Backspace');
+    await until(win, `document.querySelector('.composer textarea').value === 'Ask  ' && !document.querySelector('.composer .mention-chip')`, 'Backspace right after a chip removes the full mention');
+    win.webContents.undo();
+    await until(win, `document.querySelector('.composer textarea').value === ${JSON.stringify('Ask @')} + ${JSON.stringify(pickedRef)} + ' ' && !!document.querySelector('.composer .mention-chip')`, 'native undo restores the removed mention');
+    // A chip that wraps across two lines keeps mirror and textarea scrollHeight equal.
+    await win.webContents.executeJavaScript(`document.querySelector('.composer').style.width = '160px'`);
+    await until(win, `(() => {
+      const t = document.querySelector('.composer textarea');
+      const m = document.querySelector('.composer .ghost-mirror');
+      const chip = document.querySelector('.composer .mention-chip');
+      return !!chip && chip.getClientRects().length >= 2 && t.clientWidth === m.clientWidth && Math.abs(t.scrollHeight - m.scrollHeight) <= 1;
+    })()`, 'wrapping mention chip keeps mirror and textarea scrollHeight equal');
+    await win.webContents.executeJavaScript(`document.querySelector('.composer').style.width = ''`);
+    // Long wrapping text above the 260px cap keeps equal clientWidth and scrollHeight between textarea and mirror.
+    await setComposer('Ask @' + pickedRef + ' ' + 'wrapping mention layout '.repeat(45));
+    await until(win, `(() => {
+      const t = document.querySelector('.composer textarea');
+      const m = document.querySelector('.composer .ghost-mirror');
+      if (!t || !m || !document.querySelector('.composer .mention-chip')) return false;
+      return t.scrollHeight > 260 && t.clientHeight === 260 && t.clientWidth === m.clientWidth && Math.abs(t.scrollHeight - m.scrollHeight) <= 1;
+    })()`, 'mirror matches textarea clientWidth and scrollHeight above 260px');
     await setComposer('');
     win.webContents.send('run-state', { threadId: 't1', running: true, startedAt: Date.now() - 65000 });
     // The agents that work on the last message show under the live reply.
     const lastInput = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.msg.user')].at(-1).dataset.messageId`);
     const engineer = (n, name) => ({ n, name, title: 'Part ' + n, status: 'running', strength: 'mid', turn: lastInput, startedAt: Date.now() - 5000, threadId: 'smoke-engineer-' + n, engineer: { connectionId: 'claude-code', label: name + ' · Claude Code' } });
     const turnRun = tasks => win.webContents.send('planner', { id: 'smoke-turn', threadId: 't1', state: 'discarded', createdAt: 1, plan: '', used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 1, top: 2, dispatches: 25 }, tasks });
+    // Start with enough live text to overflow, then grow only the row of agents.
+    win.webContents.send('run-update', { threadId: 't1', parts: [text('Both work now.\n\n' + longText)] });
+    await until(win, `(() => {
+      const view = document.querySelector('.scroller');
+      return document.querySelector('.msg.live')?.textContent.includes('Line 120:') && view.scrollHeight > view.clientHeight;
+    })()`, 'the live conversation overflows before the reply grows');
     // The reader is at the end, so the view follows; an earlier step scrolled up.
     await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
-    win.webContents.send('run-update', { threadId: 't1', parts: [text('Both work now.')] });
+    const liveHeight = await win.webContents.executeJavaScript(`document.querySelector('.msg.live').offsetHeight`);
     turnRun([engineer(1, 'Builder'), engineer(2, 'Reviewer')]);
     await until(win, `document.querySelector('.msg.live .turn-agents-head')?.textContent === '2 agents working' && document.querySelectorAll('.msg.live .turn-agent').length === 2`, 'the live reply shows the agents that work on it');
-    await until(win, `(() => { const e = document.querySelector('.scroller'); return e.scrollHeight - e.scrollTop - e.clientHeight < 3; })()`, 'the view follows a live reply that grows');
+    await until(win, `document.querySelector('.msg.live').offsetHeight > ${liveHeight}`, 'the live reply grows when the agents appear');
+    await until(win, `(() => { const e = document.querySelector('.scroller'); return e.scrollHeight > e.clientHeight && e.scrollHeight - e.scrollTop - e.clientHeight < 3; })()`, 'the view follows a live reply that grows');
     await shot(win, '1c-turn-agents');
     turnRun([]);
     await until(win, `!document.querySelector('.turn-agents')`, 'a reply without agents has no row');
@@ -474,6 +714,8 @@ app.whenReady().then(async () => {
     win.webContents.send('approval', { id: 'p1', threadId: 't1', callId: 'c', server: 'Notion', tool: 'search', input: { query: 'release plan' } });
     win.webContents.send('question', { id: 'q1', threadId: 't1', callId: 'q', server: 'Claude Code', questions: [{ id: '0', header: 'Scope', question: 'Which releases should I cover?', multiSelect: false, options: [{ label: 'Only 2.x', description: 'The current major version.' }, { label: 'All releases', description: 'Includes 1.x.' }] }] });
     await until(win, `!!document.querySelector('.approval') && !!document.querySelector('.question') && !!document.querySelector('.send.stop')`, 'live reply, approval, and question render');
+    await sleep(600); // wait past the 500ms position guard after the live card scrolls in
+    if (!await win.webContents.executeJavaScript(`document.querySelector('.question .btn.primary').disabled`)) throw new Error('Send answers is enabled while an answer is missing');
     await clickText(win, '.question-option', 'All releases');
     await until(win, `!document.querySelector('.question .btn.primary').disabled`, 'an option enables Send answers');
     await win.webContents.executeJavaScript(`document.querySelector('.question').scrollIntoView({ block: 'end' })`);
@@ -1686,7 +1928,10 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.question')].some(q => q.textContent.includes('Which colour?'))`, 'a reload shows the waiting question again');
     const pendingId = await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending').then(list => list.length === 1 && list[0].threadId === ${JSON.stringify(askId)} ? list[0].id : null)`);
     if (!pendingId) throw new Error('main does not list exactly the one waiting question');
+    await until(win, `!!document.querySelector('.question:not([data-guarded])')`, 'the waiting question settles before answering');
     await clickText(win, '.question-option', 'Blue');
+    await until(win, `[...document.querySelectorAll('.question-option')].find(b => b.textContent.includes('Blue'))?.getAttribute('aria-pressed') === 'true'`, 'Blue option is selected');
+    await until(win, `!!document.querySelector('.question:not([data-guarded])')`, 'the question accepts input');
     await clickText(win, '.question .btn', 'Send answers');
     await until(win, `[...document.querySelectorAll('.msg.assistant')].some(m => m.textContent.includes('Answer recorded') && m.textContent.includes('Blue'))`, 'the run continues with the answer');
     // The time stays at the end of a finished reply, also in focus mode, after the live timer is gone.
@@ -1701,12 +1946,65 @@ app.whenReady().then(async () => {
     if ((await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending')`)).length) throw new Error('an answered question is still pending');
     await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(askId)})`);
     await until(win, `!!document.querySelector('.thread') && !document.querySelector('.thread').textContent.includes('Which colour?')`, 'the deleted conversation leaves the page');
+    // Sent user message mention chips: real send with @ref and inline `@ref`, verified in dark and light themes.
+    const mentionPrompt = `Ask @${pickedRef} and keep \`@${pickedRef}\` plain\n\n99. Review\n100. Reply`;
+    const mentionId = await win.webContents.executeJavaScript(`(async () => {
+      const thread = await window.orin.invoke('thread:new', 'w1');
+      await window.orin.invoke('thread:settings', thread.id, { connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a' });
+      await window.orin.invoke('run:send', thread.id, { text: ${JSON.stringify(mentionPrompt)} });
+      return thread.id;
+    })()`);
+    win.webContents.send('open-thread', mentionId);
+    await until(win, `(() => {
+      const bubble = document.querySelector('.user-bubble');
+      if (!bubble) return false;
+      const chips = [...bubble.querySelectorAll('.mention-chip')];
+      const code = bubble.querySelector('code');
+      const list = bubble.querySelector('ol');
+      return chips.length === 1 && !!chips[0].querySelector('.mention-logo .logo') && chips[0].textContent === '@' + ${JSON.stringify(pickedRef)} && code?.textContent === '@' + ${JSON.stringify(pickedRef)} && !code.closest('.mention-chip') && list?.start === 99 && list.style.getPropertyValue('--list-marker-width') === '3';
+    })()`, 'sent user message draws a mention chip with logo, keeps inline code plain, and sizes its list marker');
+    await shot(win, '10-user-mention-chip');
+    await until(win, `[...document.querySelectorAll('.msg.assistant')].some(m => m.textContent.includes('Answer from fake-a'))`, 'mention run finishes before cleanup');
+    await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(mentionId)})`);
+    await until(win, `!!document.querySelector('.thread') && !document.querySelector('.thread').textContent.includes(${JSON.stringify(pickedRef)})`, 'the mention conversation leaves the page');
     // Manage a saved profile on the Agents page, then remove it before the routine exercise.
-    const conversation = await win.webContents.executeJavaScript(`document.querySelector('.thread')?.textContent.slice(0, 200)`);
-    await click(win, '.view-switch [aria-label="Agents"]');
-    await until(win, `document.querySelector('.ag-head h2')?.textContent === 'All agents' && [...document.querySelectorAll('.agents-page button')].some(b => b.textContent.includes('New agent') && !b.disabled)`, 'the Agents page loads');
-    await clickText(win, '.agents-page button', 'New agent');
     const setAgentField = (selector, value) => win.webContents.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const conversation = await win.webContents.executeJavaScript(`document.querySelector('.thread')?.textContent.slice(0, 200)`);
+    const searchThreads = await win.webContents.executeJavaScript(`(async () => {
+      const ids = [];
+      for (let i = 0; i < 28; i++) {
+        const thread = await window.orin.invoke('thread:new', 'w1');
+        await window.orin.invoke('thread:rename', thread.id, 'Agents sidebar search fixture ' + i);
+        ids.push(thread.id);
+      }
+      return ids;
+    })()`);
+    await setAgentField('.side-search input', 'Agents sidebar search fixture');
+    await until(win, `document.querySelectorAll('.ws-list .thread-row').length === 28 && document.querySelector('.ws-list').scrollHeight > document.querySelector('.ws-list').clientHeight`, 'the earlier search has enough results to scroll');
+    const conversationScroll = await win.webContents.executeJavaScript(`(() => {
+      const list = document.querySelector('.ws-list');
+      list.scrollTop = 96;
+      return list.scrollTop;
+    })()`);
+    await click(win, '.view-switch [aria-label="Agents"]');
+    await until(win, `document.querySelector('.ag-head h1')?.textContent === 'Overview' && !!document.querySelector('.ag-starter:not(:disabled)')`, 'the Agents overview loads');
+    await until(win, `document.querySelectorAll('.app > aside, .agents-page nav').length === 1 && !!document.querySelector('.sidebar .ag-nav') && !document.querySelector('.sidebar :is(.thread-row, .ws-list, .ws, .new-chat, [aria-label="Search conversations"])')`, 'Agents replaces the conversation sidebar with one navigation');
+    if (process.env.SMOKE_SHOTS) await until(win, `!document.querySelector('.toast')`, 'the empty Agents screenshot is clear');
+    await until(win, `!document.querySelector('.agents-page .ag-tabs')`, 'empty Overview shows starters without empty tabs');
+    await shot(win, 'agents-empty');
+    await clickText(win, '.ag-starter', 'Nightly test check');
+    await until(win, `document.querySelector('.agent-form input')?.value === 'Nightly test check' && document.querySelector('.agent-form textarea')?.value.includes('report failures') && !document.querySelector('.agent-form textarea')?.value.includes('daily') && document.querySelector('.agent-profile').textContent.includes('Some tests write files') && !document.querySelector('.agent-form input[type=checkbox]').checked`, 'a starter prefills an inactive draft and explains test file writes');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.length === 0 && s.routines.length === 0 && s.executions.length === 0)`, 'opening a starter saves and runs nothing');
+    await choose(win, '.agent-profile [data-picker="Connection"]', 'Fake API');
+    await until(win, `document.querySelector('.agent-profile').textContent.includes('This connection offers no read-only mode') && document.querySelector('.agent-profile [data-picker="Access mode"]')?.textContent.trim() === 'Choose access'`, 'a starter on a connection without read-only access requires a choice');
+    await clickText(win, '.agent-form button', 'Cancel');
+    await clickText(win, '.dialog .btn', 'Discard');
+    await clickText(win, '.sidebar .side-action', 'New agent');
+    await click(win, '.view-switch [aria-label="Chat"]');
+    await until(win, `!document.querySelector('.agents-page')`, 'leaving a blank new profile closes it');
+    await click(win, '.view-switch [aria-label="Agents"]');
+    const reopenedDraft = await win.webContents.executeJavaScript(`document.querySelector('.ag-head h1')?.textContent === 'New agent'`);
+    if (!reopenedDraft) await clickText(win, '.sidebar .side-action', 'New agent');
     await setAgentField('.agent-form input', 'Settings smoke');
     // The keyboard: an arrow opens the list, a letter moves to an option, and Escape closes only the list.
     const openList = `document.querySelector('.agent-form .option-pop:popover-open')`;
@@ -1720,10 +2018,27 @@ app.whenReady().then(async () => {
     await choose(win, '.agent-form [data-picker="Connection"]', 'Fake API');
     await until(win, `!!document.querySelector('.agent-form [data-picker="Model"]:not(:disabled)')`, 'fake models load for the profile');
     await choose(win, '.agent-form [data-picker="Model"]', 'fake-a');
-    await click(win, '.agent-form input[type="checkbox"]');
     await clickText(win, '.agent-form button', 'Save profile');
-    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke' && a.active && a.model === 'fake-a'))`, 'profile created on the Agents page');
-    await until(win, `document.querySelector('.ag-entry.on[data-agent] strong')?.textContent === 'Settings smoke' && document.querySelector('.ag-tabs .on')?.textContent === 'Profile'`, 'the created agent is selected in the team');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke' && !a.active && a.model === 'fake-a'))`, 'inactive profile created on the Agents page');
+    await until(win, `document.querySelector('.ag-entry.on[data-agent] strong')?.textContent === 'Settings smoke' && document.querySelector('.ag-tabs .on')?.textContent === 'Profile'`, 'the created agent is selected after returning to Agents');
+    if (reopenedDraft) throw new Error('Agents must reopen the last saved selection after leaving a new profile.');
+    await until(win, `!!document.querySelector('.agent-profile .primary:not(:disabled)')`, 'the saved profile is ready to edit');
+    await clickText(win, '.agent-form button', 'Save profile');
+    await until(win, `!!document.querySelector('.agent-profile .primary:not(:disabled)') && window.orin.invoke('automation:state').then(s => s.agents.length === 1)`, 'saving again updates the same profile');
+    await clickText(win, '.ag-head .btn', 'Activate');
+    await until(win, `window.orin.invoke('automation:state').then(s => s.agents[0].active)`, 'the saved profile can be activated');
+    await click(win, '.view-switch [aria-label="Code"]');
+    await until(win, `!document.querySelector('.agents-page')`, 'Code closes Agents');
+    await click(win, '.view-switch [aria-label="Agents"]');
+    await until(win, `document.querySelector('.ag-tabs .on')?.textContent === 'Profile' && document.querySelector('.ag-entry.on strong')?.textContent === 'Settings smoke'`, 'Agents resumes the last saved profile and tab');
+    await clickText(win, '.ag-tabs button', 'Runs');
+    await until(win, `document.querySelector('.ag-agent-facts')?.textContent.includes('State: Active')`, 'an agent without runs still shows its current state');
+    if (process.env.SMOKE_SHOTS) await until(win, `!document.querySelector('.toast')`, 'the agent without a routine is ready for its screenshot');
+    await shot(win, 'agents-no-routine');
+    await clickText(win, '.ag-add-routine', 'Add a routine');
+    await until(win, `document.querySelector('.routine-form [data-picker="Agent"]')?.textContent.includes('Settings smoke')`, 'Add a routine opens a draft for this agent');
+    await clickText(win, '.routine-form button', 'Cancel');
+    await clickText(win, '.ag-tabs button', 'Profile');
     await win.webContents.executeJavaScript(`window.orin.invoke('automation:state').then(s => window.orin.invoke('automation:save', 'agents', s.agents[0].id, { effort: 'high' }))`);
     await setAgentField('.agent-form input', 'Settings smoke edited');
     // A change that is not saved asks before it goes away.
@@ -1731,10 +2046,35 @@ app.whenReady().then(async () => {
     await until(win, `document.querySelector('.dialog-title')?.textContent === 'Discard the changes to this profile?'`, 'leaving a changed profile asks first');
     await clickText(win, '.dialog .btn', 'Cancel');
     await until(win, `!document.querySelector('.dialog') && document.querySelector('.agent-form input').value === 'Settings smoke edited'`, 'Cancel keeps the changes');
+    for (const [selector, label] of [['.ag-entry', 'Overview'], ['.view-switch [aria-label="Chat"]'], ['.sidebar .side-action', 'New agent']]) {
+      if (label) await clickText(win, selector, label); else await click(win, selector);
+      await until(win, `document.querySelector('.dialog-title')?.textContent === 'Discard the changes to this profile?'`, 'Agents navigation protects unsaved profile changes');
+      await clickText(win, '.dialog .btn', 'Cancel');
+      await until(win, `!document.querySelector('.dialog') && document.querySelector('.agent-form input')?.value === 'Settings smoke edited'`, 'Cancel keeps the profile open with its changes');
+    }
+    const threadIds = `window.orin.invoke('state').then(s => s.threads.map(t => t.id).sort().join())`;
+    const beforeNew = await win.webContents.executeJavaScript(threadIds);
+    if (!Menu.getApplicationMenu().items.find(item => item.label === 'File')?.submenu.items.some(item => item.label === 'New Conversation' && item.accelerator === 'CmdOrCtrl+N')) throw new Error('File menu is missing New Conversation (⌘N).');
+    for (const [action, label] of [['new-thread', '⌘N'], ['sidebar-search', '⌘K']]) {
+      win.webContents.send('menu', action);
+      await until(win, `document.querySelector('.dialog-title')?.textContent === 'Discard the changes to this profile?'`, `${label} asks before leaving an edited profile`);
+      await clickText(win, '.dialog .btn', 'Cancel');
+      await until(win, `!document.querySelector('.dialog') && document.querySelector('.agent-profile input')?.value === 'Settings smoke edited'`, `canceling ${label} keeps the draft`);
+    }
+    if (await win.webContents.executeJavaScript(threadIds) !== beforeNew) throw new Error('Canceled ⌘N created a conversation.');
+    await win.webContents.executeJavaScript(`window.__agentDraft = document.querySelector('.agent-profile input')`);
+    win.webContents.send('menu', 'settings');
+    await until(win, `!!document.querySelector('.settings') && !document.querySelector('.dialog') && document.querySelector('.agent-profile input') === window.__agentDraft`, 'Settings opens over the same unsaved profile without a discard dialog');
+    await click(win, '[aria-label="Close Settings"]');
+    await until(win, `!document.querySelector('.settings') && document.querySelector('.agent-profile input') === window.__agentDraft && window.__agentDraft.value === 'Settings smoke edited'`, 'closing Settings preserves the profile draft');
+    await win.webContents.executeJavaScript(`delete window.__agentDraft`);
+    await clickText(win, '.ag-tabs button', 'Runs');
+    await until(win, `document.querySelector('.dialog-title')?.textContent === 'Discard the changes to this profile?'`, 'the draft remains guarded after closing Settings');
+    await clickText(win, '.dialog .btn', 'Cancel');
     await until(win, `!!document.querySelector('.agent-form .primary:not(:disabled)')`, 'saved model is available for editing');
     await clickText(win, '.agent-form button', 'Save profile');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && a.effort === 'high'))`, 'name-only edit preserves effort');
-    await until(win, `document.querySelector('.ag-entry.on strong')?.textContent === 'Settings smoke edited' && document.querySelector('.ag-head h2').textContent === 'Settings smoke edited'`, 'edited profile appears');
+    await until(win, `document.querySelector('.ag-entry.on strong')?.textContent === 'Settings smoke edited' && document.querySelector('.ag-head h1').textContent === 'Settings smoke edited'`, 'edited profile appears');
     await until(win, `!!document.querySelector('.agent-form .primary:not(:disabled)')`, 'models loaded for model edit');
     await choose(win, '.agent-form [data-picker="Model"]', 'fake-b');
     await clickText(win, '.agent-form button', 'Save profile');
@@ -1742,17 +2082,25 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.ag-head .btn')].some(b => b.textContent === 'Deactivate' && !b.disabled)`, 'the model edit is saved');
     await clickText(win, '.ag-head .btn', 'Deactivate');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.some(a => a.name === 'Settings smoke edited' && !a.active))`, 'profile deactivated');
-    await until(win, `!!document.querySelector('.ag-head [title="Delete agent"]:not(:disabled)')`, 'profile actions unlock after deactivation');
-    await click(win, '.ag-head [title="Delete agent"]');
+    await until(win, `!!document.querySelector('.agents-page [title="Delete agent"]:not(:disabled)')`, 'profile actions unlock after deactivation');
+    await click(win, '.agents-page [title="Delete agent"]');
     await until(win, `document.querySelector('.dialog-title')?.textContent === 'Delete Settings smoke edited?'`, 'profile deletion asks for confirmation');
     await click(win, '.dialog .btn.danger');
     await until(win, `window.orin.invoke('automation:state').then(s => s.agents.length === 0)`, 'profile deleted before routine smoke');
     // The page covers the conversation. Its button is the selected one, and Chat or Code goes back. The buttons show only icons.
     await until(win, `[...document.querySelectorAll('.view-switch [aria-pressed="true"]')].map(b => b.title).join() === 'Agents' && document.querySelector('.view-switch').textContent === '' && !document.querySelector('.thread')`, 'the sidebar marks the Agents page');
-    await until(win, `document.querySelector('.ag-head h2')?.textContent === 'All agents'`, 'a deleted agent goes back to the whole team');
-    await shot(win, '10c-agents');
+    await until(win, `document.querySelector('.ag-head h1')?.textContent === 'Overview'`, 'a deleted agent goes back to the whole team');
     await click(win, '.view-switch [aria-label="Code"]');
-    await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.slice(0, 200) === ${JSON.stringify(conversation)}`, 'the sidebar tab goes back to the conversation');
+    await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.slice(0, 200) === ${JSON.stringify(conversation)}`, 'clicking Code returns to the earlier conversation');
+    await click(win, '.view-switch [aria-label="Agents"]');
+    await until(win, `!!document.querySelector('.agents-page')`, 'Agents reopens before testing Search Conversations');
+    win.webContents.send('menu', 'sidebar-search');
+    await until(win, `!document.querySelector('.agents-page') && document.activeElement?.getAttribute('aria-label') === 'Search conversations' && document.querySelector('.thread')?.textContent.slice(0, 200) === ${JSON.stringify(conversation)}`, '⌘K returns to the earlier conversation and focuses conversation search');
+    await until(win, `document.querySelector('.side-search input')?.value === 'Agents sidebar search fixture' && document.querySelector('.ws-list')?.scrollTop === ${conversationScroll}`, 'conversation search and scroll are restored');
+    await click(win, '.side-search [aria-label="Clear search"]');
+    await win.webContents.executeJavaScript(`(async () => {
+      for (const id of ${JSON.stringify(searchThreads)}) await window.orin.invoke('thread:delete', id);
+    })()`);
     process.stdout.write('Agents page smoke passed: create, edit, preserve and clear effort, deactivate, confirm delete.\n');
     // A routine runs through the same Runner in its own conversation (electron/automation). Its question waits in main
     // with the execution id, the execution waits, and after the answer it completes. Nothing is saved with a credential.
@@ -1766,8 +2114,26 @@ app.whenReady().then(async () => {
     await until(win, `${executionState}.then(e => e?.state === 'waiting')`, 'a routine question puts its execution in the waiting state', 10000);
     await click(win, '.view-switch [aria-label="Agents"]');
     await until(win, `document.querySelector('[data-needs] strong')?.textContent === 'Smoke agent' && document.querySelector('.run-rows .ag-state')?.textContent === 'Waiting for you'`, 'the page shows which agent waits for the user');
-    await click(win, '[data-needs]');
-    await until(win, `document.querySelector('.ag-head h2')?.textContent === 'Smoke agent'`, 'an entry under Needs you opens the runs of its agent');
+    await choose(win, '[data-picker="Filter by workspace"]', 'Chats');
+    await until(win, `!document.querySelector('[data-needs]') && document.querySelector('.ag-other-workspaces')?.textContent.trim() === '1 needs you in other workspaces' && document.querySelector('.ag-body .ag-none')?.textContent.includes('this workspace')`, 'the active filter mentions attention elsewhere and explains the empty list');
+    win.webContents.send('menu', 'sidebar');
+    await click(win, '[data-picker="Agent view"]');
+    await until(win, `(() => { const list = document.querySelector('.option-pop:popover-open[aria-label="Agent view"]'); return list && !list.textContent.includes('Smoke agent'); })()`, 'the collapsed picker excludes agents outside the filter');
+    await key(win, 'Escape');
+    await click(win, '.ag-other-workspaces');
+    await until(win, `!document.querySelector('.ag-other-workspaces') && document.querySelector('[data-picker="Agent view"]')?.textContent.includes('1 needs you')`, 'clearing the filter restores the attention count in the picker');
+    await choose(win, '[data-picker="Agent view"]', 'Smoke agent · 1 needs you');
+    await click(win, '.agents-page [title="Show sidebar"]');
+    await until(win, `document.querySelector('.ag-head h1')?.textContent === 'Smoke agent'`, 'an agent marked Needs you opens its runs');
+    await choose(win, '[data-picker="Filter by workspace"]', 'Chats');
+    await until(win, `document.querySelector('.ag-entry.on[data-agent]')?.textContent.includes('Outside this workspace') && !document.querySelector('.run-rows')`, 'the selected agent remains in the tree outside the filter');
+    await click(win, '.ag-other-workspaces');
+    await until(win, `!!document.querySelector('.run-rows .ag-run-open')`, 'clearing the filter restores the selected agent’s run');
+    await until(win, `(() => {
+      const row = document.querySelector('.run-rows .ag-run-open');
+      return row && !row.textContent.includes('By hand') && !row.textContent.includes('orin');
+    })()`, 'the run row omits identical workspace and By hand metadata');
+    await shot(win, 'agents-single');
     await clickText(win, '.ag-tabs button', 'Routines');
     await until(win, `[...document.querySelectorAll('.routine-rows button')].some(b => b.textContent === 'Run now' && b.disabled)`, 'an open run blocks a second one');
     await clickText(win, '.ag-tabs button', 'Runs');
@@ -1775,8 +2141,9 @@ app.whenReady().then(async () => {
     if (!routineQuestion?.expiresAt) throw new Error('the routine question has no execution id or expiry');
     if (await win.webContents.executeJavaScript(`window.orin.invoke('run:answer', ${JSON.stringify(routineQuestion.id)}, { 0: ['Blue'] })`) !== true) throw new Error('the routine question did not accept an answer');
     await until(win, `${executionState}.then(e => e?.state === 'completed')`, 'the routine execution completes after the answer', 10000);
-    await until(win, `document.querySelector('.run-rows .ag-state')?.textContent === 'Completed' && !document.querySelector('[data-needs]')`, 'agent follows completion without a reload');
-    await clickText(win, '.run-rows button', 'Open');
+    await until(win, `document.querySelector('.run-rows .ag-state')?.textContent === 'Completed' && !document.querySelector('[data-needs]') && document.querySelector('.ag-agent-facts').textContent.includes('Last result: Completed')`, 'agent follows completion and shows the last result without a reload');
+    await win.webContents.executeJavaScript(`document.querySelector('.run-rows .ag-run-open').focus()`);
+    await key(win, 'Enter');
     await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.includes('Answer recorded')`, 'agent opens the completed run');
     const routineThread = await win.webContents.executeJavaScript(`${executionState}.then(e => window.orin.invoke('thread', e.threadId))`);
     if (routineThread.automation?.routineId !== routineRun.routineId || !JSON.stringify(routineThread.messages).includes('Answer recorded')) throw new Error('the routine conversation is not saved with its reply');
@@ -1788,7 +2155,7 @@ app.whenReady().then(async () => {
       const inRow = (list, name, label) => `[...([...document.querySelectorAll('.${list} .ag-row')].find(r => r.querySelector('strong')?.textContent === '${name}')?.querySelectorAll('button') || [])].find(b => (b.title || b.textContent) === '${label}' && !b.disabled)`;
       const press = async (list, name, label) => { await until(win, `!!${inRow(list, name, label)}`, `${label} is ready for ${name}`); await win.webContents.executeJavaScript(`${inRow(list, name, label)}.click()`); };
       const runState = (state, label) => until(win, `[...document.querySelectorAll('.run-rows .ag-row')].find(r => r.querySelector('strong').textContent === 'Settings routine')?.querySelector('.ag-state').textContent === '${state}'`, label, 10000);
-      const openRoutines = async () => { await click(win, '.view-switch [aria-label="Agents"]'); await clickText(win, '.ag-entry', 'All agents'); await clickText(win, '.ag-tabs button', 'Routines'); await until(win, `!!document.querySelector('.routine-rows .ag-row')`, 'the routines of the team load'); };
+      const openRoutines = async () => { await click(win, '.view-switch [aria-label="Agents"]'); await clickText(win, '.ag-entry', 'Overview'); await clickText(win, '.ag-tabs button', 'Routines'); await until(win, `!!document.querySelector('.routine-rows .ag-row')`, 'the routines of the team load'); };
       const openRuns = () => clickText(win, '.ag-tabs button', 'Runs');
       await win.webContents.executeJavaScript(`window.orin.invoke('automation:save', 'routines', ${JSON.stringify(routineRun.routineId)}, { enabled: false })`);
       await openRoutines();
@@ -1797,6 +2164,10 @@ app.whenReady().then(async () => {
       await choose(win, '.routine-form [data-picker="Agent"]', 'Smoke agent');
       await until(win, `document.querySelector('.routine-form [data-picker="Workspace"]').textContent.trim() === 'orin'`, 'the routine takes the workspace of its agent');
       await setAgentField('.routine-form [aria-label="Task"]', 'ASK-ME settings routine colour');
+      await clickText(win, '.ag-tabs button', 'Runs');
+      await until(win, `document.querySelector('.dialog-title')?.textContent === 'Discard the changes to this routine?'`, 'the shared guard protects a changed routine');
+      await clickText(win, '.dialog .btn', 'Cancel');
+      await until(win, `document.querySelector('.routine-form [aria-label="Task"]')?.value === 'ASK-ME settings routine colour'`, 'canceling keeps the routine task');
       await choose(win, '.routine-form [data-picker="Schedule"]', 'At an interval');
       await until(win, `!!document.querySelector('.routine-form [data-picker="Interval unit"]')`, 'the interval fields show');
       await choose(win, '.routine-form [data-picker="Interval unit"]', 'minutes');
@@ -1806,9 +2177,10 @@ app.whenReady().then(async () => {
       await choose(win, '.routine-form [data-picker="Schedule"]', 'Weekly');
       await until(win, `!!document.querySelector('.routine-form [data-picker="Day"]')`, 'the weekly fields show');
       await choose(win, '.routine-form [data-picker="Day"]', 'Wednesday');
+      await choose(win, '[data-picker="Filter by workspace"]', 'Chats');
       await clickText(win, '.routine-form button', 'Save routine');
       await until(win, `${savedRoutine}.then(r => r?.enabled && r.schedule.kind === 'weekly' && r.schedule.day === 3 && r.schedule.at === '09:00' && new Date(r.nextAt).getDay() === 3 && r.nextAt > Date.now())`, 'the routine is saved with its next time');
-      await until(win, `!document.querySelector('.routine-form') && [...document.querySelectorAll('.routine-rows .ag-row')].some(r => /Wednesday at 09:00.*Next: Wed/.test(r.textContent))`, 'the row shows the schedule and the next time');
+      await until(win, `!document.querySelector('.routine-form') && document.querySelector('[data-picker="Filter by workspace"]').textContent.includes('All workspaces') && [...document.querySelectorAll('.routine-rows .ag-row')].some(r => /Wednesday at 09:00.*Next: Wed/.test(r.textContent))`, 'saving outside the filter reveals the routine with its schedule and next time');
       // A budget pause before dispatch, then Resume. The coordinator reads spend.over from the same module.
       const spend = require('../electron/spend.js'), realOver = spend.over;
       spend.over = () => true;
@@ -1818,6 +2190,7 @@ app.whenReady().then(async () => {
       await shot(win, '8-routines');
       await press('run-rows', 'Settings routine', 'Cancel');
       await runState('Canceled', 'Cancel ends the live run');
+      await until(win, `[...document.querySelectorAll('.run-rows .ag-row')].find(r => r.querySelector('strong')?.textContent === 'Settings routine')?.textContent.split('Canceled').length === 2`, 'a canceled run says Canceled once');
       const settingsRunThread = await win.webContents.executeJavaScript(`window.orin.invoke('automation:state').then(s => s.executions.at(-1).threadId)`);
       await press('run-rows', 'Settings routine', 'Open');
       await until(win, `!document.querySelector('.agents-page') && document.querySelector('.thread')?.textContent.includes('settings routine colour')`, 'Open shows the conversation of the run');
@@ -1833,7 +2206,7 @@ app.whenReady().then(async () => {
       await click(win, '.dialog .btn.danger');
       await until(win, `${savedRoutine}.then(r => !r)`, 'the routine is deleted');
       await openRuns();
-      await until(win, `[...document.querySelectorAll('.run-rows strong')].some(e => e.textContent === 'Deleted routine')`, 'the run history stays');
+      await until(win, `[...document.querySelectorAll('.run-rows .ag-run-details')].some(e => e.textContent.includes('Deleted routine'))`, 'the run history stays');
       await click(win, '.view-switch [aria-label="Code"]');
       await until(win, `!document.querySelector('.agents-page')`, 'the Agents page closes');
       await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(settingsRunThread)})`);
@@ -1848,10 +2221,11 @@ app.whenReady().then(async () => {
     manyAgents = true;
     try {
       const team = await win.webContents.executeJavaScript(`(async () => {
-        const make = name => window.orin.invoke('automation:save', 'agents', null, { name, connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a', mode: 'ask', workspaceId: 'w1', active: true });
+        const make = (name, managerId, active = true) => window.orin.invoke('automation:save', 'agents', null, { name, managerId, connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a', mode: 'ask', workspaceId: 'w1', active });
         const chief = await make('Smoke chief'), engineer = await make('Smoke engineer');
+        const reviewer = await make('Smoke reviewer', chief.id, false);
         const routine = await window.orin.invoke('automation:save', 'routines', null, { name: 'Smoke team', agentId: chief.id, workspaceId: 'w1', prompt: 'TEAM-SMOKE', schedule: { kind: 'manual' }, enabled: true });
-        return { chief: chief.id, engineer: engineer.id, routine: routine.id };
+        return { chief: chief.id, engineer: engineer.id, reviewer: reviewer.id, routine: routine.id };
       })()`);
       const runs = `window.orin.invoke('automation:state').then(s => s.executions.filter(e => e.source.id === ${JSON.stringify(team.routine)}))`;
       await click(win, '.view-switch [aria-label="Agents"]');
@@ -1859,9 +2233,9 @@ app.whenReady().then(async () => {
       await clickText(win, '.ag-tabs button', 'Profile');
       await choose(win, '.agent-form [data-picker="Reports to"]', 'Smoke chief');
       await until(win, `[...document.querySelectorAll('.agent-form button')].some(b => b.textContent === 'Save profile' && !b.disabled)`, 'the profile with a manager can be saved');
-      await shot(win, '10d-team-form');
       await clickText(win, '.agent-form button', 'Save profile');
-      await until(win, `(() => { const [chief, engineer] = document.querySelectorAll('.ag-entry[data-agent]'); return chief.textContent.includes('Smoke chief') && engineer.textContent.includes('Smoke engineer') && Number.parseFloat(getComputedStyle(engineer).paddingInlineStart) > Number.parseFloat(getComputedStyle(chief).paddingInlineStart) && document.querySelector('.ag-facts').textContent.includes('Reports to Smoke chief'); })()`, 'the report shows below its manager');
+      await until(win, `(() => { const [chief, engineer, reviewer] = document.querySelectorAll('.ag-entry[data-agent]'); return reviewer?.textContent.includes('Smoke reviewer') && chief.textContent.includes('Smoke chief') && engineer.textContent.includes('Smoke engineer') && Number.parseFloat(getComputedStyle(engineer).paddingInlineStart) > Number.parseFloat(getComputedStyle(chief).paddingInlineStart) && document.querySelector('.ag-facts').textContent.includes('Reports to Smoke chief'); })()`, 'the report shows below its manager');
+      await reviewAgentsLayout(win);
       await clickText(win, '.ag-entry', 'Smoke chief');
       await clickText(win, '.ag-tabs button', 'Routines');
       await clickText(win, '.routine-rows button', 'Run now');
@@ -1871,9 +2245,12 @@ app.whenReady().then(async () => {
       if (saved.ids[0] !== saved.ids[2] || saved.ids[0] === saved.ids[1] || !saved.chief.includes('Answer from fake-a') || !saved.chief.includes('The team is done.')) throw new Error('the chief did not get the result of its report');
       await clickText(win, '.ag-tabs button', 'Runs');
       await until(win, `[...document.querySelectorAll('.run-rows .ag-row')].some(r => r.textContent.includes('Smoke chief checks the results'))`, 'the runs name the agents');
-      await shot(win, '10f-team-runs');
+      await clickText(win, '.ag-entry', 'Overview');
+      await until(win, `[...document.querySelectorAll('.run-rows .ag-run-title strong')].some(e => e.textContent === 'Check the build.') && !!document.querySelector('.run-rows time')`, 'the team Overview shows the delegated task and relative run times');
+      await shot(win, 'agents-team');
+      await clickText(win, '.ag-entry', 'Smoke chief');
       // The block with notes shows as one line. This edition does not learn, so nothing was saved.
-      await win.webContents.executeJavaScript(`[...document.querySelectorAll('.run-rows .ag-row')].find(r => r.textContent.includes('checks the results')).querySelector('.btn').click()`);
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('.run-rows .ag-row')].find(r => r.textContent.includes('checks the results')).querySelector('.ag-run-open').click()`);
       await until(win, `!document.querySelector('.agents-page') && [...document.querySelectorAll('.thread .msg-note')].some(n => n.textContent === 'Notes not saved') && document.querySelector('.thread').textContent.includes('The team is done.') && !document.querySelector('.thread').textContent.includes('A fact.')`, 'a reply shows one line in place of its notes block');
       await click(win, '.view-switch [aria-label="Agents"]');
       await clickText(win, '.ag-entry', 'Smoke chief');
@@ -1909,11 +2286,431 @@ app.whenReady().then(async () => {
       await win.webContents.executeJavaScript(`(async () => {
         for (const id of ${JSON.stringify([...new Set(saved.ids)])}) await window.orin.invoke('thread:delete', id);
         await window.orin.invoke('automation:remove', 'routines', ${JSON.stringify(team.routine)});
+        await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(team.reviewer)});
         await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(team.engineer)});
         await window.orin.invoke('automation:remove', 'agents', ${JSON.stringify(team.chief)});
       })()`);
       process.stdout.write('Team smoke passed: manager in the form, task to the report, result back to the chief.\n');
     } finally { manyAgents = false; }
+    // Request inbox (answer in place): contract fields, Review separation & 700ms cooldown,
+    // real double-click on Review & Deny, real held-Enter with isAutoRepeat, position guard,
+    // settled row height preservation, hidden metadata chars, MCP/Codex labels, conversation card.
+    await (async () => {
+      const prevSize = win.getSize();
+      const tNow = Date.now();
+      const realDoubleClick = async selector => {
+        const pt = await win.webContents.executeJavaScript(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center' });
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        })()`);
+        if (!pt) throw new Error('Target not found for double click: ' + selector);
+        await sleep(550); // wait out any scroll-triggered 500ms position guard
+        win.webContents.focus();
+        win.webContents.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
+        for (const clickCount of [1, 2]) {
+          win.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount });
+          win.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount });
+          await sleep(40);
+        }
+        return pt;
+      };
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await until(win, `document.querySelector('.ag-head h1')?.textContent === 'Overview'`, 'Agents Overview opens for request inbox');
+      const longCmd = Array.from({ length: 42 }, (_, i) => `echo step ${i + 1}`).join('\n');
+
+      // 3 mixed requests: routine Bash with cwdOutside + MCP detail:false + Codex diff
+      win.webContents.send('approval', {
+        id: 'inbox-bidi', threadId: 't1', origin: 'cli', server: 'Claude Code', tool: 'Bash',
+        input: { command: 'echo ok\nrm -rf \u202E/tmp/demo\u200B', description: 'Checks staging directory before cleanup.' },
+        cwd: '/tmp/\u202Eorin-outside',
+        cwdLabel: 'command',
+        cwdOutside: true,
+        owner: { kind: 'routine', title: 'Nightly \u200Bcheck', agent: 'Tester', workspace: 'Core' },
+        choices: ['allow', 'always', 'deny'],
+        endsAt: tNow + 6 * 60_000,
+        createdAt: tNow - 40_000
+      });
+      win.webContents.send('approval', {
+        id: 'inbox-mcp', threadId: 't1', origin: 'mcp', server: 'GitHub', tool: 'delete',
+        detail: false,
+        detailNote: 'Only a target name was provided.',
+        input: {},
+        owner: { kind: 'chat', title: 'Release notes', workspace: 'Core' },
+        choices: ['allow', 'always', 'deny'],
+        endsAt: tNow + 15 * 60_000,
+        createdAt: tNow - 30_000
+      });
+      win.webContents.send('approval', {
+        id: 'inbox-diff', threadId: 't1', origin: 'cli', server: 'Codex', tool: 'File change',
+        input: {},
+        cwd: '/tmp/orin-wt',
+        cwdLabel: 'start',
+        owner: { kind: 'engineer', title: 'Task 2: Update parser', workspace: 'Core' },
+        locations: [{ path: 'src/parser.js', line: 12 }],
+        diffs: [{
+          path: 'src/parser.js',
+          complete: true,
+          hunks: [
+            '@@ -10,5 +10,6 @@',
+            ' const mode = "strict";',
+            '-return parseLegacy(input);',
+            '+// Handle escaped input safely.',
+            '+return parseSafe(input);',
+            ' }'
+          ]
+        }],
+        truncated: '… (1 more diff not shown)',
+        detailNote: 'One additional file diff was omitted.',
+        endsAt: tNow + 10 * 60_000,
+        createdAt: tNow - 20_000
+      });
+      await until(win, `document.querySelectorAll('.req-inbox .req-row').length === 3`, 'three mixed requests show in the inbox');
+
+      const countsAgree = await win.webContents.executeJavaScript(`(() => {
+        const inbox = document.querySelector('.req-inbox-count')?.textContent?.trim();
+        const nav = [...document.querySelectorAll('.ag-nav .ag-entry')].find(b => b.textContent.includes('Overview'))?.querySelector('.ag-nav-status')?.textContent?.trim();
+        const summary = document.querySelector('.ag-facts')?.textContent || '';
+        return inbox === '3' && nav === '3 need you' && summary.includes('3 need you');
+      })()`);
+      if (!countsAgree) throw new Error('Overview sidebar, summary line, and inbox request counts do not agree');
+
+      const contractOk = await win.webContents.executeJavaScript(`(() => {
+        const bidi = document.querySelector('[data-request-id="inbox-bidi"]');
+        const mcp = document.querySelector('[data-request-id="inbox-mcp"]');
+        const diff = document.querySelector('[data-request-id="inbox-diff"]');
+        const hasAlways = [...document.querySelectorAll('.req-inbox button')].some(b => /Allow every|Always allow/i.test(b.textContent));
+        const bidiActionFirst = bidi.querySelector('.approval-title strong')?.textContent === 'Run a command';
+        const bidiMeta = (bidi.querySelector('.req-meta-line')?.textContent || '') + (bidi.querySelector('.req-cwd')?.textContent || '');
+        const bidiMarkers = bidi.textContent.includes('‹U+202E›') && bidi.textContent.includes('‹U+200B›') && bidi.textContent.includes('Runs outside this workspace folder.') && bidi.textContent.includes('Hidden characters in');
+        const bidiReason = bidi.textContent.includes('Reason from the model') && bidi.textContent.includes('Checks staging directory before cleanup.');
+        const mcpAction = mcp.querySelector('.approval-title strong')?.textContent === 'Use GitHub: delete';
+        const mcpNoAllow = ![...mcp.querySelectorAll('button')].some(b => /Allow/i.test(b.textContent));
+        const mcpNote = mcp.textContent.includes('Only a target name was provided.');
+        const diffAction = diff.querySelector('.approval-title strong')?.textContent === 'Change a file';
+        const diffMeta = diff.querySelector('.req-cwd')?.textContent || '';
+        const diffFields = diffMeta.includes('Started in') && diff.textContent.includes('src/parser.js:12') && !!diff.querySelector('.diff-add') && !!diff.querySelector('.diff-del') && diff.textContent.includes('1 more diff not shown');
+        const allowAria = bidi.querySelector('button.primary')?.getAttribute('aria-label') || '';
+        const oneNotice = [bidi, mcp, diff].every(r => r.querySelectorAll('.req-notice').length <= 1) && !mcp.querySelector('.req-cwd');
+        return oneNotice && !hasAlways && bidiActionFirst && bidiMeta.includes('Runs in') && bidiMeta.includes('Core') && bidiMarkers && bidiReason && mcpAction && mcpNoAllow && mcpNote && diffAction && diffFields && allowAria.includes('Run a command') && allowAria.includes('Nightly');
+      })()`);
+      if (!contractOk) throw new Error('Inbox contract checks failed (source actions, metadata scan, cwdLabel, cwdOutside, locations, diffs, truncated, detailNote, aria-label)');
+
+      // Screenshot 1: 3 mixed requests (dark and light).
+      await shot(win, 'inbox-mixed');
+
+      // Check focus ring & selected background on roving row + key hints on focused row only.
+      const focusCheck = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-bidi"]');
+        row.focus();
+        const style = getComputedStyle(row);
+        const hints = row.querySelector('.req-key-hints');
+        const otherHints = document.querySelector('[data-request-id="inbox-mcp"] .req-key-hints');
+        return {
+          tabIndex: row.tabIndex,
+          bg: style.backgroundColor,
+          outline: style.outlineStyle,
+          hintShown: hints && getComputedStyle(hints).display !== 'none',
+          otherHintHidden: otherHints && getComputedStyle(otherHints).display === 'none'
+        };
+      })()`);
+      if (focusCheck.tabIndex !== 0 || focusCheck.outline === 'none' || !focusCheck.hintShown || !focusCheck.otherHintHidden) {
+        throw new Error('Focused row check failed: ' + JSON.stringify(focusCheck));
+      }
+
+      // Check D key does NOT deny when focused on a link or button.
+      const dIgnored = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-bidi"]');
+        const link = row.querySelector('.req-owner-link');
+        link.focus();
+        link.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true }));
+        return !row.dataset.settled;
+      })()`);
+      if (!dIgnored) throw new Error('D shortcut must not fire on links/buttons');
+
+      // Screenshot 2: hidden chars close-up.
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-bidi"]').scrollIntoView({ block: 'start' })`);
+      await shot(win, 'inbox-hidden');
+
+      // Screenshot 3: diff view close-up.
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-diff"]').scrollIntoView({ block: 'center' })`);
+      await shot(win, 'inbox-diff');
+
+      // A focuses Allow once and does not allow. A held Enter does not allow. A new press allows once.
+      const diffAllowFocused = `document.activeElement === document.querySelector('[data-request-id="inbox-diff"] .approval-actions .btn.primary')`;
+      await win.webContents.executeJavaScript(`(() => { const row = document.querySelector('[data-request-id="inbox-diff"]'); row.scrollIntoView({ block: 'center' }); row.focus(); })()`);
+      await sleep(700);
+      win.webContents.focus();
+      await key(win, 'A');
+      await until(win, diffAllowFocused, 'A moves the focus to Allow once');
+      await sleep(700);
+      if (!await win.webContents.executeJavaScript(`${diffAllowFocused} && !document.querySelector('[data-request-id="inbox-diff"]').dataset.settled`)) throw new Error('A must focus Allow once without allowing');
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return', modifiers: ['isAutoRepeat'] });
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return', modifiers: ['isAutoRepeat'] });
+      await sleep(150);
+      if (!await win.webContents.executeJavaScript(`${diffAllowFocused} && !document.querySelector('[data-request-id="inbox-diff"]').dataset.settled`)) throw new Error('Real held-Enter (isAutoRepeat) settled a request');
+      await key(win, 'Enter');
+      await until(win, `!!document.querySelector('[data-request-id="inbox-diff"]').dataset.settled`, 'a new Enter press after the guard allows once');
+      // Measure with the focus in the row, as a click leaves it: a focused row also shows its key hints.
+      await win.webContents.executeJavaScript(`(() => { const row = document.querySelector('[data-request-id="inbox-bidi"]'); row.querySelector('.btn.primary').focus(); row.querySelector('.approval-actions button').scrollIntoView({ block: 'center' }); })()`);
+      await sleep(600);
+
+      // Real double-click on Deny on inbox-bidi with inbox-mcp right below it:
+      // settled row keeps full height so inbox-mcp does NOT move up and is NOT settled!
+      const beforeLayout = await win.webContents.executeJavaScript(`(() => {
+        const r1 = document.querySelector('[data-request-id="inbox-bidi"]').getBoundingClientRect();
+        const r2 = document.querySelector('[data-request-id="inbox-mcp"]').getBoundingClientRect();
+        return { h1: r1.height, top2: r2.top };
+      })()`);
+      await realDoubleClick('[data-request-id="inbox-bidi"] .approval-actions button');
+      await until(win, `document.querySelector('[data-request-id="inbox-bidi"]')?.textContent.includes('Already answered or ended')`, 'double-clicked Deny settles synthetic request as Already answered or ended');
+      const afterLayout = await win.webContents.executeJavaScript(`(() => {
+        const row1 = document.querySelector('[data-request-id="inbox-bidi"]');
+        const row2 = document.querySelector('[data-request-id="inbox-mcp"]');
+        return { h1: row1.getBoundingClientRect().height, top2: row2.getBoundingClientRect().top, row2Settled: !!row2.dataset.settled };
+      })()`);
+      if (Math.abs(afterLayout.h1 - beforeLayout.h1) > 4 || Math.abs(afterLayout.top2 - beforeLayout.top2) > 4 || afterLayout.row2Settled) {
+        throw new Error('Settled row did not keep height or double-click leaked: ' + JSON.stringify({ beforeLayout, afterLayout }));
+      }
+
+      // Position guard check: scroll changes row coordinates and sets data-guarded.
+      await win.webContents.executeJavaScript(`(() => {
+        const scroller = document.querySelector('.ag-main');
+        scroller.scrollTop = scroller.scrollTop > 80 ? scroller.scrollTop - 80 : scroller.scrollTop + 80;
+      })()`);
+      await until(win, `!!document.querySelector('[data-request-id="inbox-mcp"][data-guarded="true"]')`, 'real position guard activates after scroll');
+
+      // Long command requiring Review (separate button from disabled Allow once), real double-click on Review.
+      win.webContents.send('approval-done', { id: 'inbox-bidi' });
+      win.webContents.send('approval', {
+        id: 'inbox-long', threadId: 't1', origin: 'cli', server: 'Claude Code', tool: 'Bash',
+        input: { command: longCmd, description: 'Runs full sequence of parser checks.' },
+        cwd: '/tmp/orin-wt',
+        cwdLabel: 'start',
+        owner: { kind: 'engineer', title: 'Task 2: Update parser' },
+        endsAt: tNow + 8 * 60_000,
+        createdAt: tNow - 5_000
+      });
+      await until(win, `!!document.querySelector('[data-request-id="inbox-long"]')`, 'long command appears at end');
+      const longClosedCheck = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-long"]');
+        const review = row.querySelector('.req-review-btn');
+        const allow = [...row.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once');
+        const engineerNoWsFolder = row.querySelector('.req-cwd code')?.title === '/tmp/orin-wt';
+        return !!review && review.textContent === 'Show all 42 lines' && !!allow && allow.disabled && review !== allow && engineerNoWsFolder;
+      })()`);
+      if (!longClosedCheck) throw new Error('Long command must have separate Review button, disabled Allow once, and no workspace folder for engineer');
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-long"]').scrollIntoView({ block: 'center' })`);
+      await shot(win, 'inbox-long-closed');
+
+      await realDoubleClick('[data-request-id="inbox-long"] .req-review-btn');
+      await until(win, `document.querySelector('[data-request-id="inbox-long"]')?.textContent.includes('echo step 42')`, 'real double-click on Review opens all 42 lines');
+      const coolCheck = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-long"]');
+        const allow = [...row.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once');
+        return {
+          settled: !!row.dataset.settled,
+          disabled: allow.disabled,
+          cooling: allow.dataset.cooling,
+          focusOnContent: document.activeElement?.classList.contains('req-box')
+        };
+      })()`);
+      if (coolCheck.settled || !coolCheck.disabled || coolCheck.cooling !== 'true' || !coolCheck.focusOnContent) {
+        throw new Error('Review cooldown/focus check failed: ' + JSON.stringify(coolCheck));
+      }
+      await sleep(750);
+      const afterCool = await win.webContents.executeJavaScript(`![...document.querySelectorAll('[data-request-id="inbox-long"] .approval-actions button')].find(b => b.textContent === 'Allow once')?.disabled`);
+      if (!afterCool) throw new Error('Allow once did not re-enable after 700ms cooldown');
+      await shot(win, 'inbox-long-open');
+
+      // A press without a pointer (VoiceOver, click detail 0) counts only on the focused button.
+      const longAllow = `[...document.querySelectorAll('[data-request-id="inbox-long"] .approval-actions button')].find(b => b.textContent === 'Allow once')`;
+      await win.webContents.executeJavaScript(`(() => { document.activeElement?.blur(); ${longAllow}.scrollIntoView({ block: 'center' }); })()`);
+      await sleep(1400);
+      await win.webContents.executeJavaScript(`${longAllow}.click()`);
+      await sleep(150);
+      if (await win.webContents.executeJavaScript(`!!document.querySelector('[data-request-id="inbox-long"]').dataset.settled`)) throw new Error('A press without focus allowed');
+      await win.webContents.executeJavaScript(`(() => { const b = ${longAllow}; b.focus(); b.click(); })()`);
+      await until(win, `!!document.querySelector('[data-request-id="inbox-long"]').dataset.settled`, 'an assistive press on the focused Allow once allows');
+
+      // Question with droppedQuestions & droppedOptions + persistence across page change.
+      win.webContents.send('question', {
+        id: 'inbox-q', threadId: 't1', server: 'Claude Code',
+        owner: { kind: 'chat', title: 'Migration choices', workspace: 'Core' },
+        droppedQuestions: 1,
+        endsAt: tNow + 20 * 60_000,
+        createdAt: tNow - 1_000,
+        questions: [
+          { id: 'q1', header: 'Scope', question: 'Which environment?', multiSelect: false, droppedOptions: 2, options: [{ label: 'Staging', description: 'Safe test cluster' }, { label: 'Production', description: 'Live users' }] },
+          { id: 'q2', header: 'Extras', question: 'Include checks?', multiSelect: true, options: [{ label: 'Lint', description: 'Style scan' }, { label: 'Smoke', description: 'End-to-end run' }] }
+        ]
+      });
+      await until(win, `!!document.querySelector('[data-request-id="inbox-q"]')`, 'question row appears');
+      const qDroppedOk = await win.webContents.executeJavaScript(`(() => {
+        const text = document.querySelector('[data-request-id="inbox-q"]').textContent;
+        return text.includes('1 more question was not shown.') && text.includes('2 more options were not shown.');
+      })()`);
+      if (!qDroppedOk) throw new Error('droppedQuestions/droppedOptions warnings missing');
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-q"]').scrollIntoView({ block: 'center' })`);
+      await shot(win, 'inbox-question');
+
+      const sendDisabled = `document.querySelector('[data-request-id="inbox-q"] .question .btn.primary').disabled`;
+      await until(win, `!!document.querySelector('[data-request-id="inbox-q"]:not([data-guarded]) .question:not([data-guarded])')`, 'the inbox question accepts input');
+      if (!await win.webContents.executeJavaScript(sendDisabled)) throw new Error('Send answers is enabled with no answer');
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.click()`);
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.getAttribute('aria-pressed') === 'true'`, 'Staging is selected');
+      if (!await win.webContents.executeJavaScript(sendDisabled)) throw new Error('Send answers is enabled while an answer is missing');
+      await click(win, '.view-switch [aria-label="Code"]');
+      await until(win, `!document.querySelector('.agents-page')`, 'leave Agents page');
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.getAttribute('aria-pressed') === 'true'`, 'question selection survives page change');
+
+      // Narrow 620px screenshot.
+      win.setSize(620, 760);
+      await sleep(300);
+      await win.webContents.executeJavaScript(`document.querySelector('.ag-main').scrollTop = 0`);
+      await shot(win, 'inbox-narrow');
+      win.setSize(prevSize[0], prevSize[1]);
+      await sleep(250);
+
+      // Real pending question answered in the inbox.
+      const inboxAskId = await win.webContents.executeJavaScript(`(async () => {
+        const thread = await window.orin.invoke('thread:new', 'w1');
+        await window.orin.invoke('thread:settings', thread.id, { connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a' });
+        await window.orin.invoke('run:send', thread.id, { text: 'ASK-ME inbox colour' });
+        return thread.id;
+      })()`);
+      await until(win, `document.querySelector('.req-inbox')?.textContent.includes('Which colour?')`, 'real question shows in Agents Overview inbox');
+      const realQId = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.req-inbox .req-row')].find(r => r.textContent.includes('Which colour?'))?.dataset.requestId`);
+      if (!realQId) throw new Error('Could not find real question row id in inbox');
+      await until(win, `!!document.querySelector('[data-request-id="' + ${JSON.stringify(realQId)} + '"]:not([data-guarded]) .question:not([data-guarded])')`, 'real question row settles before answering');
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="' + ${JSON.stringify(realQId)} + '"] .question-option')].find(b => b.textContent.includes('Blue'))?.click()`);
+      await until(win, `[...document.querySelectorAll('[data-request-id="' + ${JSON.stringify(realQId)} + '"] .question-option')].find(b => b.textContent.includes('Blue'))?.getAttribute('aria-pressed') === 'true'`, 'Blue option selected in inbox');
+      await clickText(win, `[data-request-id="${realQId}"] .question .btn.primary`, 'Send answers');
+      await until(win, `document.querySelector('[data-request-id="' + ${JSON.stringify(realQId)} + '"]')?.textContent.includes('Sent answers')`, 'real question shows Sent answers in place');
+      await until(win, `window.orin.invoke('thread', ${JSON.stringify(inboxAskId)}).then(t => t.messages.some(m => JSON.stringify(m.parts).includes('Answer recorded') && JSON.stringify(m.parts).includes('Blue')))`, 'real run continues after answering in inbox');
+
+      const guardRow = '[data-request-id="inbox-answer-error"]';
+      win.webContents.send('approval', {
+        id: 'inbox-answer-error', threadId: 't1', origin: 'mcp', server: 'GitHub', tool: 'read',
+        detail: false, choices: ['deny'], contentText: longCmd
+      });
+      await until(win, `!!document.querySelector('${guardRow}[data-guarded]')`, 'new inbox card is guarded');
+      const inboxGuarded = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('${guardRow}');
+        const buttons = [...row.querySelectorAll('button')];
+        buttons.forEach(button => button.click());
+        return buttons.length >= 3 && buttons.every(button =>
+          (button.disabled || button.getAttribute('aria-disabled') === 'true') && Number(getComputedStyle(button).opacity) < 1)
+          && !row.textContent.includes('echo step 42') && !!document.querySelector('.agents-page');
+      })()`);
+      if (!inboxGuarded) throw new Error('New inbox card did not guard its Review, Deny and conversation buttons');
+      if (await win.webContents.executeJavaScript(`document.querySelector('${guardRow}').textContent.includes('Open the conversation to allow it.')`)) throw new Error('A deny-only request offers an allow instruction');
+      await until(win, `!!document.querySelector('${guardRow}:not([data-guarded])')`, 'inbox guard ends');
+      await click(win, `${guardRow} .approval-actions button`);
+      await until(win, `document.querySelector('${guardRow} .req-error')?.textContent.includes('Smoke could not save the answer.')`, 'answer error is shown');
+      const oneAnnouncement = await win.webContents.executeJavaScript(`(() => {
+        const regions = [...document.querySelectorAll('[role="alert"], [aria-live]')].filter(region => region.textContent.includes('Smoke could not save the answer.'));
+        return regions.length === 1 && regions[0].getAttribute('aria-live') === 'polite';
+      })()`);
+      if (!oneAnnouncement) throw new Error('Answer error must be announced once in the polite region');
+      win.webContents.send('approval-done', { id: 'inbox-answer-error' });
+
+      const expiredRow = '[data-request-id="inbox-deadline"]';
+      win.webContents.send('approval', {
+        id: 'inbox-deadline', threadId: 't1', server: 'Claude Code', tool: 'Bash',
+        origin: 'cli', owner: { kind: 'engineer', title: 'Task 3: Check deadline', workspace: 'Core' },
+        input: { command: 'echo deadline' }, endsAt: Date.now() + 2800
+      });
+      await until(win, `/Ends in [1-3] sec/.test(document.querySelector('${expiredRow} .req-ends')?.textContent)
+        && document.querySelector('${expiredRow} .req-cwd')?.textContent === 'Folder not reported'`, 'inbox deadline counts seconds and the engineer has no reported folder');
+      await until(win, `document.querySelector('${expiredRow} .req-ends')?.textContent === 'This request has ended.'
+        && [...document.querySelectorAll('${expiredRow} .approval-actions button')].every(button => button.disabled)`, 'inbox deadline disables actions');
+      win.webContents.send('approval-done', { id: 'inbox-deadline' });
+
+      // Clean up synthetic items and verify conversation card scope, folder, and Always waits for Review.
+      for (const id of ['inbox-mcp', 'inbox-diff', 'inbox-long', 'inbox-q']) win.webContents.send('approval-done', { id });
+      await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(inboxAskId)})`);
+      win.webContents.send('open-thread', 't1');
+      await until(win, `!!document.querySelector('.thread') && !document.querySelector('.agents-page')`, 'conversation opens to check shared card');
+      win.webContents.send('run-update', { threadId: 't1', parts: [text('Running a check.')] });
+      win.webContents.send('approval', { id: 'conv-bash', threadId: 't1', origin: 'cli', server: 'Claude Code', tool: 'Bash', cwd: '/tmp/conv-cwd', cwdLabel: 'command', input: { command: longCmd } });
+      await until(win, `document.querySelector('.approval')?.textContent.includes('Allow every Bash command from Claude Code in this conversation')`, 'conversation card describes real grant scope');
+      const convGuarded = await win.webContents.executeJavaScript(`(() => {
+        const card = document.querySelector('.approval[data-guarded]');
+        if (!card) return false;
+        const buttons = [...card.querySelectorAll('button')];
+        buttons.forEach(button => button.click());
+        return buttons.length === 4 && buttons.every(button =>
+          button.getAttribute('aria-disabled') === 'true' && Number(getComputedStyle(button).opacity) < 1)
+          && !card.textContent.includes('echo step 42');
+      })()`);
+      if (!convGuarded) throw new Error('New conversation card did not guard Show all, Deny, Always and Allow once');
+      const convOk = await win.webContents.executeJavaScript(`(() => {
+        const card = document.querySelector('.approval');
+        const alwaysBtn = [...card.querySelectorAll('button')].find(b => b.textContent.includes('Allow every Bash'));
+        const allowBtn = [...card.querySelectorAll('button')].find(b => b.textContent === 'Allow once');
+        const noSilentClip = getComputedStyle(card.querySelector('.approval-input')).maxHeight === 'none';
+        const hasFolder = card.textContent.includes('Runs in') && card.textContent.includes('/tmp/conv-cwd');
+        return !!alwaysBtn && alwaysBtn.disabled && !!allowBtn && allowBtn.disabled && noSilentClip && hasFolder;
+      })()`);
+      if (!convOk) throw new Error('Conversation card failed Review gate for Always/Allow or missing folder');
+      win.webContents.send('approval-done', { id: 'conv-bash' });
+      win.webContents.send('approval', { id: 'conv-partial', threadId: 't1', origin: 'cli', server: 'GitHub Copilot', tool: 'edit', detail: false, detailNote: 'No complete diff or new content was provided.', input: { path: 'src/partial.js' }, contentText: longCmd, diffs: [{ path: 'src/partial.js', complete: false, note: 'Diff stopped early.' }], truncated: '… (diff truncated)', cwd: '/tmp/conv-cwd', cwdLabel: 'start', choices: ['allow', 'always', 'deny'] });
+      await until(win, `document.querySelector('.approval')?.textContent.includes('src/partial.js')`, 'a request without all details shows what was received');
+      const partialOk = await win.webContents.executeJavaScript(`(() => {
+        const card = document.querySelector('.approval');
+        const buttons = [...card.querySelectorAll('.approval-actions button')];
+        const allow = buttons.find(b => b.textContent === 'Allow once');
+        const notice = card.querySelectorAll('.req-notice');
+        const points = [...card.querySelectorAll('.req-notice li')].map(li => li.textContent);
+        return !!allow?.disabled && !buttons.some(b => b.textContent.startsWith('Allow every')) && notice.length === 1 && notice[0].nextElementSibling === allow.parentElement
+          && points.at(-2) === 'The agent did not send all details.' && points.at(-1) === 'No complete diff or new content was provided.' && points.includes('Not shown in full: diff truncated.')
+          && points.includes('Incomplete diff: src/partial.js.')
+          && points.includes('Diff stopped early.') && !card.querySelector('.req-diff-path').textContent.includes('Incomplete diff')
+          && !card.querySelector('.req-diff-note');
+      })()`);
+      if (!partialOk) throw new Error('A request without all details must gate Allow once behind Review, with the note above it');
+      await win.webContents.executeJavaScript(`document.querySelector('.approval').scrollIntoView({ block: 'end' })`);
+      await shot(win, 'conversation-partial');
+      await until(win, `!!document.querySelector('.approval:not([data-guarded])')`, 'the card accepts input');
+      await click(win, '.approval .req-review-btn');
+      await until(win, `![...document.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once').disabled`, 'Review opens Allow once for a request without all details');
+      win.webContents.send('question', {
+        id: 'conv-focus-next', threadId: 't1', origin: 'cli', server: 'Claude Code',
+        questions: [{ id: 'one', question: 'What is next?', options: [] }]
+      });
+      await until(win, `document.querySelector('.question .req-cwd')?.textContent === 'Folder not reported'`, 'CLI without cwd reports a missing folder');
+      await until(win, `!!document.querySelector('.approval:not([data-guarded])')`, 'the first card is ready to answer');
+      await win.webContents.executeJavaScript(`(() => {
+        const deny = document.querySelector('.approval .approval-actions button');
+        deny.focus({ preventScroll: true });
+        deny.click();
+      })()`);
+      await until(win, `!document.querySelector('.approval') && !!document.activeElement.closest('.question')`, 'answer moves focus to the next waiting conversation card');
+      await until(win, `!!document.querySelector('.question:not([data-guarded])')`, 'the next card is ready to answer');
+      await win.webContents.executeJavaScript(`(() => {
+        const skip = document.querySelector('.question .approval-actions button');
+        skip.focus({ preventScroll: true });
+        skip.click();
+      })()`);
+      await until(win, `!document.querySelector('.question') && document.activeElement.matches('.composer textarea')`, 'last answer returns focus to the composer');
+      win.webContents.send('question', {
+        id: 'conv-deadline', threadId: 't1', server: 'Claude Code', cwd: '/tmp/ignored',
+        endsAt: Date.now() - 1, questions: [{ id: 'one', question: 'Late question?', options: [{ label: 'Yes' }] }]
+      });
+      await until(win, `(() => {
+        const card = document.querySelector('.question');
+        return card?.querySelector('.req-ends')?.textContent === 'This request has ended.'
+          && !card.querySelector('.req-cwd') && [...card.querySelectorAll('button, input')].every(control => control.disabled);
+      })()`, 'an expired conversation card disables actions, and missing origin shows no folder');
+      win.webContents.send('approval-done', { id: 'conv-deadline' });
+      win.webContents.send('run-state', { threadId: 't1', running: false });
+      await until(win, `!document.querySelector('.approval')`, 'conversation card clears');
+      process.stdout.write('Request inbox smoke passed: contract fields, Review separation & 700ms cooldown, real double-click Review/Deny, real held-Enter isAutoRepeat, position guard, settled height, dropped Q/O, conversation card.\n');
+    })();
     await keyboard(win);
     // Ship: the model writes the handoff, the user picks a file and the text, and a new conversation holds the draft.
     fs.writeFileSync(path.join(folder, 'ship-notes.md'), 'ship\n');

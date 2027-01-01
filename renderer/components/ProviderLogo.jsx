@@ -21,6 +21,7 @@ export const logoChoices = [['', 'First letter of the name'], ...Object.keys(LOG
 export const guessLogo = text => Object.keys(LOGOS).filter(id => new RegExp(`(^|[^a-z])${id}([^a-z]|$)`, 'i').test(text)).sort((a, b) => b.length - a.length)[0] || '';
 
 export function ProviderLogo({ connection, size = 20 }) {
+  if (!connection) return null;
   const logo = logoOf(connection);
   if (logo) {
     return (
@@ -30,5 +31,6 @@ export function ProviderLogo({ connection, size = 20 }) {
     );
   }
   if (connection.route === 'local') return <HardDrive className="logo" size={size} aria-hidden="true" />;
-  return <span className="logo logo-letter" style={{ width: size, height: size }} aria-hidden="true">{connection.name.trim().charAt(0).toUpperCase()}</span>;
+  const letter = (connection.name || '').trim().charAt(0).toUpperCase() || '?';
+  return <span className="logo logo-letter" data-letter={letter} style={{ width: size, height: size }} aria-hidden="true" />;
 }

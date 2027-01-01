@@ -1,5 +1,6 @@
+import { AgentsNav } from './AgentsNav.jsx';
 import { saveAsSkill } from './SkillReview.jsx';
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
@@ -71,7 +72,7 @@ const reorderGroups = guard((ids, id, target) => {
 // neighbours slide aside live. The sidebar keeps its list while a press is down, so a streaming reply cannot reorder
 // rows under the pointer; the drop applies the new order in the same frame the slide ends.
 const Hold = createContext({ press() {}, release() {} });
-function useSortable(ref, options, own) {
+function useSortable(ref, options, own, hidden) {
   const shared = useContext(Hold);
   const hold = own || shared;
   const latest = useRef(options);
@@ -89,7 +90,7 @@ function useSortable(ref, options, own) {
       onDrop: (from, to) => flushSync(() => { latest.current.onDrop(from, to); hold.release(); })
     });
     return () => sortable.destroy();
-  }, [hold]);
+  }, [hold, hidden]);
 }
 const rowsOf = container => [...container.querySelectorAll(':scope > .thread-row')];
 const notMenu = e => !e.target.closest('.thread-more, .menu');
@@ -198,18 +199,23 @@ function Pinned({ threads }) {
 }
 
 // Search across every conversation (Chat and Code): titles match at once, message text after a short pause.
-function SearchResults({ query, threads, workspaces }) {
-  const [inText, setInText] = useState([]);
+function SearchResults({ query, threads, workspaces, conversationNav }) {
+  const [search, setSearch] = useState(conversationNav.current.matches);
   const activeId = useStore(s => s.ui.threadId);
   const panes = useStore(s => s.ui.panes);
   const running = useStore(s => s.app.running);
   const tasks = useStore(s => s.tasks);
   useEffect(() => {
     let live = true;
-    setInText([]);
-    const timer = setTimeout(() => call('threads:search', query).then(hits => { if (live) setInText(hits); }, () => {}), 200);
+    const timer = setTimeout(() => call('threads:search', query).then(hits => {
+      if (!live) return;
+      const matches = { query, hits };
+      conversationNav.current.matches = matches;
+      setSearch(matches);
+    }, () => {}), 200);
     return () => { live = false; clearTimeout(timer); };
-  }, [query]);
+  }, [query, conversationNav]);
+  const inText = search?.query === query ? search.hits : [];
   const q = query.trim().toLowerCase();
   const found = new Map(inText.map(hit => [hit.id, hit]));
   const results = threads.filter(t => t.title.toLowerCase().includes(q) || found.has(t.id));
@@ -225,7 +231,7 @@ function SearchResults({ query, threads, workspaces }) {
 // Chat holds the general Chats list and projects; Code holds the folders the user added.
 const inView = (workspace, view) => (view === 'chat') === (workspace.kind !== 'code');
 
-export function Sidebar() {
+export function Sidebar({ agentsPage, conversationNav }) {
   const update = useStore(s => s.app.desktop?.update);
   const liveWorkspaces = useStore(s => s.app.workspaces);
   const liveThreads = useStore(s => s.app.threads);
@@ -237,6 +243,11 @@ export function Sidebar() {
   const { workspaces, threads } = frozen.current;
   const hold = useMemo(() => ({ press: () => setHeld(true), release: () => setHeld(false) }), []);
   const nav = useRef(null);
+  const attachNav = useCallback(node => {
+    if (node) node.scrollTop = conversationNav.current.scroll;
+    else if (nav.current) conversationNav.current.scroll = nav.current.scrollTop;
+    nav.current = node;
+  }, [conversationNav]);
   const sorted = threads.filter(t => !t.provisional).toSorted((a, b) => sortKey(b) - sortKey(a));
   // Engineer conversations of a planner run open from the run panel; the lists show only their planner conversation. Search still finds them.
   const listed = sorted.filter(t => t.task == null);
@@ -244,13 +255,14 @@ export function Sidebar() {
   const groups = shown.map(w => w.id);
   // A group moves by its header (not its buttons); its rows move inside it.
   useSortable(nav, { items: container => [...container.querySelectorAll(':scope > .ws[data-ws]')], filter: e => !!e.target.closest('.ws-head') && !e.target.closest('.ws-actions'),
-    onDrop: (from, to) => reorderGroups(groups, groups[from], to) }, hold);
+    onDrop: (from, to) => reorderGroups(groups, groups[from], to) }, hold, !!agentsPage);
   const chats = workspaces.find(w => w.kind === 'chats');
-  const agents = useStore(s => s.ui.agentsPage);
+  const agents = !!agentsPage;
   const pinned = listed.filter(t => t.pinned && shown.some(w => w.id === t.workspaceId));
   const newProject = guard(async () => { const name = await askText('Project name'); if (name === null) return; const p = await call('project:create', name); openProject(p.id); });
   const newWorkspace = guard(async () => { const w = await call('workspace:choose'); if (w) setUi({ workspaceId: w.id }); });
-  const [query, setQuery] = useState('');
+  const [query, setSearch] = useState(conversationNav.current.query);
+  const setQuery = value => { conversationNav.current.query = value; setSearch(value); };
   return (
     <aside className="sidebar" aria-label="Sidebar">
       <div className="sidebar-top drag">
@@ -259,27 +271,29 @@ export function Sidebar() {
       <div className="segmented view-switch" role="group" aria-label="View">
         <button title="Chat" aria-label="Chat" aria-pressed={!agents && view === 'chat'} className={!agents && view === 'chat' ? 'on' : ''} onClick={() => switchView('chat')}><MessageSquare size={16} /></button>
         <button title="Code" aria-label="Code" aria-pressed={!agents && view === 'code'} className={!agents && view === 'code' ? 'on' : ''} onClick={() => switchView('code')}><Code2 size={16} /></button>
-        <button title="Agents" aria-label="Agents" aria-pressed={!!agents} className={agents ? 'on' : ''} onClick={() => openAgents()}><Bot size={16} /></button>
+        <button title="Agents" aria-label="Agents" aria-pressed={!!agents} className={agents ? 'on' : ''} onClick={() => { if (!agents) openAgents(); }}><Bot size={16} /></button>
       </div>
-      {view === 'chat' ? <>
-        <button className="side-action new-chat" aria-keyshortcuts="Meta+N" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>
-        <button className="side-action" onClick={newProject}><Plus size={15} /> New Project</button>
-      </> : <button className="side-action" onClick={newWorkspace}><Plus size={15} /> New Workspace</button>}
-      <label className="side-search">
-        <Search size={14} />
-        <input value={query} placeholder="Search conversations" aria-label="Search conversations" spellCheck={false}
-          onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(''); (document.querySelector('.pane.active .composer textarea') || document.querySelector('.composer textarea') || document.querySelector('.new-chat'))?.focus(); } }} />
-        {query ? <button className="icon-btn sm" title="Clear" aria-label="Clear search" onClick={() => setQuery('')}><X size={12} /></button> : null}
-      </label>
-      <Hold.Provider value={hold}>
-      <nav className="ws-list" aria-label="Conversations" ref={nav}>
-        {query.trim() ? <SearchResults query={query} threads={sorted} workspaces={workspaces} /> : <>
-          {pinned.length ? <Pinned threads={pinned} /> : null}
-          {shown.map(w => <Workspace key={w.id} workspace={w} groups={groups} threads={listed.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
-          {view === 'code' && !shown.length ? <div className="ws-empty">Add a folder with New Workspace.</div> : null}
-        </>}
-      </nav>
-      </Hold.Provider>
+      {agents ? <AgentsNav {...agentsPage} /> : <>
+        {view === 'chat' ? <>
+          <button className="side-action new-chat" aria-keyshortcuts="Meta+N" onClick={guard(() => newThread(chats?.id))}><Plus size={15} /> New chat <kbd>⌘N</kbd></button>
+          <button className="side-action" onClick={newProject}><Plus size={15} /> New Project</button>
+        </> : <button className="side-action" onClick={newWorkspace}><Plus size={15} /> New Workspace</button>}
+        <label className="side-search">
+          <Search size={14} />
+          <input value={query} placeholder="Search conversations" aria-label="Search conversations" spellCheck={false}
+            onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(''); (document.querySelector('.pane.active .composer textarea') || document.querySelector('.composer textarea') || document.querySelector('.new-chat'))?.focus(); } }} />
+          {query ? <button className="icon-btn sm" title="Clear" aria-label="Clear search" onClick={() => setQuery('')}><X size={12} /></button> : null}
+        </label>
+        <Hold.Provider value={hold}>
+        <nav className="ws-list" aria-label="Conversations" ref={attachNav}>
+          {query.trim() ? <SearchResults query={query} threads={sorted} workspaces={workspaces} conversationNav={conversationNav} /> : <>
+            {pinned.length ? <Pinned threads={pinned} /> : null}
+            {shown.map(w => <Workspace key={w.id} workspace={w} groups={groups} threads={listed.filter(t => t.workspaceId === w.id && !t.pinned)} />)}
+            {view === 'code' && !shown.length ? <div className="ws-empty">Add a folder with New Workspace.</div> : null}
+          </>}
+        </nav>
+        </Hold.Provider>
+      </>}
       <div className="sidebar-foot">
         <button className="foot-btn" onClick={() => setUi({ settings: 'models' })}>
           <SettingsIcon size={15} /> Settings

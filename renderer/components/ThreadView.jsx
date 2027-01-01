@@ -56,6 +56,10 @@ function Header({ thread, workspace, slots, filled, index }) {
   );
 }
 
+// The reader is at the end of the messages. A position that does not change sends no scroll event, so code that
+// changes the layout or the pin asks this itself.
+const atEnd = el => el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+
 export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
   const focus = useStore(s => s.ui.focus);
   const app = useStore(s => s.app);
@@ -78,6 +82,7 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
     if (!row || !box) return;
     pinned.current = false;
     box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+    pinned.current = atEnd(box);
     // The flash stays on the message bubble (or its attachments when it has no text), not the whole row.
     const bubble = row.querySelector('.user-bubble');
     if (bubble) bubble.animate([{ background: 'color-mix(in srgb, var(--accent) 22%, var(--user))' }, { background: 'var(--user)' }], { duration: 950, easing: 'ease-out' });
@@ -95,6 +100,7 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
       pinned.current = false;
       const ranges = searchTarget.query ? find(article, searchTarget.query, { opacity: false }) : [];
       (ranges[0]?.startContainer.parentElement || article).scrollIntoView({ block: 'center' });
+      pinned.current = atEnd(scroller.current);
       if (window.CSS?.highlights) CSS.highlights.set('orin-sidebar-search', new Highlight(...ranges));
     });
     return () => cancelAnimationFrame(frame);
@@ -115,6 +121,8 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
     if (!wrap || !el) return;
     const fit = () => {
       root.style.setProperty('--composer-h', `${wrap.offsetHeight}px`);
+      // A composer that shrinks can bring the end into view.
+      pinned.current ||= atEnd(el);
       if (pinned.current) el.scrollTop = el.scrollHeight;
     };
     let bar = null, frame = 0;
@@ -215,7 +223,7 @@ export function ThreadView({ threadId, slots = 1, filled = 1, index = 0 }) {
       <div className="scroller" ref={scroller} tabIndex={-1} onWheel={leaveInput}
         onPointerDown={e => { if (e.target === scroller.current) leaveInput(); }}
         onKeyDown={e => { if (['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) leaveInput(); }}
-        onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+        onScroll={e => { const el = e.currentTarget; pinned.current = atEnd(el); }}>
         <div className="column" ref={column}>
           {thread.messages.length > count ? <button className="load-more" onClick={() => setCount(count + PAGE)}>Show earlier messages</button> : null}
           {!thread.messages.length && !running ? (

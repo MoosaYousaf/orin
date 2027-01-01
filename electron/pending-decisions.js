@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 
 const KINDS = new Set(['approval', 'question']);
 const HISTORY = 200;
+const REJECT = Symbol('reject');
 
 class PendingDecisions {
   constructor({ send = () => {}, now = Date.now, historyLimit = HISTORY } = {}) {
@@ -32,11 +33,19 @@ class PendingDecisions {
     if (this.closed) return { id, decision: Promise.resolve(fallback), cancel() {} };
     let finish;
     const decision = new Promise(resolve => { finish = resolve; });
-    const entry = { id, kind, threadId, executionId, request, fallback, settle, finish, createdAt: this.now(), expiresAt, unattended, timer: null };
+    const deadlines = [request.endsAt, expiresAt].filter(Number.isFinite);
+    const endsAt = deadlines.length ? Math.min(...deadlines) : null;
+    const entry = { id, kind, threadId, executionId, request, fallback, settle, finish, createdAt: this.now(), expiresAt, endsAt, unattended, timer: null };
     this.entries.set(id, entry);
-    if (Number.isFinite(expiresAt)) {
-      entry.timer = setTimeout(() => this.end(id, 'expired'), Math.max(0, expiresAt - this.now()));
-      entry.timer.unref?.();
+    if (endsAt !== null) {
+      const arm = () => {
+        entry.timer = setTimeout(() => {
+          if (this.now() >= endsAt) this.end(id, 'expired');
+          else arm();
+        }, Math.max(0, Math.min(endsAt - this.now(), 30000)));
+        entry.timer.unref?.();
+      };
+      arm();
     }
     this.emit('open', entry);
     if (unattended?.policy === 'stop') { this.end(id, 'unattended'); return { id, decision, cancel() {} }; }
@@ -50,12 +59,14 @@ class PendingDecisions {
     const entry = this.entries.get(id);
     if (!entry) return false;
     // A sleeping Mac or a busy event loop can delay the expiry timer.
-    if (Number.isFinite(entry.expiresAt) && this.now() >= entry.expiresAt) {
+    if (entry.endsAt !== null && this.now() >= entry.endsAt) {
       this.end(id, 'expired');
       return false;
     }
     let result;
-    try { result = entry.settle(value); } catch { result = entry.fallback; }
+    try { result = entry.settle(value); }
+    catch (error) { if (error?.reject) throw error; result = entry.fallback; }
+    if (result === REJECT) return false;
     this.finish(entry, result, outcomeOf(entry, result));
     return true;
   }
@@ -92,8 +103,11 @@ class PendingDecisions {
   }
 
   view(entry) {
+    const { endsAt } = entry;
     return { ...entry.request, id: entry.id, threadId: entry.threadId, createdAt: entry.createdAt,
-      ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}), ...(entry.executionId ? { executionId: entry.executionId } : {}) };
+      ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
+      ...(endsAt !== null ? { endsAt } : {}),
+      ...(entry.executionId ? { executionId: entry.executionId } : {}) };
   }
   // What a newly opened window needs. Oldest first, like the events that a window already open received.
   snapshot() { return [...this.entries.values()].filter(e => e.shown).map(e => this.view(e)); }
@@ -115,4 +129,4 @@ function outcomeOf(entry, result) {
   return result === 'allow' ? 'allowed' : result === 'always' ? 'always-allowed' : 'denied';
 }
 
-module.exports = { PendingDecisions };
+module.exports = { PendingDecisions, REJECT };

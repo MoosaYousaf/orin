@@ -233,7 +233,7 @@ class ClaudeSession {
     }
     if (!turn.approve || turn.mode !== 'ask') { draft.setStatus(callId, 'denied'); deny(NOT_ASKED); return; }
     draft.setStatus(callId, 'pending');
-    const { decision, cancel } = turn.approve({ callId, name: request.tool_name, tool: request.display_name || request.tool_name, input: request.input, description: request.description, blockedPath: request.blocked_path });
+    const { decision, cancel } = turn.approve({ callId, name: request.tool_name, tool: request.display_name || request.tool_name, input: request.input, description: request.description, blockedPath: request.blocked_path, cwdLabel: 'start' });
     this.asking.set(request_id, cancel);
     decision.then(answer => {
       this.asking.delete(request_id);

@@ -23,6 +23,7 @@ const { attachmentBlock, mediaType, IMAGE } = require('./files');
 const overseer = require('./overseer');
 const naming = require('./named');
 const { PendingDecisions } = require('./pending-decisions');
+const { cleanName } = require('./request-notices');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
 const { PLANNER_PROMPT, PLANNER_TOOLS, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
 const codexServer = require('./providers/codex-server');
@@ -82,15 +83,41 @@ const WRITE_TOOL = {
   inputSchema: { type: 'object', required: ['name', 'content'], properties: { name: { type: 'string', description: 'File name with extension, for example report.docx or data.csv.' }, content: { type: 'string' } } }
 };
 
+const MAX_QUESTIONS = 4;
+const MAX_OPTIONS = 8;
+const VALID_CHOICES = ['allow', 'always', 'deny'];
+const clipVisible = (value, max) => {
+  const text = String(value ?? '');
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+};
+
 // One question shape for every source: { id, question, header, options: [{ label, description }], multiSelect }.
-function normalizeQuestions(list) {
-  if (!Array.isArray(list)) return [];
-  return list.slice(0, 4).map((q, i) => ({
-    id: String(q?.id ?? i), question: String(q?.question || '').slice(0, 1000), header: String(q?.header || '').slice(0, 40), multiSelect: !!q?.multiSelect,
-    options: (Array.isArray(q?.options) ? q.options : []).slice(0, 8).map(o => ({ label: String(o?.label ?? o).slice(0, 200), description: String(o?.description || '').slice(0, 500) }))
-  })).filter(q => q.question);
+// Truncated text ends with a visible ellipsis, and dropped options/questions are counted explicitly.
+function normalizeQuestionBatch(list) {
+  if (!Array.isArray(list)) return { questions: [], droppedQuestions: 0 };
+  const withText = list.filter(q => String(q?.question || '').length > 0);
+  const droppedQuestions = Math.max(0, withText.length - MAX_QUESTIONS);
+  const questions = withText.slice(0, MAX_QUESTIONS).map((q, i) => {
+    const rawOptions = Array.isArray(q?.options) ? q.options : [];
+    const droppedOptions = Math.max(0, rawOptions.length - MAX_OPTIONS);
+    return {
+      id: String(q?.id ?? i),
+      question: clipVisible(q?.question || '', 1000),
+      header: clipVisible(q?.header || '', 40),
+      multiSelect: !!q?.multiSelect,
+      options: rawOptions.slice(0, MAX_OPTIONS).map(o => ({
+        label: clipVisible(o?.label ?? o, 200),
+        description: clipVisible(o?.description || '', 500)
+      })),
+      ...(droppedOptions ? { droppedOptions } : {})
+    };
+  });
+  return { questions, droppedQuestions };
 }
-// Every question needs at least one answer; anything else counts as skipped.
+function normalizeQuestions(list) {
+  return normalizeQuestionBatch(list).questions;
+}
+// Every question needs at least one answer; anything else returns null.
 function validAnswers(questions, answers) {
   if (!answers || typeof answers !== 'object') return null;
   const out = {};
@@ -100,6 +127,75 @@ function validAnswers(questions, answers) {
     out[q.id] = q.multiSelect ? list : list.slice(0, 1);
   }
   return out;
+}
+function hasInputDetail(input, description, { knownTool = false } = {}) {
+  if (input == null) return false;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return false;
+    if (typeof description === 'string' && trimmed === description.trim()) return false;
+    return true;
+  }
+  if (Array.isArray(input)) return input.length > 0;
+  if (typeof input === 'object') return knownTool || Object.keys(input).length > 0;
+  return true;
+}
+function resolveReal(input, seen = new Set()) {
+  if (typeof input !== 'string' || !path.isAbsolute(input)) return { path: null, certain: false };
+  const parts = input.split(path.sep).filter(Boolean);
+  let current = path.parse(input).root;
+  let missing = false;
+  let certain = true;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '.') continue;
+    if (part === '..') {
+      if (missing) certain = false;
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, part);
+    if (!missing) {
+      try { current = fs.realpathSync.native(next); }
+      catch (err) {
+        if (err && err.code === 'ENOENT') {
+          let isLink = false;
+          try { isLink = fs.lstatSync(next).isSymbolicLink(); } catch {}
+          if (isLink) {
+            if (seen.has(next) || seen.size >= 32) return { path: null, certain: false };
+            try {
+              const target = fs.readlinkSync(next);
+              const joined = path.isAbsolute(target) ? target : `${current}/${target}`;
+              const rest = parts.slice(i + 1);
+              const nextSeen = new Set(seen);
+              nextSeen.add(next);
+              return resolveReal(rest.length ? `${joined}/${rest.join('/')}` : joined, nextSeen);
+            } catch {
+              return { path: null, certain: false };
+            }
+          }
+          missing = true;
+          current = next;
+        } else if (err && err.code === 'ENOTDIR') {
+          missing = true;
+          current = next;
+        } else {
+          return { path: null, certain: false };
+        }
+      }
+    } else {
+      current = next;
+    }
+  }
+  return { path: current, certain };
+}
+function isOutsideFolder(target, root) {
+  if (!target || !root) return true;
+  const t = resolveReal(target);
+  const r = resolveReal(root);
+  if (!t.certain || !r.certain || !t.path || !r.path) return true;
+  const rel = path.relative(r.path, t.path);
+  return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
 }
 
 class Runner {
@@ -347,7 +443,8 @@ class Runner {
     if (oneTurn && preset.kind === 'cli' && thread.sessionId && !thread.replay) {
       this.store.update(threadId, { catchUp: thread.catchUp ?? history.length });
     }
-    const user = this.store.append(threadId, { role: 'user', ...(context && { artifactLabel: context.label }), parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
+    const mentions = named.length ? named.map(({ ref, connectionId }) => ({ ref, connectionId })) : null;
+    const user = this.store.append(threadId, { role: 'user', ...(context && { artifactLabel: context.label }), ...(mentions && { mentions }), parts: [...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })), ...attached, ...(text ? [{ type: 'text', text }] : [])] });
     const draft = new Draft();
     if (preset.cli === 'claude') draft.onClaudeLimit = info => this.limits?.observeClaude?.(info);
     const controller = new AbortController();
@@ -443,8 +540,8 @@ class Runner {
         result = await cli.run({ ...common, preset, history, images, imageFallback, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(documents, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? instructions : '', cwd: workspace.path,
           mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) || preset.agent ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
           onSession: id => { if (!isolatedId && id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
-          approve: request => (ship ? { decision: Promise.resolve('deny'), cancel() {} } : this.ask(threadId, { server: preset.name, ...request })),
-          question: request => (ship ? { decision: Promise.resolve(null), cancel() {} } : this.question(threadId, { server: preset.name, ...request })),
+          approve: (request, source) => (ship ? { decision: Promise.resolve('deny'), cancel() {} } : this.ask(threadId, { server: preset.name, ...request }, source)),
+          question: (request, source) => (ship ? { decision: Promise.resolve(null), cancel() {} } : this.question(threadId, { server: preset.name, ...request }, source)),
           background: claude && !isolatedId ? this.backgroundHooks(threadId, draft.skillUsage) : undefined });
         // The resumed session got its missed turns.
         if (!isolatedId && thread.catchUp != null) this.store.update(threadId, { catchUp: null });
@@ -695,7 +792,7 @@ class Runner {
   // Skip, a failed sign-in, or a connector that is down only leaves that connector out of this turn.
   connectorSignIn(threadId, draft) {
     return {
-      signIn: server => this.ask(threadId, { kind: 'sign-in', server: server.name, name: 'sign-in', tool: 'Sign in', input: server.url }).decision.then(answer => answer !== 'deny'),
+      signIn: server => this.ask(threadId, { kind: 'sign-in', server: server.name, name: 'sign-in', tool: 'Sign in', input: server.url, choices: ['allow', 'deny'] }).decision.then(answer => answer !== 'deny'),
       onSkip: (server, reason) => draft.write('thinking', `${server.name} is not connected (${reason}). This reply runs without it.\n`)
     };
   }
@@ -710,7 +807,7 @@ class Runner {
         draft.setStatus(callId, 'pending');
         const questions = normalizeQuestions(input?.questions);
         if (!questions.length) { const result = { output: 'Give 1 to 4 questions, each with 2 to 4 options.', isError: true }; draft.toolResult(callId, result); return result; }
-        const answers = await this.question(threadId, { callId, server: 'Orchestaff', questions }).decision;
+        const answers = await this.question(threadId, { callId, server: 'Orchestaff', questions }, 'api').decision;
         const result = answers ? { output: JSON.stringify(Object.fromEntries(questions.map(q => [q.question, answers[q.id].join(', ')]))) } : { output: SKIPPED, isError: true };
         draft.toolResult(callId, result);
         return result;
@@ -742,20 +839,100 @@ class Runner {
       catch (error) { const result = { output: error.message, isError: true }; draft.toolResult(callId, result); return result; }
     };
   }
+  // Context derived from main's own records (never model text) for pending decision cards and notices.
+  requestContext(threadId, { origin, protocolCwd, protocolCwdLabel, omitCwd = false }) {
+    const thread = this.store.thread(threadId);
+    let workspace = null;
+    if (thread?.workspaceId) {
+      if (Array.isArray(this.store.data?.workspaces)) workspace = this.store.data.workspaces.find(w => w.id === thread.workspaceId) || null;
+      else try { workspace = this.store.workspace?.(thread.workspaceId) || null; } catch {}
+    }
+    const rawRunCwd = thread?.worktree || workspace?.path;
+    const runCwd = typeof rawRunCwd === 'string' && path.isAbsolute(rawRunCwd) ? rawRunCwd : undefined;
+    let cwd, cwdLabel, cwdOutside = false;
+    if (origin === 'cli' && !omitCwd) {
+      if (typeof protocolCwd === 'string' && protocolCwd.length > 0) {
+        if (path.isAbsolute(protocolCwd)) {
+          cwd = protocolCwd;
+          cwdLabel = 'command';
+          cwdOutside = isOutsideFolder(cwd, runCwd);
+        }
+        // Relative protocol cwd has no guaranteed resolution rule: send no cwd and never label run root as 'command'.
+      } else if (runCwd) {
+        cwd = runCwd;
+        cwdLabel = 'start';
+      }
+    }
+    const wsName = cleanName(workspace?.name);
+    let owner;
+    if (thread?.task != null && thread?.runId) {
+      const run = this.planner?.runs?.get?.(thread.runId);
+      const task = run?.tasks?.find(t => t.n === thread.task);
+      const title = cleanName(task?.title || thread.title || `Task ${thread.task}`);
+      const agent = cleanName(task?.name || task?.agent || task?.engineer?.label);
+      owner = { kind: 'engineer', title, ...(agent ? { agent } : {}), ...(wsName ? { workspace: wsName } : {}) };
+    } else if (thread?.automation?.routineId) {
+      const routine = this.automation?.automation?.get?.('routines', thread.automation.routineId);
+      const execution = thread.automation.executionId ? this.automation?.log?.get?.(thread.automation.executionId) : null;
+      const agentId = execution?.delegation?.agentId || execution?.agentId || routine?.agentId;
+      const agentRec = agentId ? this.automation?.automation?.get?.('agents', agentId) : null;
+      const title = cleanName(routine?.name || thread.title || 'Routine');
+      const agent = cleanName(agentRec?.name);
+      owner = { kind: 'routine', title, ...(agent ? { agent } : {}), ...(wsName ? { workspace: wsName } : {}) };
+    } else {
+      owner = { kind: 'chat', title: cleanName(thread?.title || 'Conversation'), ...(wsName ? { workspace: wsName } : {}) };
+    }
+    const ctx = this.decisionContext(threadId);
+    const engineerDeadline = this.planner?.deadline?.(threadId);
+    const deadlines = [ctx.expiresAt, engineerDeadline].filter(Number.isFinite);
+    const endsAt = deadlines.length ? Math.min(...deadlines) : undefined;
+    return { ctx, origin, cwd, cwdLabel, cwdOutside, owner, endsAt };
+  }
   // One approval flow for MCP calls and CLI permission prompts. A tool the user always allowed in this thread passes at once.
-  // Returns { decision, cancel }; cancel denies and removes the request, for example when the CLI withdraws it.
+  // Returns { decision, cancel, auto? }; cancel denies and removes the request, for example when the CLI withdraws it.
+  // grant: false means that the tool name is not certain, so no stored grant answers for it.
   // An MCP tool is remembered by connector id and revision, not by its display name: two connectors with one name, or a
   // connector edited to run something else, ask again. CLI permission prompts have no connector id and keep the old key.
-  ask(threadId, { name, serverId, revision, ...request }) {
+  // source comes from the in-process call site, outside the adapter's request fields.
+  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, detailNote, locations, diffs, contentText, truncated, cwd: protocolCwd, cwdLabel: protocolCwdLabel, noCwd = false, owner: _owner, detail: _detail, endsAt: _endsAt, cwdOutside: _cwdOutside, origin: _origin, grant, ...request }, source = 'cli') {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve('deny'), cancel() {} };
     const connection = this.store.thread(threadId).connectionId;
     name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
-    if ((this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), cancel() {} };
-    const pending = this.decisions.open({ kind: 'approval', threadId, request, fallback: 'deny',
-      settle: answer => (['allow', 'always', 'deny'].includes(answer) ? answer : 'deny'), ...this.decisionContext(threadId) });
+    const isSignIn = request.kind === 'sign-in';
+    const baseChoices = isSignIn ? ['allow', 'deny'] : VALID_CHOICES;
+    const choices = Array.isArray(requestedChoices) ? baseChoices.filter(c => requestedChoices.includes(c)) : baseChoices;
+    const knownTool = Boolean(serverId || (request.tool && !isSignIn));
+    const detail = typeof reportedDetail === 'boolean'
+      ? reportedDetail
+      : hasInputDetail(request.input, request.description, { knownTool });
+    const { ctx, origin, cwd, cwdLabel, cwdOutside, owner, endsAt } = this.requestContext(threadId, {
+      origin: isSignIn ? 'sign-in' : serverId ? 'mcp' : source,
+      protocolCwd, protocolCwdLabel, omitCwd: noCwd === true
+    });
+    if (!isSignIn && grant !== false && (this.store.thread(threadId).allowedTools || []).includes(name)) {
+      const expired = endsAt !== undefined && this.decisions.now() >= endsAt;
+      return { decision: Promise.resolve(expired ? 'deny' : 'allow'), auto: true, cancel() {} };
+    }
+    const payload = {
+      ...request,
+      ...(Array.isArray(locations) ? { locations } : {}),
+      ...(Array.isArray(diffs) ? { diffs } : {}),
+      ...(typeof contentText === 'string' && contentText ? { contentText } : {}),
+      ...(typeof truncated === 'string' && truncated ? { truncated } : {}),
+      ...(typeof detailNote === 'string' && detailNote ? { detailNote } : {}),
+      ...(cwd ? { cwd, cwdLabel } : {}),
+      ...(cwdOutside ? { cwdOutside: true } : {}),
+      owner,
+      origin,
+      choices,
+      detail,
+      ...(endsAt !== undefined ? { endsAt } : {})
+    };
+    const pending = this.decisions.open({ kind: 'approval', threadId, request: payload, fallback: 'deny',
+      settle: answer => (choices.includes(answer) ? answer : 'deny'), ...ctx });
     const decision = pending.decision.then(answer => {
       const allowed = this.store.thread(threadId).allowedTools || [];
-      if (answer === 'always' && !allowed.includes(name)) { this.store.update(threadId, { allowedTools: [...allowed, name] }); this.audit('always-allowed', { thread: threadId, grant: name }); }
+      if (answer === 'always' && choices.includes('always') && !allowed.includes(name)) { this.store.update(threadId, { allowedTools: [...allowed, name] }); this.audit('always-allowed', { thread: threadId, grant: name }); }
       return answer;
     });
     return { decision, cancel: pending.cancel };
@@ -764,11 +941,18 @@ class Runner {
   decisionContext(threadId) { return this.automation?.decisionContext?.(threadId) || {}; }
   // Questions from the model: Claude Code's AskUserQuestion, Codex user input requests, and the ask_user tool of API runs.
   // Resolves to { [question id]: [answer, …] }, or null when the user skips or the run ends.
-  question(threadId, { questions, ...request }) {
+  question(threadId, { questions, cwd: _cwd, cwdLabel: _cwdLabel, cwdOutside: _cwdOutside, noCwd = false, owner: _owner, endsAt: _endsAt, origin: _origin, ...request }, source = 'cli') {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve(null), cancel() {} };
-    questions = normalizeQuestions(questions);
-    const { decision, cancel } = this.decisions.open({ kind: 'question', threadId, request: { questions, ...request }, fallback: null,
-      settle: answers => validAnswers(questions, answers), ...this.decisionContext(threadId) });
+    const { questions: normalized, droppedQuestions } = normalizeQuestionBatch(questions);
+    const { ctx, origin, cwd, cwdLabel, owner, endsAt } = this.requestContext(threadId, { origin: source, omitCwd: noCwd === true });
+    const payload = { questions: normalized, ...(droppedQuestions ? { droppedQuestions } : {}), ...request, ...(cwd ? { cwd, cwdLabel } : {}), owner, origin, ...(endsAt !== undefined ? { endsAt } : {}) };
+    const { decision, cancel } = this.decisions.open({ kind: 'question', threadId, request: payload, fallback: null,
+      settle: answers => {
+        if (answers === null) return null;
+        const valid = validAnswers(normalized, answers);
+        if (!valid) throw Object.assign(new Error('Answer every question, or skip.'), { reject: true });
+        return valid;
+      }, ...ctx });
     return { decision, cancel };
   }
   // The user's answer to an approval or question. Returns false when the request was already settled.
@@ -799,4 +983,4 @@ function mapMode(mode, preset, previous = preset) {
   return available[0].id;
 }
 
-module.exports = { Runner, outputInstructions, mapMode, switchSessions, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };
+module.exports = { Runner, outputInstructions, mapMode, switchSessions, ASK_TOOL, WRITE_TOOL, normalizeQuestions, normalizeQuestionBatch, validAnswers };

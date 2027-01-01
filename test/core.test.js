@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 const { Store, migrate } = require('../electron/store');
-const { Draft } = require('../electron/draft');
+const { Draft, draftInput } = require('../electron/draft');
 const acp = require('../electron/providers/copilot-acp');
 const agyAcp = require('../electron/providers/agy-acp');
 const cli = require('../electron/providers/cli');
@@ -276,6 +276,63 @@ test('CLI replay: edits as diffs, changed files, omitted turns, and a limit from
   assert.equal(replayLimit(null), 128000);
   assert.equal(replayLimit(1000000), 200000);
   assert.equal(replayLimit(32000), 40000);
+});
+
+function savedToolReplay(name, input) {
+  const draft = new Draft();
+  draft.tool({ id: 'call', name, input });
+  draft.toolResult('call', { output: 'ok' });
+  const [part] = draft.final();
+  assert.ok(JSON.stringify(part.input).length <= 12000);
+  return {
+    saved: part.input,
+    replay: replayPrompt([{ role: 'assistant', parts: [part] }], 'Next'),
+    original: replayPrompt([{ role: 'assistant', parts: [{ ...part, input }] }], 'Next')
+  };
+}
+
+test('CLI replay preserves a large Write and its late path', () => {
+  const content = 'write\n'.repeat(5000);
+  const file_path = '/' + 'w'.repeat(4095);
+  const { saved, replay, original } = savedToolReplay('Write', { content, extra: 'x'.repeat(12000), file_path });
+  assert.ok(saved.content.startsWith(content.slice(0, 4000)));
+  assert.equal(saved.file_path, file_path);
+  assert.equal(replay, original);
+  for (const key of ['file_path', 'notebook_path', 'path', 'command']) {
+    for (const input of [{ [key]: file_path, content }, { content, [key]: file_path }]) {
+      assert.equal(draftInput(input)[key], file_path, key);
+    }
+  }
+});
+
+test('CLI replay preserves a large Edit and both text prefixes', () => {
+  const old_string = 'old!'.repeat(5000);
+  const new_string = 'new!'.repeat(5000);
+  const { saved, replay, original } = savedToolReplay('Edit', { new_string, file_path: '/w/edit.js', old_string });
+  assert.ok(saved.old_string.startsWith(old_string.slice(0, 4000)));
+  assert.ok(saved.new_string.startsWith(new_string.slice(0, 4000)));
+  assert.equal(replay, original);
+
+  const longestPath = '/' + 'w'.repeat(4095);
+  const longPathEdit = savedToolReplay('Edit', { new_string, old_string, file_path: longestPath });
+  assert.equal(longPathEdit.saved.file_path, longestPath);
+  assert.equal(longPathEdit.replay, longPathEdit.original);
+});
+
+test('CLI replay keeps whole MultiEdit entries when later edits are omitted', () => {
+  const edits = Array.from({ length: 100 }, (_, i) => ({
+    old_string: `before ${i} ${'a'.repeat(100)}`,
+    new_string: `after ${i} ${'b'.repeat(100)}`,
+    replace_all: false
+  }));
+  const { saved, replay, original } = savedToolReplay('MultiEdit', { edits, file_path: '/w/multi.js' });
+  assert.equal(replay, original);
+  assert.doesNotMatch(replay, /undefined/);
+  assert.ok(saved.edits.length > 0 && saved.edits.length < edits.length);
+  assert.deepEqual(saved.edits, edits.slice(0, saved.edits.length));
+  assert.match(JSON.stringify({ ...saved, edits: [] }), /…/);
+  const legacy = savedToolReplay('MultiEdit', { edits: [edits[0], '…'], file_path: '/w/multi.js' });
+  assert.doesNotMatch(legacy.replay, /undefined/);
 });
 
 test('settings validation accepts listed CLI models and any API model id', () => {
@@ -569,4 +626,43 @@ test('git: a routine can identify the exact commit without reading HEAD afterwar
   run('add', 'data.txt');
   const out = await git.commit(cwd, 'first', { fullHash: true });
   assert.ok(out.startsWith('[') && out.includes(' ' + run('rev-parse', 'HEAD') + ']'));
+});
+
+test('Codex file changes keep every path and kind when saved input is clipped', async () => {
+  const { apply } = require('../electron/providers/codex-server');
+  const { changedPaths } = await import('../electron/ship.mjs');
+  for (const count of [1, 300]) {
+    const changes = Array.from({ length: count }, (_, i) => ({
+      path: `src/${'long-directory/'.repeat(4)}file-${i}.js`,
+      kind: i % 2 ? 'delete' : 'update',
+      diff: 'x'.repeat(count === 1 ? 13000 : 120)
+    }));
+    const draft = new Draft();
+    const params = { item: { type: 'fileChange', id: 'change', changes, status: 'completed' } };
+    apply('item/started', params, draft);
+    apply('item/completed', params, draft);
+    const parts = draft.final();
+    assert.ok(Array.isArray(parts[0].input));
+    assert.deepEqual(draftInput(changes), parts[0].input);
+    assert.deepEqual(parts[0].input.map(({ path, kind }) => ({ path, kind })), changes.map(({ path, kind }) => ({ path, kind })));
+    assert.ok(parts[0].input.every(change => change.diff.includes('…') && change.diff.length < changes[0].diff.length));
+    assert.deepEqual(changedPaths([{ role: 'assistant', parts }]), changes.map(change => change.path));
+  }
+});
+
+test('Draft bounds tool metadata and results while retaining the call identity', () => {
+  const draft = new Draft();
+  const id = 'i'.repeat(5000), name = 'n'.repeat(5000), server = 's'.repeat(5000), cwd = '/' + 'w'.repeat(6000);
+  draft.tool({ id, name, server, cwd });
+  draft.tool({ id, cwd });
+  draft.toolResult(id, { output: { text: 'o'.repeat(30000) } });
+  assert.equal(draft.final().length, 1);
+  const [part] = draft.final();
+  assert.equal(part.status, 'done');
+  for (const field of ['id', 'name', 'server', 'cwd']) {
+    assert.ok(part[field].length <= 4096, field);
+    assert.match(part[field], /…/);
+  }
+  assert.ok(JSON.stringify(part.output).length <= 20000);
+  assert.match(JSON.stringify(part.output), /…/);
 });
