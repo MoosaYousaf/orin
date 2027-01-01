@@ -6,17 +6,43 @@ const { spawn } = require('node:child_process');
 // Antigravity (agy-acp.js) uses the same runner with its own arguments, session setup, and permission answers.
 const KINDS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Command', fetch: 'Fetch', think: 'Think' };
 
-const toolName = call => KINDS[call.kind] || call.title || 'Tool';
+const kindName = kind => (typeof kind === 'string' && Object.hasOwn(KINDS, kind) ? KINDS[kind] : null);
+const toolName = call => kindName(call.kind) || (typeof call.title === 'string' && clipText(call.title, MAX_PATH).text) || 'Tool';
+const textOf = value => (typeof value === 'string' ? value : '');
 // Tool output is a list of content blocks, diffs, and terminals. Only text and diffs are shown.
-const contentText = list => (list || []).map(c => (c.type === 'content' ? (c.content?.text ?? '') : c.type === 'diff' ? `${c.path}\n${c.newText ?? ''}` : '')).filter(Boolean).join('\n');
+const contentText = list => (Array.isArray(list) ? list : []).map(c => (c?.type === 'content' ? textOf(c.content?.text) : c?.type === 'diff' ? `${textOf(c.path)}\n${textOf(c.newText)}` : '')).filter(Boolean).join('\n');
 const asText = value => (typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value));
 
-function mergeToolCall(prev = {}, next = {}) {
-  const merged = { ...prev };
-  for (const [k, v] of Object.entries(next)) {
-    if (v !== undefined) merged[k] = v;
+// Defines own properties only, so a "__proto__" key from the agent stays a visible field.
+const mergeToolCall = (prev = {}, next = {}) => ({ ...prev, ...Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined)) });
+
+// A stored grant applies only to a name that the present call states without conflict. A title is agent text:
+// it must not pose as a kind name, and a clipped title can stand for more than one tool.
+function nameIsCertain(entry = {}, request = {}) {
+  const differ = key => !!entry[key] && !!request[key] && entry[key] !== request[key];
+  if (differ('kind')) return false;
+  const { kind, title } = mergeToolCall(entry, request);
+  if (kindName(kind)) return true;
+  return !differ('title') && typeof title === 'string' && !!title && title.length <= MAX_PATH && title !== 'Tool' && !Object.values(KINDS).includes(title);
+}
+
+// The draft and the saved thread hold a bounded copy of the arguments. Short fields such as a path stay readable.
+function draftInput(value) {
+  const size = v => (typeof v === 'string' ? v.length : JSON.stringify(v)?.length ?? 0);
+  if (size(value) <= MAX_JSON) return value;
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const short = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' ? clipText(v, 1000).text : v]));
+    if (size(short) <= MAX_JSON) return short;
   }
-  return merged;
+  return clipText(typeof value === 'string' ? value : JSON.stringify(value), MAX_JSON).text;
+}
+
+// An agent can use a toolCallId again. Each call gets its own draft part, so an earlier call stays in the thread.
+function newPartId(draft, id) {
+  const used = new Set(draft.parts.filter(p => p.type === 'tool').map(p => p.id));
+  let partId = id;
+  for (let n = 2; used.has(partId); n++) partId = `${id}#${n}`;
+  return partId;
 }
 
 // Applies one session/update to the draft. Copilot sends notices ("Info: …") as whole message chunks with no
@@ -31,24 +57,43 @@ function apply(update, draft, state = {}) {
   else if (kind === 'agent_thought_chunk' && update.content?.type === 'text') draft.write('thinking', update.content.text);
   else if (kind === 'usage_update' && update.used > 0) draft.usage = { used: update.used, window: update.size || null };
   else if (kind === 'tool_call' || kind === 'tool_call_update') {
-    const id = update.toolCallId;
-    const shown = draft.parts.find(p => p.type === 'tool' && p.id === id);
-    if (id !== undefined) {
-      state.toolCalls ||= new Map();
-      const { sessionUpdate: _su, ...fields } = update;
+    const id = update.toolCallId, starts = kind === 'tool_call';
+    const done = update.status === 'completed' || update.status === 'failed';
+    // toolCalls holds the fields of a call that still runs; cards maps a toolCallId to its latest draft part.
+    state.toolCalls ||= new Map();
+    state.cards ||= new Map();
+    let card = state.cards.get(id);
+    const { sessionUpdate: _su, ...fields } = update;
+    if (id === undefined) {
+      if (starts) draft.tool({ id, name: toolName(update), input: draftInput(update.rawInput ?? update.title) });
+    } else if (starts) {
+      // A permission request can arrive before its tool_call. Both are one card.
+      const asked = card?.open && card.askedOnly ? draft.parts.find(p => p.type === 'tool' && p.id === card.partId) : null;
+      card = { partId: asked ? card.partId : newPartId(draft, id), open: true };
+      if (asked) asked.name = toolName(update);
+      draft.tool({ id: card.partId, name: toolName(update), input: draftInput(update.rawInput ?? update.title) });
+      state.cards.set(id, card);
+      state.toolCalls.set(id, fields);
+    } else if (!card || card.open) {
       state.toolCalls.set(id, mergeToolCall(state.toolCalls.get(id), fields));
+      const partId = card?.partId ?? id;
+      if (update.rawInput !== undefined && draft.parts.some(p => p.type === 'tool' && p.id === partId)) draft.tool({ id: partId, input: draftInput(update.rawInput) });
     }
-    if (!shown && kind === 'tool_call') draft.tool({ id, name: toolName(update), input: update.rawInput ?? update.title });
-    else if (shown && update.rawInput !== undefined) draft.tool({ id, input: update.rawInput });
-    if (update.status === 'completed' || update.status === 'failed') {
-      if (shown?.status === 'denied') return;
-      draft.toolResult(id, { output: contentText(update.content) || asText(update.rawOutput), isError: update.status === 'failed' });
+    if (done) {
+      const partId = card?.partId ?? id;
+      if (id !== undefined) {
+        state.toolCalls.delete(id);
+        state.cards.set(id, { partId, open: false });
+      }
+      if (draft.parts.find(p => p.type === 'tool' && p.id === partId)?.status === 'denied') return;
+      draft.toolResult(partId, { output: contentText(update.content) || asText(update.rawOutput), isError: update.status === 'failed' });
     }
   }
 }
 
 const MAX_TEXT = 8000;
 const MAX_JSON = 12000;
+const MAX_ARGS = 200000;
 const MAX_PATH = 500;
 const MAX_LOCATIONS = 40;
 const MAX_DIFFS = 10;
@@ -61,6 +106,7 @@ const KNOWN_TOOL_CALL_KEYS = new Set(['toolCallId', 'title', 'kind', 'status', '
 const READ_TARGET_KINDS = new Set(['read', 'search', 'think', 'fetch']);
 const NEW_CONTENT_KEYS = ['newText', 'new_string', 'content', 'patch', 'diff', 'text', 'replacement', 'edits', 'changes'];
 const BINARY_NOTE = 'Binary file, content not shown';
+const NOT_TEXT_NOTE = 'The old or new content is not text, so it cannot be shown.';
 
 function clipText(value, max = MAX_TEXT) {
   if (typeof value !== 'string' || value.length <= max) return { text: value, cut: false };
@@ -333,8 +379,7 @@ const TEXT_BLOCK_KEYS = new Set(['type', 'text']);
 const LOCATION_KEYS = new Set(['path', 'line']);
 
 // Single completeness rule:
-// detail is true iff (a) every received part (title excluded) is forwarded losslessly (exact exception:
-// an arg value strictly equal to a complete shown diff's oldText/newText may be replaced with "shown in the diff"),
+// detail is true iff (a) every received part (title excluded) is forwarded losslessly,
 // AND (b) what is forwarded states an action for the call's kind. Default is false.
 function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
   const raw = toolCall.rawInput !== undefined ? toolCall.rawInput : shownRawInput;
@@ -356,6 +401,8 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
     }
   }
 
+  if (kind !== undefined && kind !== null && typeof kind !== 'string') fail('unknown kind', 'The tool kind was not text.');
+
   // Binary anywhere in the tool call forces detail: false.
   if (hasBinaryDeep(raw) || hasBinaryDeep(toolCall.content) || hasBinaryDeep(toolCall.locations)) {
     fail('binary file', BINARY_NOTE);
@@ -375,6 +422,7 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
         if (!hasOnlyKeys(l, LOCATION_KEYS)) {
           fail('unknown location field', 'A file location contained unshown fields.');
         }
+        if (l.line !== undefined && l.line !== null && !Number.isFinite(l.line)) fail('location line invalid', 'A file location line was not a number.');
         const p = boundPath(l.path);
         if (p.cut) fail('path truncated', 'A file path was too long to show completely.');
         return { path: p.text, ...(Number.isFinite(l.line) ? { line: l.line } : {}) };
@@ -388,7 +436,6 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
   // 2. Content blocks: every block is classified as diff, text, or unknown/dropped.
   let diffs;
   let hasCompleteDiff = false;
-  const completeDiffTexts = new Set();
   const textLines = [];
   if (toolCall.content !== undefined && toolCall.content !== null) {
     if (!Array.isArray(toolCall.content)) {
@@ -421,17 +468,19 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
       if (diffBlocks.length) {
         let budget = diffOptions.maxBytes ?? MAX_DIFF_BYTES;
         diffs = diffBlocks.slice(0, MAX_DIFFS).map(d => {
-          const p = boundPath(d.path || '');
+          if (d.path !== undefined && d.path !== null && typeof d.path !== 'string') fail('diff path invalid', 'A diff file path was not text.');
+        const p = boundPath(textOf(d.path));
           if (p.cut) fail('diff path truncated', 'A diff file path was too long to show completely.');
-          const res = diffHunks(d.oldText, d.newText, { ...diffOptions, maxBytes: Math.max(0, budget) });
+          // ACP allows no oldText (a new file); newText is required.
+          const notText = (d.oldText !== undefined && d.oldText !== null && typeof d.oldText !== 'string') || typeof d.newText !== 'string';
+          const res = notText ? { hunks: [], complete: false, note: NOT_TEXT_NOTE }
+            : diffHunks(d.oldText, d.newText, { ...diffOptions, maxBytes: Math.max(0, budget) });
           const used = res.hunks.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0);
           budget = Math.max(0, budget - used);
           if (!res.complete) {
-            fail(res.note === BINARY_NOTE ? 'binary file' : 'diff truncated', res.note || 'The change could not be shown completely.');
+            fail(res.note === BINARY_NOTE ? 'binary file' : notText ? 'change not shown' : 'diff truncated', res.note || 'The change could not be shown completely.');
           } else if (res.hunks.length > 0) {
             hasCompleteDiff = true;
-            if (typeof d.oldText === 'string') completeDiffTexts.add(d.oldText);
-            if (typeof d.newText === 'string') completeDiffTexts.add(d.newText);
           }
           return { path: p.text, hunks: res.hunks, complete: res.complete, ...(res.note ? { note: res.note } : {}) };
         });
@@ -452,58 +501,23 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
     if (clipped.cut) fail('agent text truncated', 'Agent text was too large to show completely.');
   }
 
-  // 3. rawInput: forwarded losslessly. Only values strictly equal to a complete diff's oldText/newText
-  // may be replaced with "shown in the diff".
+  // 3. rawInput: forwarded whole up to MAX_ARGS characters. The card hides long content behind Review.
   let input;
   const hasRaw = isMeaningfulInput(raw, toolCall.title);
   if (hasRaw) {
-    if (typeof raw === 'string') {
-      if (isBinaryText(raw)) {
-        fail('binary file', BINARY_NOTE);
-      } else if (raw.length > MAX_TEXT && completeDiffTexts.has(raw)) {
-        input = 'shown in the diff';
-        notes.push('shown in the diff');
-      } else {
-        const clipped = clipText(raw, MAX_TEXT);
-        input = clipped.text;
-        if (clipped.cut) fail('arguments truncated', 'The arguments were too large to show completely.');
-      }
-    } else if (raw && typeof raw === 'object') {
-      let serialized = '';
-      let serializable = true;
-      try { serialized = JSON.stringify(raw); } catch { serializable = false; }
-      if (!serializable) {
+    if (typeof raw === 'string' && isBinaryText(raw)) {
+      fail('binary file', BINARY_NOTE);
+    } else {
+      let serialized;
+      try { serialized = typeof raw === 'string' ? raw : JSON.stringify(raw); } catch { /* reported below */ }
+      if (serialized === undefined) {
         fail('arguments unserializable', 'The arguments could not be shown completely.');
-      } else if (serialized.length > MAX_JSON) {
-        let replaced = false;
-        let reduced = raw;
-        if (!Array.isArray(raw) && completeDiffTexts.size > 0) {
-          reduced = {};
-          for (const [k, v] of Object.entries(raw)) {
-            if (typeof v === 'string' && completeDiffTexts.has(v)) {
-              reduced[k] = 'shown in the diff';
-              replaced = true;
-            } else {
-              reduced[k] = v;
-            }
-          }
-        }
-        let reducedStr = serialized;
-        if (replaced) {
-          try { reducedStr = JSON.stringify(reduced); } catch { reducedStr = serialized; }
-        }
-        if (replaced && reducedStr.length <= MAX_JSON) {
-          input = reduced;
-          notes.push('shown in the diff');
-        } else {
-          input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
-          fail('arguments truncated', 'The arguments were too large to show completely.');
-        }
+      } else if (serialized.length > MAX_ARGS) {
+        input = clipText(serialized, MAX_ARGS).text;
+        fail('arguments truncated', 'The arguments were too large to show completely.');
       } else {
         input = raw;
       }
-    } else {
-      input = raw;
     }
   }
 
@@ -670,17 +684,25 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
   const serve = message => {
     if (message.method !== 'session/request_permission' || !(approve || answer)) { write({ id: message.id, error: { code: -32601, message: `Orchestaff does not handle ${message.method}.` } }); return; }
     const { toolCall = {}, options = [] } = message.params || {};
-    const callId = toolCall.toolCallId;
-    const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
-    const mergedCall = mergeToolCall(state.toolCalls?.get(callId), toolCall);
-    const tool = shown?.name || toolName(mergedCall);
+    const id = toolCall.toolCallId;
+    const entry = id === undefined ? undefined : state.toolCalls?.get(id);
+    const mergedCall = mergeToolCall(entry, toolCall);
+    const tool = toolName(mergedCall);
+    const certain = nameIsCertain(entry, toolCall);
+    state.cards ||= new Map();
+    let card = state.cards.get(id);
+    if (!card?.open) {
+      card = { partId: id === undefined ? id : newPartId(draft, id), open: true, askedOnly: true };
+      if (id !== undefined) state.cards.set(id, card);
+    }
+    const callId = card.partId;
     const built = buildInput(mergedCall);
     const optInfo = inspectOptions(options);
-    const choices = permissionChoices(options);
+    const choices = permissionChoices(options).filter(c => certain || c !== 'always');
     const detailNote = [built.detailNote, optInfo.ambiguous ? optInfo.note : null].filter(Boolean).join(' ') || undefined;
     const hasDetail = built.hasDetail && !optInfo.ambiguous;
-    // Keep large diffs out of draft/saved thread: only bounded rawInput (or title) enters draft.tool.
-    draft.tool({ id: callId, name: tool, input: built.input ?? toolCall.title });
+    // Large data stays out of the draft and the saved thread: diffs never enter it, and arguments enter bounded.
+    draft.tool({ id: callId, name: tool, input: draftInput(built.input ?? toolCall.title) });
     draft.setStatus(callId, 'pending');
     // trusted: a tool of a connector the user turned on in Orchestaff, which runs without asking in modes that do not ask.
     const req = approve
@@ -695,10 +717,11 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
           ...(built.truncated ? { truncated: built.truncated } : {}),
           description: toolCall.title,
           choices,
+          ...(certain ? {} : { grant: false }),
           hasDetail,
           ...(detailNote ? { detailNote } : {})
         })
-      : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), auto: true, cancel() {} };
+      : { decision: Promise.resolve(certain && trusted(tool, toolCall) ? 'allow' : answer), auto: true, cancel() {} };
     const { decision, cancel, auto = false } = req;
     asking.set(message.id, cancel);
     decision.then(choice => {
@@ -738,6 +761,8 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
 
   return turn.then(() => null, error => error).then(async error => {
     signal.removeEventListener('abort', stop);
+    state.toolCalls?.clear();
+    state.cards?.clear();
     child.kill('SIGTERM');
     await exited;
     if (signal.aborted) return { stopped: true };

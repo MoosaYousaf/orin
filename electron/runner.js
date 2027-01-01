@@ -890,14 +890,15 @@ class Runner {
   }
   // One approval flow for MCP calls and CLI permission prompts. A tool the user always allowed in this thread passes at once.
   // Returns { decision, cancel, auto? }; cancel denies and removes the request, for example when the CLI withdraws it.
+  // grant: false means that the tool name is not certain, so no stored grant answers for it.
   // An MCP tool is remembered by connector id and revision, not by its display name: two connectors with one name, or a
   // connector edited to run something else, ask again. CLI permission prompts have no connector id and keep the old key.
-  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, detailNote, locations, diffs, contentText, truncated, cwd: protocolCwd, cwdLabel: protocolCwdLabel, noCwd = false, owner: _owner, detail: _detail, endsAt: _endsAt, cwdOutside: _cwdOutside, ...request }) {
+  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, detailNote, locations, diffs, contentText, truncated, cwd: protocolCwd, cwdLabel: protocolCwdLabel, noCwd = false, owner: _owner, detail: _detail, endsAt: _endsAt, cwdOutside: _cwdOutside, grant, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve('deny'), cancel() {} };
     const connection = this.store.thread(threadId).connectionId;
     name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
     const isSignIn = request.kind === 'sign-in';
-    if (!isSignIn && (this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), auto: true, cancel() {} };
+    if (!isSignIn && grant !== false && (this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), auto: true, cancel() {} };
     const baseChoices = isSignIn ? ['allow', 'deny'] : VALID_CHOICES;
     const choices = Array.isArray(requestedChoices) ? baseChoices.filter(c => requestedChoices.includes(c)) : baseChoices;
     const knownTool = Boolean(serverId || (request.tool && !isSignIn));
