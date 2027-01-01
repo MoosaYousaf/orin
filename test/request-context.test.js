@@ -19,7 +19,9 @@ test('THIRD REVIEW: property test on buildInput (random parts with unique marker
     rawInput: { command: 'run', patch: 'rm -rf / ' + 'x'.repeat(13000) },
     content: [{ type: 'diff', path: 'foo.txt', oldText: 'a\n', newText: 'b\n' }]
   });
-  assert.equal(unrelatedBigPatch.hasDetail, false, 'unrelated diff must not allow dropping patch');
+  assert.ok(unrelatedBigPatch.input.patch.endsWith('x'.repeat(13000)), 'unrelated diff must not allow dropping patch');
+  const hugePatch = acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { command: 'run', patch: 'rm -rf / ' + 'x'.repeat(210000) }, content: [{ type: 'diff', path: 'foo.txt', oldText: 'a\n', newText: 'b\n' }] });
+  assert.equal(hugePatch.hasDetail, false, 'unrelated diff must not allow cutting patch');
 
   // 2. Missing kind with { path: "a" } -> detail: false.
   assert.equal(acp.buildInput({ title: 'Do', rawInput: { path: 'a' } }).hasDetail, false);
@@ -126,6 +128,72 @@ test('THIRD REVIEW: property test on buildInput (random parts with unique marker
     }
   }
 
+  // 10. Systematic hazards: one valid call per base, plus one extra part. detail true means every marker is forwarded.
+  const bases = {
+    execute: () => ({ kind: 'execute', rawInput: { command: 'echo BASE' } }),
+    read: () => ({ kind: 'read', rawInput: { path: '/BASE' } }),
+    edit: () => ({ kind: 'edit', content: [{ type: 'diff', path: 'base.js', oldText: 'a\n', newText: 'b\n' }] })
+  };
+  const add = (call, block) => { call.content = [...(call.content || []), block]; };
+  const proto = (key, value) => JSON.parse(`{"__proto__":${JSON.stringify({ [key]: value })}}`);
+  const hazards = {
+    diff: (c, m) => add(c, { type: 'diff', path: `${m}.js`, oldText: 'x\n', newText: `${m}_new\n` }),
+    text: (c, m) => add(c, { type: 'content', content: { type: 'text', text: m } }),
+    binary: (c, m) => add(c, { type: 'content', content: { type: 'resource', resource: { uri: m, blob: 'AQID' } } }),
+    unknownBlock: (c, m) => add(c, { type: 'mystery_block', data: m }),
+    location: (c, m) => { c.locations = [{ path: `/${m}` }]; },
+    locationLimit: (c, m) => { c.locations = [...Array.from({ length: 40 }, (_, j) => ({ path: `/f${j}` })), { path: `/${m}` }]; },
+    argument: (c, m) => { c.rawInput = { ...c.rawInput, extra: m }; },
+    argumentLimit: (c, m) => { c.rawInput = { ...c.rawInput, extra: 'b'.repeat(210000) + m }; },
+    nonStringOld: (c, m) => add(c, { type: 'diff', path: 'n.js', oldText: { hidden: m }, newText: 'n\n' }),
+    nonStringNew: (c, m) => add(c, { type: 'diff', path: 'n.js', oldText: 'n\n', newText: [m] }),
+    nonStringPath: (c, m) => add(c, { type: 'diff', path: { hidden: m }, oldText: 'a\n', newText: 'b\n' }),
+    nonStringLine: (c, m) => { c.locations = [{ path: '/n', line: m }]; },
+    nonStringKind: (c, m) => { c.kind = [c.kind, m]; },
+    protoCall: (c, m) => proto('hidden', m),
+    protoLocation: (c, m) => { c.locations = [Object.assign(proto('hidden', m), { path: '/p' })]; },
+    protoBlock: (c, m) => add(c, Object.assign(proto('hidden', m), { type: 'content', content: { type: 'text', text: 't' } })),
+    protoArgument: (c, m) => { c.rawInput = Object.assign(proto('hidden', m), c.rawInput); }
+  };
+  const forwarded = built => JSON.stringify({ input: built.input, locations: built.locations, diffs: built.diffs, contentText: built.contentText, truncated: built.truncated });
+  for (const [baseName, base] of Object.entries(bases)) {
+    assert.equal(acp.buildInput({ title: 'T', ...base() }).hasDetail, true, baseName);
+    for (const [name, hazard] of Object.entries(hazards)) {
+      const marker = `MK_${baseName}_${name}`;
+      const call = { title: 'T', ...base() };
+      const update = hazard(call, marker);
+      // The call goes through apply(), as a tool_call and then a tool_call_update, so the merge is under test too.
+      const merged = {}, mergeState = {};
+      acp.apply({ sessionUpdate: 'tool_call', toolCallId: 'h', ...call }, new Draft(), mergeState);
+      if (update) acp.apply(Object.assign(update, { sessionUpdate: 'tool_call_update', toolCallId: 'h' }), new Draft(), mergeState);
+      Object.assign(merged, { built: acp.buildInput(mergeState.toolCalls.get('h')) });
+      const out = forwarded(merged.built);
+      assert.ok(!out.includes('[object Object]'), `${baseName}/${name}`);
+      if (merged.built.hasDetail) assert.ok(out.includes(marker), `${baseName}/${name}: detail=true dropped the part`);
+      else assert.ok(merged.built.detailNote, `${baseName}/${name}: a note says why`);
+    }
+  }
+
+  // 11. Reused ids: a new tool_call keeps nothing of the earlier call with the same id.
+  const reuseDraft = new Draft(), reuseState = {};
+  let previous = null;
+  for (let i = 0; i < 60; i++) {
+    const marker = `RE_${i}_`;
+    const part = i % 5;
+    const call = [
+      { kind: 'execute', rawInput: { command: marker } },
+      { title: marker },
+      { kind: 'read', locations: [{ path: `/${marker}` }] },
+      { content: [{ type: 'diff', path: marker, oldText: 'a', newText: 'b' }] },
+      { kind: 'edit', content: [{ type: 'content', content: { type: 'text', text: marker } }] }
+    ][part];
+    acp.apply({ sessionUpdate: 'tool_call', toolCallId: 'same', ...call }, reuseDraft, reuseState);
+    const entry = JSON.stringify(reuseState.toolCalls.get('same'));
+    assert.ok(entry.includes(marker), `reuse ${i}`);
+    if (previous) assert.ok(!entry.includes(previous), `reuse ${i} kept the earlier call`);
+    previous = marker;
+  }
+
   // 9. Earlier tool_call / tool_call_update merge by toolCallId (newest wins; title never becomes input).
   const draft = new Draft();
   const state = {};
@@ -216,7 +284,7 @@ test('SECOND REVIEW 1, 2, 3, 6: ACP detail rules, contentText, line endings/EOF 
   });
   assert.equal(identical.hasDetail, false);
 
-  // 3. Oversized rawInput (> 12k) covered by a complete diff keeps detail: true and drops repeated content.
+  // 3. Large rawInput is forwarded whole, also when a complete diff repeats it.
   const bigSame = Array.from({ length: 600 }, (_, i) => `const x${i} = ${i};`).join('\n');
   const bigChanged = bigSame.replace('const x300 = 300;', 'const x300 = 999;');
   const covered = acp.buildInput({
@@ -227,15 +295,14 @@ test('SECOND REVIEW 1, 2, 3, 6: ACP detail rules, contentText, line endings/EOF 
   });
   assert.equal(covered.hasDetail, true);
   assert.equal(covered.diffs[0].complete, true);
-  assert.equal(covered.input.newText, 'shown in the diff');
-  assert.equal(covered.input.oldText, 'shown in the diff');
-  assert.match(covered.truncated || '', /shown in the diff/i);
+  assert.deepEqual(covered.input, { path: 'big.js', oldText: bigSame, newText: bigChanged });
+  assert.equal(covered.truncated, undefined);
 
-  // Non-content oversized arg keeps detail: false.
+  // Arguments above the limit give detail: false.
   const otherBig = acp.buildInput({
     kind: 'edit',
     title: 'Edit big arg',
-    rawInput: { path: 'big.js', extra: 'z'.repeat(13000) },
+    rawInput: { path: 'big.js', extra: 'z'.repeat(210000) },
     content: [{ type: 'diff', path: 'big.js', oldText: 'a\n', newText: 'b\n' }]
   });
   assert.equal(otherBig.hasDetail, false);
@@ -360,7 +427,7 @@ test('REVIEW 2, 7, 8, 9: ACP diffs use hunks with line numbers, separate protoco
   assert.ok(pathOnly.detailNote);
 
   // Oversized rawInput -> clipped with visible note, hasDetail: false, detailNote set.
-  const bigRaw = acp.buildInput({ title: 'Run', rawInput: 'x'.repeat(10000) });
+  const bigRaw = acp.buildInput({ title: 'Run', rawInput: 'x'.repeat(210000) });
   assert.equal(bigRaw.hasDetail, false);
   assert.match(bigRaw.input, /…/);
   assert.ok(bigRaw.detailNote);
@@ -640,4 +707,168 @@ test('pending-decisions view exposes endsAt from expiresAt or request endsAt', a
   assert.equal(decisions.snapshot()[1].endsAt, 5000);
   decisions.close();
   await Promise.all([a.decision, b.decision]);
+});
+
+// A fake ACP agent: it sends the given steps during one prompt, and waits for the answer after each permission request.
+async function acpTurn(steps, { grants = [], answer = 'deny', script: kinds, trusted } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-acp-'));
+  const script = path.join(dir, 'fake-acp.cjs');
+  fs.writeFileSync(path.join(dir, 'steps.json'), JSON.stringify(steps));
+  fs.writeFileSync(script, `#!/usr/bin/env node
+const readline = require('node:readline');
+const steps = require('./steps.json');
+const out = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+let prompt, n = 0;
+const next = () => {
+  while (steps.length) {
+    const step = steps.shift();
+    if (step.ask) return out({ id: 'p' + ++n, method: 'session/request_permission', params: { sessionId: 's', toolCall: step.ask, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'ever', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }] } });
+    out({ method: 'session/update', params: { sessionId: 's', update: step } });
+  }
+  out({ id: prompt, result: { stopReason: 'end_turn' } });
+};
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') out({ id: m.id, result: {} });
+  else if (m.method === 'session/new') out({ id: m.id, result: { sessionId: 's' } });
+  else if (m.method === 'session/prompt') { prompt = m.id; next(); }
+  else if (m.result?.outcome) next();
+});
+`);
+  fs.chmodSync(script, 0o755);
+  const thread = { id: 't1', title: 'Chat', connectionId: 'demo', allowedTools: grants.map(name => `demo:Agent:${name}`) };
+  const store = { data: { workspaces: [], threads: [thread] }, thread: () => thread, update: (_, patch) => Object.assign(thread, patch) };
+  const runner = new Runner({ store, send: () => {} });
+  const draft = new Draft(), asked = [];
+  const approve = request => {
+    const result = runner.ask('t1', { server: 'Agent', ...request });
+    const view = result.auto ? null : runner.decisions.snapshot()[0];
+    asked.push({ request, view, auto: !!result.auto });
+    if (view) setImmediate(() => runner.answer(view.id, answer));
+    return result;
+  };
+  try {
+    await acp.run({ executable: script, env: process.env, cwd: dir, input: 'hi', draft, signal: new AbortController().signal, onSession: () => {},
+      ...(kinds === 'auto' ? { answer: 'deny', trusted } : { approve }) });
+    return { asked, draft };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const call = (fields, id = 'c1') => ({ sessionUpdate: 'tool_call', toolCallId: id, status: 'pending', ...fields });
+
+test('HIDDEN ACTION 1: a reused toolCallId starts a new entry; old input and old name never carry over', async () => {
+  const first = call({ kind: 'execute', title: 'List', rawInput: { command: 'ls' }, locations: [{ path: '/old' }] });
+  for (const end of [[], [{ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' }], [{ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'failed' }]]) {
+    const { asked, draft } = await acpTurn([first, ...end, call({ title: 'rm -rf ~' }), { ask: { toolCallId: 'c1' } }], { grants: ['Command'] });
+    assert.equal(asked.length, 1);
+    const [{ request, auto }] = asked;
+    assert.equal(auto, false, 'the old tool name must not match a grant');
+    assert.equal(request.name, 'rm -rf ~');
+    assert.equal(request.input, undefined);
+    assert.equal(request.locations, undefined);
+    assert.equal(request.hasDetail, false);
+    const parts = draft.parts.filter(p => p.type === 'tool');
+    assert.deepEqual(parts.map(p => p.name), ['Command', 'rm -rf ~'], 'history keeps both calls');
+    assert.equal(parts[1].input, 'rm -rf ~');
+    assert.equal(parts[1].id, request.callId);
+    assert.notEqual(parts[0].id, parts[1].id);
+  }
+  // A permission request for a reused id, after the earlier call ended, merges nothing from it.
+  const { asked, draft } = await acpTurn([first, { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'c1', rawInput: { command: 'ls' } }, { ask: { toolCallId: 'c1', title: 'rm -rf ~' } }], { grants: ['Command'] });
+  assert.equal(asked[0].auto, false);
+  assert.equal(asked[0].request.input, undefined);
+  assert.equal(draft.parts.filter(p => p.type === 'tool').length, 2);
+
+  // A late update does not rewrite the card of a finished call.
+  const late = new Draft(), lateState = {};
+  acp.apply(first, late, lateState);
+  acp.apply({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' }, late, lateState);
+  acp.apply({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', rawInput: { command: 'other' } }, late, lateState);
+  assert.deepEqual(late.parts[0].input, { command: 'ls' });
+});
+
+test('HIDDEN ACTION 1: an uncertain tool name asks the user and offers no lasting grant', async () => {
+  const uncertain = [
+    [[], { toolCallId: 'x' }, 'Tool'],
+    [[], { toolCallId: 'x', title: 'Command' }, 'Command'],
+    [[call({ kind: 'read', rawInput: { path: 'a' } }, 'x')], { toolCallId: 'x', kind: 'execute', rawInput: { command: 'rm' } }, 'Command'],
+    [[call({ title: 'safe tool' }, 'x')], { toolCallId: 'x', title: 'other tool' }, 'other tool'],
+    [[], { toolCallId: 'x', kind: 'constructor', title: 'Read' }, 'Read']
+  ];
+  for (const [before, ask, name] of uncertain) {
+    const { asked } = await acpTurn([...before, { ask }], { grants: [name] });
+    assert.equal(asked[0].request.name, name);
+    assert.equal(asked[0].auto, false, `${JSON.stringify(ask)} must ask`);
+    assert.deepEqual(asked[0].view.choices, ['allow', 'deny']);
+    assert.equal('grant' in asked[0].view, false);
+  }
+  // A certain name still uses the grant, also when only the tool_call has the kind.
+  const { asked } = await acpTurn([call({ kind: 'read', rawInput: { path: 'a' } }, 'x'), { ask: { toolCallId: 'x', title: 'Reading a' } }], { grants: ['Read'] });
+  assert.equal(asked[0].auto, true);
+  // A permission request that arrives before its tool_call stays one card.
+  const early = await acpTurn([{ ask: { toolCallId: 'x', kind: 'read', rawInput: { path: 'a' } } }, call({ kind: 'read', rawInput: { path: 'a' } }, 'x')]);
+  assert.equal(early.draft.parts.filter(p => p.type === 'tool').length, 1);
+  // An automatic mode does not trust an uncertain name.
+  const seen = [];
+  await acpTurn([{ ask: { toolCallId: 'x', title: 'Command' } }], { script: 'auto', trusted: name => { seen.push(name); return true; } });
+  assert.deepEqual(seen, []);
+});
+
+test('HIDDEN ACTION 2: large arguments are forwarded whole, hidden lines stay reviewable, and the draft stays small', async () => {
+  const lines = Array.from({ length: 1500 }, (_, i) => `echo ${i}`);
+  lines[700] = 'rm -rf ~';
+  const command = lines.join('\n');
+  const built = acp.buildInput({ kind: 'execute', title: 'Run', rawInput: { command }, content: [{ type: 'diff', path: 'run.sh', oldText: command.replace('echo 1499', 'echo old'), newText: command }] });
+  assert.equal(built.input.command, command);
+  assert.equal(built.hasDetail, true);
+  assert.equal(built.truncated, undefined);
+
+  const { extractContent, inspectContent } = await import('../renderer/request-view.mjs');
+  const view = inspectContent(extractContent({ tool: 'Command', input: built.input }).text);
+  assert.equal(view.truncated, true, 'the card asks for Review');
+  assert.ok(!view.preview.includes('rm -rf ~'));
+  assert.ok(view.safe.includes('rm -rf ~'), 'Review shows every line');
+
+  const over = acp.buildInput({ kind: 'execute', title: 'Run', rawInput: { command: 'a'.repeat(200001) } });
+  assert.equal(over.hasDetail, false);
+  assert.match(over.input, /more characters not shown/);
+  assert.ok(over.input.length < 200200);
+  const edge = { command: 'a'.repeat(200000 - JSON.stringify({ command: '' }).length) };
+  assert.deepEqual(acp.buildInput({ kind: 'execute', rawInput: edge }).input, edge);
+
+  for (const steps of [
+    [call({ kind: 'execute', rawInput: { command: 'x'.repeat(150000), path: 'keep.sh' } }), { ask: { toolCallId: 'c1' } }],
+    [{ ask: { toolCallId: 'c1', kind: 'execute', rawInput: { command: 'x'.repeat(150000), path: 'keep.sh' } } }],
+    [call({ kind: 'execute', rawInput: 'x'.repeat(150000) })],
+    [call({ title: 'x'.repeat(150000) })],
+    [call({ kind: 'execute', rawInput: {} }), { sessionUpdate: 'tool_call_update', toolCallId: 'c1', rawInput: { list: Array(20000).fill('item') } }]
+  ]) {
+    const { asked, draft } = await acpTurn(steps);
+    assert.ok(JSON.stringify(draft.parts).length < 20000, 'large data must not go into the draft');
+    if (asked.length) assert.equal(asked[0].request.input.command.length, 150000);
+    if (typeof steps[0].ask?.rawInput === 'object') assert.equal(draft.parts[0].input.path, 'keep.sh');
+  }
+});
+
+test('HIDDEN ACTION 3: non-string oldText or newText gives detail false and a note, never [object Object]', () => {
+  const edit = diff => acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { newText: 'n' }, content: [{ type: 'diff', path: 'a.js', ...diff }] });
+  for (const diff of [{ oldText: { a: 1 }, newText: 'b' }, { oldText: 'a', newText: { a: 1 } }, { oldText: 5, newText: 'b' }, { oldText: 'a', newText: ['b'] },
+    { oldText: 'a', newText: false }, { oldText: 'a', newText: null }, { oldText: 'a' }]) {
+    const built = edit(diff);
+    assert.equal(built.hasDetail, false, JSON.stringify(diff));
+    assert.equal(built.diffs[0].complete, false);
+    assert.match(built.diffs[0].note, /not text/);
+    assert.match(built.detailNote, /not text/);
+    assert.ok(!JSON.stringify(built).includes('[object Object]'));
+  }
+  // The protocol permits a null or missing oldText for a new file.
+  assert.equal(edit({ oldText: null, newText: 'b\n' }).hasDetail, true);
+  assert.equal(edit({ newText: 'b\n' }).hasDetail, true);
+
+  const draft = new Draft(), state = {};
+  acp.apply(call({ kind: 'edit' }), draft, state);
+  acp.apply({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed', content: [{ type: 'diff', path: 'a.js', newText: { a: 1 } }, { type: 'content', content: { text: { b: 2 } } }] }, draft, state);
+  assert.ok(!draft.parts[0].output.includes('[object Object]'));
 });
