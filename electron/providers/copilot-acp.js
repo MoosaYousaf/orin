@@ -11,6 +11,14 @@ const toolName = call => KINDS[call.kind] || call.title || 'Tool';
 const contentText = list => (list || []).map(c => (c.type === 'content' ? (c.content?.text ?? '') : c.type === 'diff' ? `${c.path}\n${c.newText ?? ''}` : '')).filter(Boolean).join('\n');
 const asText = value => (typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value));
 
+function mergeToolCall(prev = {}, next = {}) {
+  const merged = { ...prev };
+  for (const [k, v] of Object.entries(next)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  return merged;
+}
+
 // Applies one session/update to the draft. Copilot sends notices ("Info: …") as whole message chunks with no
 // marker, so each notice gets its own paragraph; state.notice is true while the last text was a notice.
 function apply(update, draft, state = {}) {
@@ -25,6 +33,11 @@ function apply(update, draft, state = {}) {
   else if (kind === 'tool_call' || kind === 'tool_call_update') {
     const id = update.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === id);
+    if (id !== undefined) {
+      state.toolCalls ||= new Map();
+      const { sessionUpdate: _su, ...fields } = update;
+      state.toolCalls.set(id, mergeToolCall(state.toolCalls.get(id), fields));
+    }
     if (!shown && kind === 'tool_call') draft.tool({ id, name: toolName(update), input: update.rawInput ?? update.title });
     else if (shown && update.rawInput !== undefined) draft.tool({ id, input: update.rawInput });
     if (update.status === 'completed' || update.status === 'failed') {
@@ -34,10 +47,549 @@ function apply(update, draft, state = {}) {
   }
 }
 
-// The chosen option of a permission request. Orchestaff keeps "always" itself, so only the once options are used.
-function choose(options, answer) {
-  const order = answer === 'deny' ? ['reject_once', 'reject_always'] : ['allow_once', 'allow_always'];
-  const option = order.map(kind => options.find(o => o.kind === kind)).find(Boolean);
+const MAX_TEXT = 8000;
+const MAX_JSON = 12000;
+const MAX_PATH = 500;
+const MAX_LOCATIONS = 40;
+const MAX_DIFFS = 10;
+const MAX_DIFF_BYTES = 16000;
+const MAX_DIFF_LINES = 400;
+const MAX_DIFF_MS = 50;
+const MAX_DIFF_CELLS = 250000;
+const KNOWN_OPTION_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'reject_always']);
+const KNOWN_TOOL_CALL_KEYS = new Set(['toolCallId', 'title', 'kind', 'status', 'rawInput', 'content', 'locations', 'rawOutput']);
+const READ_TARGET_KINDS = new Set(['read', 'search', 'think', 'fetch']);
+const NEW_CONTENT_KEYS = ['newText', 'new_string', 'content', 'patch', 'diff', 'text', 'replacement', 'edits', 'changes'];
+const BINARY_NOTE = 'Binary file, content not shown';
+
+function clipText(value, max = MAX_TEXT) {
+  if (typeof value !== 'string' || value.length <= max) return { text: value, cut: false };
+  return { text: `${value.slice(0, max)}\n… (${value.length - max} more characters not shown)`, cut: true };
+}
+
+function isBinaryText(value) {
+  return typeof value === 'string' && value.includes('\u0000');
+}
+
+// Detects binary text, blob resources, or media blocks at any nesting depth.
+function hasBinaryDeep(value, seen = new WeakSet()) {
+  if (typeof value === 'string') return value.includes('\u0000');
+  if (!value || typeof value !== 'object') return false;
+  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some(item => hasBinaryDeep(item, seen));
+  if ('blob' in value && value.blob != null) return true;
+  if (value.type === 'image' || value.type === 'audio') return true;
+  if (typeof value.mimeType === 'string' && !/^text\/|json|xml|javascript|typescript/i.test(value.mimeType) && ('data' in value || 'blob' in value)) return true;
+  return Object.values(value).some(v => hasBinaryDeep(v, seen));
+}
+
+function lineEndingStats(text) {
+  if (typeof text !== 'string') return null;
+  const crlf = (text.match(/\r\n/g) || []).length;
+  const noCrlf = text.replace(/\r\n/g, '');
+  const lf = (noCrlf.match(/\n/g) || []).length;
+  const cr = (noCrlf.match(/\r/g) || []).length;
+  const trailingNewline = text.length > 0 && /\r?\n$/.test(text);
+  return { crlf, lf, cr, trailingNewline };
+}
+
+function lineEndingSeq(text) {
+  return [...String(text).matchAll(/\r\n|\n|\r/g)].map(m => m[0]);
+}
+
+function lineEndingNotes(oldText, newText) {
+  const o = lineEndingStats(oldText);
+  const n = lineEndingStats(newText);
+  if (!o || !n) return [];
+  const notes = [];
+  if (o.crlf !== n.crlf || o.lf !== n.lf || o.cr !== n.cr) {
+    if (o.crlf === 0 && o.lf > 0 && n.crlf > 0 && n.lf === 0) {
+      notes.push(`Line endings change: LF to CRLF in ${n.crlf} ${n.crlf === 1 ? 'line' : 'lines'}`);
+    } else if (o.lf === 0 && o.crlf > 0 && n.lf > 0 && n.crlf === 0) {
+      notes.push(`Line endings change: CRLF to LF in ${n.lf} ${n.lf === 1 ? 'line' : 'lines'}`);
+    } else {
+      const parts = [];
+      if (o.crlf !== n.crlf) parts.push(`CRLF ${o.crlf}→${n.crlf}`);
+      if (o.lf !== n.lf) parts.push(`LF ${o.lf}→${n.lf}`);
+      if (o.cr !== n.cr) parts.push(`CR ${o.cr}→${n.cr}`);
+      notes.push(`Line endings change: ${parts.join(', ')}`);
+    }
+  } else {
+    const os = lineEndingSeq(oldText);
+    const ns = lineEndingSeq(newText);
+    if (os.length === ns.length && os.some((e, i) => e !== ns[i])) {
+      notes.push('Line endings change (mixed)');
+    }
+  }
+  if (o.trailingNewline !== n.trailingNewline) {
+    notes.push(n.trailingNewline ? 'Newline added at end of file' : 'No newline at end of file');
+  }
+  return notes;
+}
+
+function splitLines(text) {
+  if (!text) return [];
+  const lines = String(text).split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
+// Computes unified diff hunks with context lines and 1-based line numbers under strict time and size bounds.
+function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, maxLines = MAX_DIFF_LINES, maxMs = MAX_DIFF_MS, maxCells = MAX_DIFF_CELLS, now = Date.now } = {}) {
+  if (isBinaryText(oldText) || isBinaryText(newText)) {
+    return { hunks: [], complete: false, note: BINARY_NOTE };
+  }
+  const started = now();
+  const metaNotes = lineEndingNotes(oldText, newText);
+  const metaNote = metaNotes.length ? metaNotes.join('; ') : null;
+  const a = oldText === undefined ? [] : splitLines(oldText);
+  const b = newText === undefined ? [] : splitLines(newText);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  const aMid = a.slice(prefix, a.length - suffix);
+  const bMid = b.slice(prefix, b.length - suffix);
+  if (!aMid.length && !bMid.length) {
+    if (metaNote) return { hunks: [`\\ ${metaNote}`], complete: true, note: metaNote };
+    return { hunks: [], complete: true, note: null };
+  }
+
+  // Build ops within the changed middle region.
+  const ops = [];
+  if (aMid.length * bMid.length <= maxCells) {
+    const m = aMid.length, n = bMid.length;
+    const width = n + 1;
+    const dp = new Int32Array((m + 1) * width);
+    for (let i = m - 1; i >= 0; i--) {
+      if ((i & 31) === 0 && now() - started > maxMs) {
+        return { hunks: [], complete: false, note: 'Diff calculation exceeded the time limit.' };
+      }
+      const row = i * width;
+      const next = (i + 1) * width;
+      for (let j = n - 1; j >= 0; j--) {
+        dp[row + j] = aMid[i] === bMid[j] ? dp[next + j + 1] + 1 : Math.max(dp[next + j], dp[row + j + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < m && j < n) {
+      if (aMid[i] === bMid[j]) { ops.push({ type: ' ', line: aMid[i], oa: prefix + i, nb: prefix + j }); i++; j++; }
+      else if (dp[(i + 1) * width + j] >= dp[i * width + j + 1]) { ops.push({ type: '-', line: aMid[i], oa: prefix + i, nb: prefix + j }); i++; }
+      else { ops.push({ type: '+', line: bMid[j], oa: prefix + i, nb: prefix + j }); j++; }
+    }
+    while (i < m) { ops.push({ type: '-', line: aMid[i], oa: prefix + i, nb: prefix + j }); i++; }
+    while (j < n) { ops.push({ type: '+', line: bMid[j], oa: prefix + i, nb: prefix + j }); j++; }
+  } else {
+    // Fallback when middle edit is too large for full LCS: show removed and added middle lines directly (bounded below).
+    for (let i = 0; i < aMid.length && ops.length < maxLines + 1; i++) ops.push({ type: '-', line: aMid[i], oa: prefix + i, nb: prefix });
+    for (let j = 0; j < bMid.length && ops.length < maxLines + 1; j++) ops.push({ type: '+', line: bMid[j], oa: prefix + aMid.length, nb: prefix + j });
+    if (aMid.length + bMid.length > maxLines) {
+      const hunks = [`@@ -${prefix + 1},${aMid.length} +${prefix + 1},${bMid.length} @@`];
+      let bytes = Buffer.byteLength(hunks[0], 'utf8');
+      for (const op of ops) {
+        const entry = op.type + op.line;
+        const size = Buffer.byteLength(entry, 'utf8') + 1;
+        if (hunks.length >= maxLines || bytes + size > maxBytes) break;
+        hunks.push(entry);
+        bytes += size;
+      }
+      return { hunks, complete: false, note: 'The change is too large to show completely.' };
+    }
+  }
+
+  // Group changed indices into unified hunks with context lines.
+  const changed = [];
+  for (let k = 0; k < ops.length; k++) if (ops[k].type !== ' ') changed.push(k);
+  const ranges = [];
+  for (const idx of changed) {
+    const start = Math.max(0, idx - context);
+    const end = Math.min(ops.length - 1, idx + context);
+    if (ranges.length && start <= ranges[ranges.length - 1][1] + 1) ranges[ranges.length - 1][1] = end;
+    else ranges.push([start, end]);
+  }
+
+  const hunks = [];
+  let bytes = 0;
+  let complete = true;
+  let note = null;
+  const pushLine = line => {
+    const size = Buffer.byteLength(line, 'utf8') + 1;
+    if (hunks.length >= maxLines || bytes + size > maxBytes) {
+      complete = false;
+      note = 'The change is too large to show completely.';
+      return false;
+    }
+    hunks.push(line);
+    bytes += size;
+    return true;
+  };
+
+  for (const [rStart, rEnd] of ranges) {
+    // Include outer file context before/after the middle region when adjacent.
+    const preStart = rStart === 0 ? Math.max(0, prefix - context) : prefix + rStart;
+    const preCount = rStart === 0 ? prefix - preStart : 0;
+    const postEnd = rEnd === ops.length - 1 ? Math.min(a.length, a.length - suffix + context) : a.length - suffix;
+    const postCount = rEnd === ops.length - 1 ? Math.max(0, postEnd - (a.length - suffix)) : 0;
+
+    let oldCount = preCount + postCount;
+    let newCount = preCount + postCount;
+    for (let k = rStart; k <= rEnd; k++) {
+      if (ops[k].type !== '+') oldCount++;
+      if (ops[k].type !== '-') newCount++;
+    }
+    const oldStart = oldCount === 0 ? 0 : (rStart === 0 ? preStart + 1 : ops[rStart].oa + 1);
+    const newStart = newCount === 0 ? 0 : (rStart === 0 ? preStart + 1 : ops[rStart].nb + 1);
+    if (!pushLine(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`)) break;
+    if (rStart === 0) {
+      for (let p = preStart; p < prefix; p++) if (!pushLine(' ' + a[p])) break;
+      if (!complete) break;
+    }
+    for (let k = rStart; k <= rEnd; k++) if (!pushLine(ops[k].type + ops[k].line)) break;
+    if (!complete) break;
+    if (rEnd === ops.length - 1) {
+      const tailStart = a.length - suffix;
+      for (let p = 0; p < postCount; p++) if (!pushLine(' ' + a[tailStart + p])) break;
+      if (!complete) break;
+    }
+  }
+  if (metaNote && complete) pushLine(`\\ ${metaNote}`);
+  return { hunks, complete, note: note || metaNote };
+}
+
+function boundPath(value) {
+  return clipText(String(value ?? ''), MAX_PATH);
+}
+
+function hasCommand(raw, title) {
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    return !!t && !(typeof title === 'string' && t === title.trim());
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  for (const key of ['command', 'cmd']) {
+    const v = raw[key];
+    if (typeof v === 'string' && v.trim()) return true;
+    if (Array.isArray(v) && v.length > 0) return true;
+  }
+  return false;
+}
+
+function hasNewContent(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  for (const key of NEW_CONTENT_KEYS) {
+    const v = raw[key];
+    if (typeof v === 'string' && v.length > 0) return true;
+    if (Array.isArray(v) && v.length > 0) return true;
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0) return true;
+  }
+  return false;
+}
+
+function isMeaningfulInput(value, title) {
+  if (value === undefined || value === null || value === '') return false;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return !!trimmed && !(typeof title === 'string' && trimmed === title.trim());
+  }
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+function hasNonEmptyString(obj, keys) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  return keys.some(k => typeof obj[k] === 'string' && obj[k].trim().length > 0);
+}
+
+function hasPathArg(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (hasNonEmptyString(raw, ['path', 'file_path', 'file', 'filePath', 'target'])) return true;
+  return Array.isArray(raw.paths) && raw.paths.some(p => typeof p === 'string' && p.trim().length > 0);
+}
+
+function hasMovePaths(raw, locations) {
+  const hasFrom = raw && typeof raw === 'object' && !Array.isArray(raw) && hasNonEmptyString(raw, ['from', 'oldPath', 'old_path', 'source', 'src', 'path', 'file_path', 'file']);
+  const hasTo = raw && typeof raw === 'object' && !Array.isArray(raw) && hasNonEmptyString(raw, ['to', 'newPath', 'new_path', 'destination', 'dest', 'dst', 'target']);
+  if (hasFrom && hasTo) return true;
+  return Array.isArray(locations) && locations.length >= 2;
+}
+
+function hasTarget(raw, locations) {
+  if (Array.isArray(locations) && locations.some(l => typeof l?.path === 'string' && l.path.trim().length > 0)) return true;
+  if (typeof raw === 'string') return raw.trim().length > 0;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (hasPathArg(raw)) return true;
+  return hasNonEmptyString(raw, ['query', 'pattern', 'search', 'url', 'uri', 'topic', 'prompt', 'thought', 'question']);
+}
+
+function hasOnlyKeys(obj, allowed) {
+  return Object.entries(obj).every(([k, v]) => v === undefined || allowed.has(k));
+}
+
+const DIFF_KEYS = new Set(['type', 'path', 'oldText', 'newText']);
+const CONTENT_WRAPPER_KEYS = new Set(['type', 'content']);
+const TEXT_BLOCK_KEYS = new Set(['type', 'text']);
+const LOCATION_KEYS = new Set(['path', 'line']);
+
+// Single completeness rule:
+// detail is true iff (a) every received part (title excluded) is forwarded losslessly (exact exception:
+// an arg value strictly equal to a complete shown diff's oldText/newText may be replaced with "shown in the diff"),
+// AND (b) what is forwarded states an action for the call's kind. Default is false.
+function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
+  const raw = toolCall.rawInput !== undefined ? toolCall.rawInput : shownRawInput;
+  const kind = toolCall.kind;
+
+  const notes = [];
+  const detailNotes = [];
+  let lossless = true;
+  const fail = (note, detailNote = note) => {
+    lossless = false;
+    if (note) notes.push(note);
+    if (detailNote) detailNotes.push(detailNote);
+  };
+
+  // Unknown top-level fields on the tool call cannot be shown losslessly.
+  for (const [k, v] of Object.entries(toolCall)) {
+    if (v !== undefined && !KNOWN_TOOL_CALL_KEYS.has(k)) {
+      fail('unknown field', `Tool call contained unshown field "${k}".`);
+    }
+  }
+
+  // Binary anywhere in the tool call forces detail: false.
+  if (hasBinaryDeep(raw) || hasBinaryDeep(toolCall.content) || hasBinaryDeep(toolCall.locations)) {
+    fail('binary file', BINARY_NOTE);
+  }
+
+  // 1. Locations (forwarded whole or losslessly rejected).
+  let locations;
+  if (toolCall.locations !== undefined && toolCall.locations !== null) {
+    if (!Array.isArray(toolCall.locations)) {
+      fail('locations invalid', 'Unrecognized locations format.');
+    } else if (toolCall.locations.length) {
+      locations = toolCall.locations.slice(0, MAX_LOCATIONS).map(l => {
+        if (!l || typeof l !== 'object' || typeof l.path !== 'string' || !l.path) {
+          fail('location invalid', 'A file location was missing its path.');
+          return { path: '' };
+        }
+        if (!hasOnlyKeys(l, LOCATION_KEYS)) {
+          fail('unknown location field', 'A file location contained unshown fields.');
+        }
+        const p = boundPath(l.path);
+        if (p.cut) fail('path truncated', 'A file path was too long to show completely.');
+        return { path: p.text, ...(Number.isFinite(l.line) ? { line: l.line } : {}) };
+      });
+      if (toolCall.locations.length > MAX_LOCATIONS) {
+        fail(`${toolCall.locations.length - MAX_LOCATIONS} more locations not shown`, 'Not all file locations could be shown.');
+      }
+    }
+  }
+
+  // 2. Content blocks: every block is classified as diff, text, or unknown/dropped.
+  let diffs;
+  let hasCompleteDiff = false;
+  const completeDiffTexts = new Set();
+  const textLines = [];
+  if (toolCall.content !== undefined && toolCall.content !== null) {
+    if (!Array.isArray(toolCall.content)) {
+      fail('content invalid', 'Unrecognized content format.');
+    } else {
+      const diffBlocks = [];
+      for (const block of toolCall.content) {
+        if (!block || typeof block !== 'object') {
+          fail('unknown block', 'A tool call content block could not be shown.');
+          continue;
+        }
+        if (block.type === 'diff') {
+          if (!hasOnlyKeys(block, DIFF_KEYS)) fail('unknown diff field', 'A diff block contained unshown fields.');
+          diffBlocks.push(block);
+        } else if (block.type === 'content' && block.content?.type === 'text' && typeof block.content.text === 'string') {
+          if (!hasOnlyKeys(block, CONTENT_WRAPPER_KEYS) || !hasOnlyKeys(block.content, TEXT_BLOCK_KEYS)) {
+            fail('unknown text block field', 'A text block contained unshown fields.');
+          }
+          textLines.push(block.content.text);
+        } else if (block.type === 'text' && typeof block.text === 'string') {
+          if (!hasOnlyKeys(block, TEXT_BLOCK_KEYS)) {
+            fail('unknown text block field', 'A text block contained unshown fields.');
+          }
+          textLines.push(block.text);
+        } else {
+          if (hasBinaryDeep(block)) fail('binary file', BINARY_NOTE);
+          else fail('unknown block', 'A tool call content block could not be shown completely.');
+        }
+      }
+      if (diffBlocks.length) {
+        let budget = diffOptions.maxBytes ?? MAX_DIFF_BYTES;
+        diffs = diffBlocks.slice(0, MAX_DIFFS).map(d => {
+          const p = boundPath(d.path || '');
+          if (p.cut) fail('diff path truncated', 'A diff file path was too long to show completely.');
+          const res = diffHunks(d.oldText, d.newText, { ...diffOptions, maxBytes: Math.max(0, budget) });
+          const used = res.hunks.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0);
+          budget = Math.max(0, budget - used);
+          if (!res.complete) {
+            fail(res.note === BINARY_NOTE ? 'binary file' : 'diff truncated', res.note || 'The change could not be shown completely.');
+          } else if (res.hunks.length > 0) {
+            hasCompleteDiff = true;
+            if (typeof d.oldText === 'string') completeDiffTexts.add(d.oldText);
+            if (typeof d.newText === 'string') completeDiffTexts.add(d.newText);
+          }
+          return { path: p.text, hunks: res.hunks, complete: res.complete, ...(res.note ? { note: res.note } : {}) };
+        });
+        if (diffBlocks.length > MAX_DIFFS) {
+          fail(`${diffBlocks.length - MAX_DIFFS} more diffs not shown`, 'Not all file diffs could be shown.');
+        }
+      }
+    }
+  }
+
+  // Text blocks are always forwarded in contentText.
+  let contentText;
+  if (textLines.length) {
+    const joined = textLines.join('\n');
+    if (isBinaryText(joined)) fail('binary file', BINARY_NOTE);
+    const clipped = clipText(joined, MAX_TEXT);
+    contentText = `Text from agent:\n${clipped.text}`;
+    if (clipped.cut) fail('agent text truncated', 'Agent text was too large to show completely.');
+  }
+
+  // 3. rawInput: forwarded losslessly. Only values strictly equal to a complete diff's oldText/newText
+  // may be replaced with "shown in the diff".
+  let input;
+  const hasRaw = isMeaningfulInput(raw, toolCall.title);
+  if (hasRaw) {
+    if (typeof raw === 'string') {
+      if (isBinaryText(raw)) {
+        fail('binary file', BINARY_NOTE);
+      } else if (raw.length > MAX_TEXT && completeDiffTexts.has(raw)) {
+        input = 'shown in the diff';
+        notes.push('shown in the diff');
+      } else {
+        const clipped = clipText(raw, MAX_TEXT);
+        input = clipped.text;
+        if (clipped.cut) fail('arguments truncated', 'The arguments were too large to show completely.');
+      }
+    } else if (raw && typeof raw === 'object') {
+      let serialized = '';
+      let serializable = true;
+      try { serialized = JSON.stringify(raw); } catch { serializable = false; }
+      if (!serializable) {
+        fail('arguments unserializable', 'The arguments could not be shown completely.');
+      } else if (serialized.length > MAX_JSON) {
+        let replaced = false;
+        let reduced = raw;
+        if (!Array.isArray(raw) && completeDiffTexts.size > 0) {
+          reduced = {};
+          for (const [k, v] of Object.entries(raw)) {
+            if (typeof v === 'string' && completeDiffTexts.has(v)) {
+              reduced[k] = 'shown in the diff';
+              replaced = true;
+            } else {
+              reduced[k] = v;
+            }
+          }
+        }
+        let reducedStr = serialized;
+        if (replaced) {
+          try { reducedStr = JSON.stringify(reduced); } catch { reducedStr = serialized; }
+        }
+        if (replaced && reducedStr.length <= MAX_JSON) {
+          input = reduced;
+          notes.push('shown in the diff');
+        } else {
+          input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
+          fail('arguments truncated', 'The arguments were too large to show completely.');
+        }
+      } else {
+        input = raw;
+      }
+    } else {
+      input = raw;
+    }
+  }
+
+  // (b) What is forwarded states an action for this kind. Default false.
+  let statesAction = false;
+  if (kind === 'edit') {
+    statesAction = hasCompleteDiff || hasNewContent(raw, kind);
+  } else if (kind === 'delete') {
+    statesAction = hasCompleteDiff || hasPathArg(raw) || (Array.isArray(locations) && locations.length > 0);
+  } else if (kind === 'move') {
+    statesAction = hasCompleteDiff || hasMovePaths(raw, locations);
+  } else if (kind === 'execute') {
+    statesAction = hasCommand(raw, toolCall.title);
+  } else if (READ_TARGET_KINDS.has(kind)) {
+    statesAction = hasTarget(raw, locations);
+  } else {
+    // Missing or unknown kind: only a command or a complete diff states an action.
+    statesAction = hasCommand(raw, toolCall.title) || hasCompleteDiff;
+  }
+
+  const truncated = notes.length ? `… (${[...new Set(notes)].join('; ')})` : undefined;
+  const hasDetail = lossless && statesAction;
+  if (!hasDetail && !detailNotes.length) {
+    if (kind === 'execute') detailNotes.push('No command was provided in the arguments.');
+    else if (kind === 'edit') detailNotes.push('No complete diff or new content was provided.');
+    else if (kind === 'delete') detailNotes.push('No file path was provided.');
+    else if (kind === 'move') detailNotes.push('Both source and destination paths are required.');
+    else if (READ_TARGET_KINDS.has(kind)) detailNotes.push('No target path, query, or URL was provided.');
+    else detailNotes.push('No command or complete diff was provided.');
+  }
+  const detailNote = !hasDetail ? [...new Set(detailNotes)].join(' ') : undefined;
+  return {
+    input,
+    ...(locations ? { locations } : {}),
+    ...(diffs ? { diffs } : {}),
+    ...(contentText ? { contentText } : {}),
+    ...(truncated ? { truncated } : {}),
+    hasDetail,
+    ...(detailNote ? { detailNote } : {})
+  };
+}
+
+// Reject missing, empty, repeated optionIds, or repeated known option kinds so deny can never select allow.
+function inspectOptions(options = []) {
+  const list = Array.isArray(options) ? options : [];
+  const seenIds = new Set();
+  const byKind = new Map();
+  for (const o of list) {
+    if (!o || typeof o.optionId !== 'string' || !o.optionId) {
+      return { ambiguous: true, note: 'Permission options are invalid (missing option id).', list, byKind };
+    }
+    if (seenIds.has(o.optionId)) {
+      return { ambiguous: true, note: 'Permission options are ambiguous (repeated option id).', list, byKind };
+    }
+    seenIds.add(o.optionId);
+    if (o.kind) {
+      if (!byKind.has(o.kind)) byKind.set(o.kind, []);
+      byKind.get(o.kind).push(o);
+    }
+  }
+  for (const kind of KNOWN_OPTION_KINDS) {
+    if ((byKind.get(kind)?.length || 0) > 1) {
+      return { ambiguous: true, note: `Permission options are ambiguous (multiple ${kind} options).`, list, byKind };
+    }
+  }
+  return { ambiguous: false, note: null, list, byKind };
+}
+
+// Which Orchestaff permission choices this request really supports. Ambiguous options or missing allow_once -> deny only.
+function permissionChoices(options = []) {
+  const info = inspectOptions(options);
+  if (info.ambiguous || !info.byKind.has('allow_once')) return ['deny'];
+  return ['allow', 'always', 'deny'];
+}
+
+// Chosen ACP outcome. Ambiguous options always cancel.
+// User 'allow' / 'deny' use only once-options. Automatic answers (Full access or pre-granted allowedTools)
+// keep the earlier allow_always fallback when allow_once is missing.
+function choose(options = [], answer, { automatic = false } = {}) {
+  const info = inspectOptions(options);
+  if (info.ambiguous) return { outcome: 'cancelled' };
+  let option = null;
+  if (answer === 'deny') option = info.byKind.get('reject_once')?.[0] || null;
+  else if (answer === 'allow' || answer === 'always') {
+    option = info.byKind.get('allow_once')?.[0] || (automatic ? info.byKind.get('allow_always')?.[0] : null) || null;
+  }
   return option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' };
 }
 
@@ -120,17 +672,40 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     const { toolCall = {}, options = [] } = message.params || {};
     const callId = toolCall.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
-    const tool = shown?.name || toolName(toolCall);
-    const input = toolCall.rawInput ?? shown?.input ?? toolCall.title;
-    draft.tool({ id: callId, name: tool, input });
+    const mergedCall = mergeToolCall(state.toolCalls?.get(callId), toolCall);
+    const tool = shown?.name || toolName(mergedCall);
+    const built = buildInput(mergedCall);
+    const optInfo = inspectOptions(options);
+    const choices = permissionChoices(options);
+    const detailNote = [built.detailNote, optInfo.ambiguous ? optInfo.note : null].filter(Boolean).join(' ') || undefined;
+    const hasDetail = built.hasDetail && !optInfo.ambiguous;
+    // Keep large diffs out of draft/saved thread: only bounded rawInput (or title) enters draft.tool.
+    draft.tool({ id: callId, name: tool, input: built.input ?? toolCall.title });
     draft.setStatus(callId, 'pending');
     // trusted: a tool of a connector the user turned on in Orchestaff, which runs without asking in modes that do not ask.
-    const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title }) : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), cancel() {} };
+    const req = approve
+      ? approve({
+          callId,
+          name: tool,
+          tool,
+          input: built.input,
+          ...(built.locations ? { locations: built.locations } : {}),
+          ...(built.diffs ? { diffs: built.diffs } : {}),
+          ...(built.contentText ? { contentText: built.contentText } : {}),
+          ...(built.truncated ? { truncated: built.truncated } : {}),
+          description: toolCall.title,
+          choices,
+          hasDetail,
+          ...(detailNote ? { detailNote } : {})
+        })
+      : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), auto: true, cancel() {} };
+    const { decision, cancel, auto = false } = req;
     asking.set(message.id, cancel);
-    decision.then(answer => {
+    decision.then(choice => {
       asking.delete(message.id);
-      draft.setStatus(callId, answer === 'deny' ? 'denied' : 'running');
-      write({ id: message.id, result: { outcome: choose(options, answer) } });
+      const outcome = choose(options, choice, { automatic: auto });
+      draft.setStatus(callId, choice === 'deny' || outcome.outcome === 'cancelled' ? 'denied' : 'running');
+      write({ id: message.id, result: { outcome } });
     });
   };
   // session/load replays the earlier turns as updates; the thread already shows them.
@@ -176,4 +751,4 @@ async function copilotSetup(request, session, sessionId) {
   if (session?.configOptions?.some(o => o.id === 'allow_all' && o.currentValue === 'on')) await request('session/set_config_option', { sessionId, configId: 'allow_all', value: 'off' });
 }
 
-module.exports = { connect, open, acpMcp, effortArgs, apply, choose, run };
+module.exports = { connect, open, acpMcp, effortArgs, apply, choose, permissionChoices, inspectOptions, diffHunks, buildInput, run };

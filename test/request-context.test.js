@@ -1,0 +1,643 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const EventEmitter = require('node:events');
+const { PassThrough } = require('node:stream');
+const acp = require('../electron/providers/copilot-acp');
+const { Runner, normalizeQuestions } = require('../electron/runner');
+const { PendingDecisions } = require('../electron/pending-decisions');
+const { Draft } = require('../electron/draft');
+
+test('THIRD REVIEW: property test on buildInput (random parts with unique markers), reviewer counterexamples, mixed line endings, dangling symlink', async () => {
+  // Reviewer's exact counterexamples:
+  // 1. { command: "run", patch: "rm -rf /..." } with unrelated diff a->b (patch cut -> MUST be detail: false).
+  const unrelatedBigPatch = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit',
+    rawInput: { command: 'run', patch: 'rm -rf / ' + 'x'.repeat(13000) },
+    content: [{ type: 'diff', path: 'foo.txt', oldText: 'a\n', newText: 'b\n' }]
+  });
+  assert.equal(unrelatedBigPatch.hasDetail, false, 'unrelated diff must not allow dropping patch');
+
+  // 2. Missing kind with { path: "a" } -> detail: false.
+  assert.equal(acp.buildInput({ title: 'Do', rawInput: { path: 'a' } }).hasDetail, false);
+
+  // 3. { description: "d" } with text block "rm -rf x" and kind 'other' -> detail: false, text forwarded in contentText.
+  const otherText = acp.buildInput({
+    kind: 'other',
+    title: 'Do',
+    rawInput: { description: 'd' },
+    content: [{ type: 'content', content: { type: 'text', text: 'rm -rf x' } }]
+  });
+  assert.equal(otherText.hasDetail, false);
+  assert.match(otherText.contentText || '', /rm -rf x/);
+
+  // 4. Nested binary resource -> detail: false.
+  const nestedBin = acp.buildInput({
+    kind: 'read',
+    title: 'Read',
+    rawInput: { path: 'a.bin' },
+    content: [{ type: 'content', content: { type: 'resource', resource: { blob: 'AAAA' } } }]
+  });
+  assert.equal(nestedBin.hasDetail, false);
+  assert.match(nestedBin.detailNote || '', /Binary file, content not shown/);
+
+  // 5. read with {} and no location -> detail: false.
+  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {} }).hasDetail, false);
+
+  // 6. Mixed line-ending change with equal counts -> visible note.
+  const mixed = acp.diffHunks('a\r\nb\n', 'a\nb\r\n');
+  assert.ok(mixed.note && /line endings/i.test(mixed.note), 'mixed line-ending swap must produce a visible note');
+  assert.ok(mixed.hunks.length > 0);
+
+  // 7. Property test: 250 deterministic random combinations of parts with unique markers.
+  // If detail is true, EVERY marker from every part MUST be present in the forwarded display data.
+  let seed = 0x12345678;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
+  const pick = arr => arr[Math.floor(rand() * arr.length)];
+  const kinds = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'fetch', 'think', 'other', undefined, 'mystery'];
+  const GENERATED_CASES = 250;
+  for (let i = 0; i < GENERATED_CASES; i++) {
+    const markers = [];
+    const mk = label => { const m = `MK_${i}_${label}_${markers.length}`; markers.push(m); return m; };
+    const call = { toolCallId: `id_${i}`, title: `Title_${i}` };
+    const k = pick(kinds);
+    if (k !== undefined) call.kind = k;
+
+    const content = [];
+    let completeDiffText = null;
+    if (rand() < 0.45) {
+      const mOld = mk('old'), mNew = mk('new'), mPath = mk('dpath');
+      const huge = rand() < 0.25 ? 'z'.repeat(17000) : '';
+      const oldText = `${mOld}\nline\n`;
+      const newText = `${mNew}\nline\n${huge}`;
+      if (!huge) completeDiffText = newText;
+      content.push({ type: 'diff', path: `${mPath}.txt`, oldText, newText });
+    }
+    if (rand() < 0.4) {
+      const m = mk('txt');
+      content.push({ type: 'content', content: { type: 'text', text: rand() < 0.15 ? `${m}${'t'.repeat(9000)}` : `note ${m}` } });
+    }
+    if (rand() < 0.2) {
+      const m = mk('bin');
+      content.push({ type: 'content', content: { type: 'resource', resource: { uri: m, blob: 'AQID' } } });
+    }
+    if (rand() < 0.15) {
+      const m = mk('unk');
+      content.push({ type: 'mystery_block', data: m });
+    }
+    if (content.length) call.content = content;
+
+    if (rand() < 0.4) {
+      const locs = [];
+      const count = rand() < 0.15 ? 42 : 1 + Math.floor(rand() * 2);
+      for (let j = 0; j < count; j++) {
+        const m = mk(`loc${j}`);
+        locs.push({ path: rand() < 0.15 ? `${m}${'p'.repeat(600)}` : `/dir/${m}.js`, line: j + 1 });
+      }
+      call.locations = locs;
+    }
+
+    const argChoice = Math.floor(rand() * 7);
+    if (argChoice === 0) call.rawInput = {};
+    else if (argChoice === 1) call.rawInput = { path: mk('path') };
+    else if (argChoice === 2) call.rawInput = { command: `cmd ${mk('cmd')}` };
+    else if (argChoice === 3) call.rawInput = { path: mk('epath'), newText: completeDiffText && rand() < 0.5 ? completeDiffText : mk('new') };
+    else if (argChoice === 4) call.rawInput = { query: mk('q'), extra: rand() < 0.25 ? `${mk('big')}${'b'.repeat(13000)}` : mk('ex') };
+    else if (argChoice === 5) call.rawInput = { from: mk('from'), to: mk('to') };
+    // argChoice === 6 -> no rawInput
+
+    const built = acp.buildInput(call);
+    if (built.hasDetail) {
+      const serialized = JSON.stringify({
+        input: built.input,
+        locations: built.locations,
+        diffs: built.diffs,
+        contentText: built.contentText,
+        truncated: built.truncated
+      });
+      for (const m of markers) {
+        // Exception: a marker replaced because its exact string equals a complete, shown diff's old/new text
+        // still appears inside built.diffs!
+        assert.ok(serialized.includes(m), `case ${i} (kind=${k}): detail=true dropped marker ${m}\ncall=${JSON.stringify(call).slice(0, 400)}\nbuilt=${serialized.slice(0, 400)}`);
+      }
+    }
+  }
+
+  // 9. Earlier tool_call / tool_call_update merge by toolCallId (newest wins; title never becomes input).
+  const draft = new Draft();
+  const state = {};
+  acp.apply({ sessionUpdate: 'tool_call', toolCallId: 'tc1', kind: 'read', title: 'Old Title', locations: [{ path: '/old.js' }] }, draft, state);
+  acp.apply({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', locations: [{ path: '/new.js' }] }, draft, state);
+  const merged = acp.buildInput(state.toolCalls.get('tc1'));
+  assert.equal(merged.hasDetail, true);
+  assert.equal(merged.input, undefined);
+  assert.deepEqual(merged.locations, [{ path: '/new.js' }]);
+
+  // 8. Dangling symlink pointing outside -> cwdOutside: true.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-dangling-'));
+  const repo = path.join(base, 'repo');
+  const outsideTarget = path.join(base, 'outside', 'missing');
+  fs.mkdirSync(repo);
+  fs.symlinkSync(outsideTarget, `${repo}/dangling`);
+  try {
+    const ws = { id: 'w1', name: 'Repo', path: repo };
+    const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo', allowedTools: [] };
+    const store = { data: { workspaces: [ws], threads: [thread] }, thread: () => thread, update: () => {} };
+    const runner = new Runner({ store, send: () => {} });
+    const req = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${repo}/dangling` });
+    const [view] = runner.decisions.snapshot();
+    assert.equal(view.cwdOutside, true, 'dangling symlink pointing outside must set cwdOutside: true');
+    runner.answer(view.id, 'deny');
+    await req.decision;
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('SECOND REVIEW 1, 2, 3, 6: ACP detail rules, contentText, line endings/EOF newline, diff-covered rawInput, binary', () => {
+  // 1a. edit/move with path alone -> detail: false; delete with path -> detail: true.
+  const editPathOnly = acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { path: 'a.js' } });
+  assert.equal(editPathOnly.hasDetail, false);
+  const delPathOnly = acp.buildInput({ kind: 'delete', title: 'Delete', rawInput: { path: 'a.js' } });
+  assert.equal(delPathOnly.hasDetail, true);
+  const movePathOnly = acp.buildInput({ kind: 'move', title: 'Move', rawInput: { path: 'a.js' } });
+  assert.equal(movePathOnly.hasDetail, false);
+  const moveBoth = acp.buildInput({ kind: 'move', title: 'Move', rawInput: { from: 'a.js', to: 'b.js' } });
+  assert.equal(moveBoth.hasDetail, true);
+
+  // 1b. edit with new content in args -> detail: true.
+  const editWithContent = acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { path: 'a.js', newText: 'hello' } });
+  assert.equal(editWithContent.hasDetail, true);
+
+  // 1c. read/search/think/fetch require a target (empty {} with no location is false).
+  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'search', title: 'Search', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'think', title: 'Think', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'fetch', title: 'Fetch', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {}, locations: [{ path: 'a.js' }] }).hasDetail, true);
+  assert.equal(acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'execute', title: 'Run', rawInput: {} }).hasDetail, false);
+
+  // 1d. execute with command only in text content block -> contentText marked as from agent, detail: false.
+  const execTextOnly = acp.buildInput({
+    kind: 'execute',
+    title: 'Run command',
+    content: [{ type: 'content', content: { type: 'text', text: 'rm -rf build' } }]
+  });
+  assert.equal(execTextOnly.hasDetail, false);
+  assert.match(execTextOnly.contentText, /agent/i);
+  assert.match(execTextOnly.contentText, /rm -rf build/);
+
+  // 1e. execute with command in rawInput -> detail: true.
+  const execCmd = acp.buildInput({ kind: 'execute', title: 'Run', rawInput: { command: 'npm test' } });
+  assert.equal(execCmd.hasDetail, true);
+
+  // 2. Line ending change and EOF newline change must not return empty complete diff.
+  const lf = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\n') + '\n';
+  const crlf = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\r\n') + '\r\n';
+  const eolDiff = acp.diffHunks(lf, crlf);
+  assert.equal(eolDiff.complete, true);
+  assert.match(eolDiff.note || '', /Line endings change: LF to CRLF in 120 lines/);
+  assert.ok(eolDiff.hunks.length > 0);
+
+  const noEof = acp.diffHunks('a\nb\n', 'a\nb');
+  assert.equal(noEof.complete, true);
+  assert.match(noEof.note || '', /No newline at end of file/);
+  assert.ok(noEof.hunks.length > 0);
+
+  // Edit with identical old/new -> never complete with nothing to show (detail: false).
+  const identical = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit',
+    content: [{ type: 'diff', path: 'a.js', oldText: 'same\n', newText: 'same\n' }]
+  });
+  assert.equal(identical.hasDetail, false);
+
+  // 3. Oversized rawInput (> 12k) covered by a complete diff keeps detail: true and drops repeated content.
+  const bigSame = Array.from({ length: 600 }, (_, i) => `const x${i} = ${i};`).join('\n');
+  const bigChanged = bigSame.replace('const x300 = 300;', 'const x300 = 999;');
+  const covered = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit big file',
+    rawInput: { path: 'big.js', oldText: bigSame, newText: bigChanged },
+    content: [{ type: 'diff', path: 'big.js', oldText: bigSame, newText: bigChanged }]
+  });
+  assert.equal(covered.hasDetail, true);
+  assert.equal(covered.diffs[0].complete, true);
+  assert.equal(covered.input.newText, 'shown in the diff');
+  assert.equal(covered.input.oldText, 'shown in the diff');
+  assert.match(covered.truncated || '', /shown in the diff/i);
+
+  // Non-content oversized arg keeps detail: false.
+  const otherBig = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit big arg',
+    rawInput: { path: 'big.js', extra: 'z'.repeat(13000) },
+    content: [{ type: 'diff', path: 'big.js', oldText: 'a\n', newText: 'b\n' }]
+  });
+  assert.equal(otherBig.hasDetail, false);
+
+  // 6. Binary content -> "Binary file, content not shown" and detail: false.
+  const binary = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit image',
+    content: [{ type: 'diff', path: 'img.png', oldText: 'PNG\u0000data', newText: 'PNG\u0000next' }]
+  });
+  assert.equal(binary.hasDetail, false);
+  assert.match(binary.detailNote || '', /Binary file, content not shown/);
+  assert.match(binary.diffs[0].note || '', /Binary file, content not shown/);
+});
+
+test('SECOND REVIEW 4 & 5: relative protocol cwd sends no cwd/command label; link/.. and symlinked root cwdOutside', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-cwd-'));
+  const realRoot = path.join(base, 'repo');
+  const symRoot = path.join(base, 'sym-repo');
+  const outside = path.join(base, 'outside');
+  fs.mkdirSync(realRoot);
+  fs.mkdirSync(outside);
+  fs.symlinkSync(realRoot, symRoot);
+  fs.symlinkSync(outside, path.join(realRoot, 'link'));
+  try {
+    const ws = { id: 'w1', name: 'Repo', path: symRoot };
+    const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo', allowedTools: [] };
+    const store = { data: { workspaces: [ws], threads: [thread] }, thread: () => thread, update: () => {} };
+    const runner = new Runner({ store, send: () => {} });
+
+    const rel = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: 'sub', cwdLabel: 'command' });
+    const linkParent = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/link/../secret` });
+    const linkNew = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/link/newdir/file` });
+    const missingDotDot = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/missing/../ok` });
+    const insideNew = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/newdir/file` });
+
+    const [rv, lpv, lnv, mdv, inv] = runner.decisions.snapshot();
+    // 4. Relative protocol cwd -> no cwd, never labeled 'command'.
+    assert.equal(rv.cwd, undefined);
+    assert.equal(rv.cwdLabel, undefined);
+    // 5. link/.. escapes symlinked root; link/newdir/file escapes; missing/.. is uncertain -> true; inside newdir/file -> false.
+    assert.equal(lpv.cwdOutside, true);
+    assert.equal(lnv.cwdOutside, true);
+    assert.equal(mdv.cwdOutside, true);
+    assert.equal(inv.cwdOutside, undefined);
+
+    for (const v of [rv, lpv, lnv, mdv, inv]) runner.answer(v.id, 'deny');
+    await Promise.all([rel.decision, linkParent.decision, linkNew.decision, missingDotDot.decision, insideNew.decision]);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('REVIEW 1 & 10: Runner.ask uses protocol cwd when absolute, sets cwdOutside and cwdLabel, omits cwd on MCP/sign-in', async () => {
+  const ws = { id: 'w1', name: 'Repo', path: '/tmp/orin-repo' };
+  const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo', allowedTools: [] };
+  const store = { data: { workspaces: [ws], threads: [thread] }, thread: () => thread, update: () => {} };
+  const runner = new Runner({ store, send: () => {} });
+
+  const outside = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: '/other/dir' });
+  const inside = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: '/tmp/orin-repo/sub' });
+  const relative = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: 'sub' });
+  const claude = runner.ask('t1', { server: 'Claude Code', name: 'Bash', tool: 'Bash', input: { command: 'ls' }, cwdLabel: 'start' });
+  const mcp = runner.ask('t1', { server: 'Docs', serverId: 'srv1', revision: 'r1', name: 'ping', tool: 'ping', input: {} });
+  const signIn = runner.ask('t1', { kind: 'sign-in', server: 'Docs', name: 'sign-in', tool: 'Sign in', input: 'https://example.com' });
+
+  const [ov, iv, rv, cv, mv, sv] = runner.decisions.snapshot();
+  assert.equal(ov.cwd, '/other/dir');
+  assert.equal(ov.cwdLabel, 'command');
+  assert.equal(ov.cwdOutside, true);
+  assert.equal(iv.cwd, '/tmp/orin-repo/sub');
+  assert.equal(iv.cwdLabel, 'command');
+  assert.equal(iv.cwdOutside, undefined);
+  assert.equal(rv.cwd, undefined);
+  assert.equal(rv.cwdLabel, undefined);
+  assert.equal(cv.cwd, '/tmp/orin-repo');
+  assert.equal(cv.cwdLabel, 'start');
+  assert.equal(mv.cwd, undefined);
+  assert.equal(mv.cwdLabel, undefined);
+  assert.equal(mv.detail, true, 'known MCP tool with empty {} is complete: true');
+  assert.equal(sv.cwd, undefined);
+  assert.equal(sv.cwdLabel, undefined);
+
+  for (const v of [ov, iv, rv, cv, mv, sv]) runner.answer(v.id, 'deny');
+  await Promise.all([outside.decision, inside.decision, relative.decision, claude.decision, mcp.decision, signIn.decision]);
+});
+
+test('REVIEW 2, 7, 8, 9: ACP diffs use hunks with line numbers, separate protocol fields, bound rawInput/paths, and set detailNote', () => {
+  const prefix = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`);
+  const oldLines = [...prefix, 'old secret value', ...Array.from({ length: 300 }, (_, i) => `tail ${i + 1}`)];
+  const newLines = [...prefix, 'new safe value', ...Array.from({ length: 300 }, (_, i) => `tail ${i + 1}`)];
+  const built = acp.buildInput({
+    title: 'Edit file',
+    rawInput: { file: 'big.js' },
+    locations: [{ path: 'big.js', line: 301 }],
+    content: [{ type: 'diff', path: 'big.js', oldText: oldLines.join('\n'), newText: newLines.join('\n') }]
+  });
+  // Separate fields: model rawInput never contains protocol locations/diffs/truncated.
+  assert.deepEqual(built.input, { file: 'big.js' });
+  assert.deepEqual(built.locations, [{ path: 'big.js', line: 301 }]);
+  assert.equal(built.diffs.length, 1);
+  assert.equal(built.diffs[0].complete, true);
+  assert.ok(built.diffs[0].hunks.some(h => h.startsWith('@@ -298,7 +298,7 @@')));
+  assert.ok(built.diffs[0].hunks.includes('-old secret value'));
+  assert.ok(built.diffs[0].hunks.includes('+new safe value'));
+  assert.equal(built.hasDetail, true);
+
+  // Oversized unshowable diff -> detail: false and detailNote.
+  const hugeOld = Array.from({ length: 1000 }, (_, i) => `a${i}`).join('\n');
+  const hugeNew = Array.from({ length: 1000 }, (_, i) => `b${i}`).join('\n');
+  const huge = acp.buildInput({
+    title: 'Rewrite',
+    content: [{ type: 'diff', path: 'huge.js', oldText: hugeOld, newText: hugeNew }]
+  });
+  assert.equal(huge.hasDetail, false);
+  assert.equal(huge.diffs[0].complete, false);
+  assert.ok(huge.detailNote && huge.detailNote.length > 0);
+
+  // Path alone -> detail: false with detailNote.
+  const pathOnly = acp.buildInput({ title: 'Read', locations: [{ path: 'secret.env' }] });
+  assert.equal(pathOnly.hasDetail, false);
+  assert.ok(pathOnly.detailNote);
+
+  // Oversized rawInput -> clipped with visible note, hasDetail: false, detailNote set.
+  const bigRaw = acp.buildInput({ title: 'Run', rawInput: 'x'.repeat(10000) });
+  assert.equal(bigRaw.hasDetail, false);
+  assert.match(bigRaw.input, /…/);
+  assert.ok(bigRaw.detailNote);
+
+  // Spoofed rawInput fields cannot overwrite protocol locations/diffs/truncated.
+  const spoof = acp.buildInput({
+    title: 'Edit',
+    rawInput: { locations: [{ path: 'fake' }], diffs: [{ path: 'fake' }], truncated: 'fake' },
+    locations: [{ path: 'real.js' }]
+  });
+  assert.deepEqual(spoof.locations, [{ path: 'real.js' }]);
+  assert.equal(spoof.diffs, undefined);
+});
+
+test('REVIEW 5 & 6: ACP rejects ambiguous option ids; automatic answers allow allow_always fallback only when automatic', () => {
+  const repeatedId = [{ optionId: 'dup', kind: 'allow_once' }, { optionId: 'dup', kind: 'reject_once' }];
+  assert.deepEqual(acp.choose(repeatedId, 'deny'), { outcome: 'cancelled' });
+  assert.deepEqual(acp.choose(repeatedId, 'allow', { automatic: true }), { outcome: 'cancelled' });
+  assert.deepEqual(acp.permissionChoices(repeatedId), ['deny']);
+  assert.ok(acp.inspectOptions?.(repeatedId).ambiguous);
+
+  const dupKind = [{ optionId: 'r1', kind: 'reject_once' }, { optionId: 'r2', kind: 'reject_once' }];
+  assert.deepEqual(acp.choose(dupKind, 'deny'), { outcome: 'cancelled' });
+
+  const onlyAlways = [{ optionId: 'a1', kind: 'allow_always' }, { optionId: 'r1', kind: 'reject_always' }];
+  assert.deepEqual(acp.choose(onlyAlways, 'allow'), { outcome: 'cancelled' });
+  assert.deepEqual(acp.choose(onlyAlways, 'allow', { automatic: true }), { outcome: 'selected', optionId: 'a1' });
+  assert.deepEqual(acp.choose(onlyAlways, 'deny', { automatic: true }), { outcome: 'cancelled' });
+});
+
+test('REVIEW 11: planner engineer uses the same wall-clock deadline after sleep', async () => {
+  const { Planner } = require('../electron/planner');
+  const os2 = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os2.tmpdir(), 'orin-plan-'));
+  const stopped = [];
+  const origNow = Date.now;
+  let fakeNow = 1_000_000;
+  Date.now = () => fakeNow;
+  const intervals = [];
+  const origSetTimeout = global.setTimeout;
+  const origClearTimeout = global.clearTimeout;
+  global.setTimeout = (fn, ms) => { const h = { fn, ms, unref() {} }; intervals.push(h); return h; };
+  global.clearTimeout = () => {};
+  try {
+    let resolveDone;
+    const runner = {
+      start: () => {},
+      done: () => new Promise(r => { resolveDone = r; }),
+      stop: id => stopped.push(id)
+    };
+    const planner = new Planner({ store: { data: { threads: [] } }, runner, limits: {}, dir });
+    const run = { id: 'r1', limits: { engineerMinutes: 20 }, tasks: [] };
+    const task = { n: 1, title: 'T', threadId: 'eth1', worktree: dir, from: 'HEAD', review: true };
+    const job = planner.engineer(run, task, 'go');
+    const deadline = planner.deadline('eth1');
+    assert.equal(deadline, 1_000_000 + 20 * 60000);
+    // Simulate Mac sleep past deadline before the full 20 min timer elapsed.
+    assert.ok(intervals[0].ms <= 30000, 'timer must recheck wall clock instead of one long sleep-sensitive timeout');
+    fakeNow = deadline + 1000;
+    intervals[0].fn();
+    assert.deepEqual(stopped, ['eth1']);
+    resolveDone({ stopped: true });
+    await job.catch(() => {});
+  } finally {
+    Date.now = origNow;
+    global.setTimeout = origSetTimeout;
+    global.clearTimeout = origClearTimeout;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FIX 1: ACP choose never falls back to allow_always or reject_always', () => {
+  const onlyAlways = [{ optionId: 'a1', kind: 'allow_always' }, { optionId: 'r1', kind: 'reject_always' }];
+  assert.deepEqual(acp.choose(onlyAlways, 'allow'), { outcome: 'cancelled' });
+  assert.deepEqual(acp.choose(onlyAlways, 'always'), { outcome: 'cancelled' });
+  assert.deepEqual(acp.choose(onlyAlways, 'deny'), { outcome: 'cancelled' });
+
+  const onlyOnce = [{ optionId: 'a0', kind: 'allow_once' }, { optionId: 'r0', kind: 'reject_once' }];
+  assert.deepEqual(acp.choose(onlyOnce, 'allow'), { outcome: 'selected', optionId: 'a0' });
+  assert.deepEqual(acp.choose(onlyOnce, 'deny'), { outcome: 'selected', optionId: 'r0' });
+});
+
+test('FIX 1: ACP permissionChoices drops allow when allow_once is missing and buildInput forwards locations and diffs with visible cut notes', () => {
+  assert.equal(typeof acp.permissionChoices, 'function');
+  assert.deepEqual(acp.permissionChoices([{ optionId: 'a1', kind: 'allow_always' }, { optionId: 'r0', kind: 'reject_once' }]), ['deny']);
+  assert.deepEqual(acp.permissionChoices([{ optionId: 'a0', kind: 'allow_once' }, { optionId: 'r0', kind: 'reject_once' }]), ['allow', 'always', 'deny']);
+
+  assert.equal(typeof acp.buildInput, 'function');
+  const titleOnly = acp.buildInput({ title: 'Read file', rawInput: 'Read file' });
+  assert.equal(titleOnly.hasDetail, false);
+  assert.equal(titleOnly.input, undefined);
+
+  const big = Array.from({ length: 1000 }, (_, i) => `x${i}`).join('\n');
+  const withDiff = acp.buildInput({
+    title: 'Edit file',
+    locations: [{ path: 'a.js', line: 12 }],
+    content: [{ type: 'diff', path: 'a.js', oldText: 'old', newText: big }]
+  });
+  assert.equal(withDiff.hasDetail, false);
+  assert.deepEqual(withDiff.locations, [{ path: 'a.js', line: 12 }]);
+  assert.equal(withDiff.diffs[0].path, 'a.js');
+  assert.equal(withDiff.diffs[0].complete, false);
+  assert.match(withDiff.detailNote, /too large/i);
+});
+
+test('FIX 2: runner refuses always and unsupported choices; sign-in never allows always', async () => {
+  const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo', allowedTools: [] };
+  const store = { data: { workspaces: [{ id: 'w1', name: 'Repo', path: '/tmp/repo' }], threads: [thread] }, thread: () => thread, update: (_, patch) => Object.assign(thread, patch) };
+  const runner = new Runner({ store, send: () => {} });
+
+  // Sign-in never offers 'always' and refuses it as 'deny'.
+  const signIn = runner.ask('t1', { kind: 'sign-in', server: 'Docs', name: 'sign-in', tool: 'Sign in', input: 'https://example.com', choices: ['allow', 'always', 'deny'] });
+  const signInView = runner.decisions.snapshot()[0];
+  assert.deepEqual(signInView.choices, ['allow', 'deny']);
+  assert.equal(runner.answer(signInView.id, 'always'), true);
+  assert.equal(await signIn.decision, 'deny');
+  assert.deepEqual(thread.allowedTools, []);
+
+  // Without allow in choices, allow is refused as deny.
+  const denyOnly = runner.ask('t1', { server: 'ACP', name: 'Command', tool: 'Command', choices: ['deny'] });
+  const denyView = runner.decisions.snapshot()[0];
+  assert.deepEqual(denyView.choices, ['deny']);
+  assert.equal(runner.answer(denyView.id, 'allow'), true);
+  assert.equal(await denyOnly.decision, 'deny');
+});
+
+test('FIX 3: codex-server keeps reason in description and passes cwd separately', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-codex-'));
+  const script = path.join(dir, 'fake-codex.cjs');
+  fs.writeFileSync(script, `#!/usr/bin/env node
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+rl.on('line', line => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') send({ id: m.id, result: {} });
+  else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 'thr-1' } } });
+  else if (m.method === 'turn/start') {
+    send({ id: m.id, result: { turn: { id: 'turn-1' } } });
+    send({ id: 99, method: 'item/commandExecution/requestApproval', params: { itemId: 'c1', command: 'ls', cwd: '/work/sub', reason: 'Need directory listing' } });
+  } else if (m.id === 99) {
+    send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+  }
+});
+`);
+  fs.chmodSync(script, 0o755);
+  try {
+    const codex = require('../electron/providers/codex-server');
+    const seen = [];
+    const controller = new AbortController();
+    await codex.run({
+      executable: script,
+      env: process.env,
+      cwd: dir,
+      input: 'hi',
+      draft: new Draft(),
+      signal: controller.signal,
+      onSession: () => {},
+      approve: req => { seen.push(req); return { decision: Promise.resolve('deny'), cancel() {} }; }
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].description, 'Need directory listing');
+    assert.equal(seen[0].cwd, '/work/sub');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FIX 4: normalizeQuestions adds visible ellipsis and dropped counts', () => {
+  const raw = Array.from({ length: 6 }, (_, i) => ({
+    id: `q${i}`,
+    question: i === 0 ? 'Q'.repeat(1200) : `Question ${i}`,
+    header: i === 0 ? 'H'.repeat(60) : `H${i}`,
+    options: Array.from({ length: i === 0 ? 10 : 2 }, (_, j) => ({
+      label: i === 0 && j === 0 ? 'L'.repeat(250) : `Opt ${j}`,
+      description: i === 0 && j === 0 ? 'D'.repeat(600) : ''
+    }))
+  }));
+  const normalized = normalizeQuestions(raw);
+  assert.equal(normalized.length, 4);
+  assert.equal(normalized[0].question.length, 1000);
+  assert.ok(normalized[0].question.endsWith('…'));
+  assert.equal(normalized[0].header.length, 40);
+  assert.ok(normalized[0].header.endsWith('…'));
+  assert.equal(normalized[0].options.length, 8);
+  assert.equal(normalized[0].droppedOptions, 2);
+  assert.ok(normalized[0].options[0].label.endsWith('…'));
+  assert.ok(normalized[0].options[0].description.endsWith('…'));
+
+  const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo' };
+  const store = { data: { workspaces: [], threads: [thread] }, thread: () => thread, update: () => {} };
+  const runner = new Runner({ store, send: () => {} });
+  runner.question('t1', { questions: raw });
+  const view = runner.decisions.snapshot()[0];
+  assert.equal(view.droppedQuestions, 2);
+  assert.equal(view.questions[0].droppedOptions, 2);
+});
+
+test('FIX 5: incomplete question answer keeps request open and throws; explicit null skips', async () => {
+  const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo' };
+  const store = { data: { workspaces: [], threads: [thread] }, thread: () => thread, update: () => {} };
+  const runner = new Runner({ store, send: () => {} });
+  const q = runner.question('t1', { questions: [{ id: '0', question: 'First?' }, { id: '1', question: 'Second?' }] });
+  const view = runner.decisions.snapshot()[0];
+  assert.throws(() => runner.answer(view.id, { 0: ['A'] }), /Answer every question/);
+  assert.equal(runner.decisions.snapshot().length, 1, 'request must remain open');
+
+  // Explicit null skips and settles.
+  assert.equal(runner.answer(view.id, null), true);
+  assert.equal(await q.decision, null);
+  assert.equal(runner.decisions.history().at(-1).outcome, 'skipped');
+
+  // Also works with complete answer after a rejected incomplete attempt.
+  const q2 = runner.question('t1', { questions: [{ id: '0', question: 'A?' }, { id: '1', question: 'B?' }] });
+  const v2 = runner.decisions.snapshot()[0];
+  assert.throws(() => runner.answer(v2.id, {}), /Answer every question/);
+  assert.equal(runner.answer(v2.id, { 0: ['x'], 1: ['y'] }), true);
+  assert.deepEqual(await q2.decision, { 0: ['x'], 1: ['y'] });
+});
+
+test('CONTRACT: cwd, owner, choices, detail, and endsAt come from main records and never model text', async () => {
+  const ws = { id: 'w1', name: 'My Repo', path: '/abs/repo' };
+  const chatThread = { id: 'chat1', workspaceId: 'w1', title: 'Debug tests', connectionId: 'demo', allowedTools: [] };
+  const engThread = { id: 'eng1', workspaceId: 'w1', title: 'Task 2: Old', connectionId: 'demo', worktree: '/abs/wt/2', runId: 'run1', task: 2, allowedTools: [] };
+  const routineThread = { id: 'rot1', workspaceId: 'w1', title: 'Nightly', connectionId: 'demo', automation: { routineId: 'r1', executionId: 'ex1' }, allowedTools: [] };
+  const threads = new Map([[chatThread.id, chatThread], [engThread.id, engThread], [routineThread.id, routineThread]]);
+  const store = { data: { workspaces: [ws], threads: [...threads.values()] }, thread: id => threads.get(id), update: () => {} };
+  const runner = new Runner({ store, send: () => {} });
+  runner.planner = {
+    runs: new Map([['run1', { tasks: [{ n: 2, title: 'Fix auth', name: 'Reviewer' }] }]]),
+    deadline: id => (id === 'eng1' ? 999999 : null)
+  };
+  runner.automation = {
+    automation: { get: (kind, id) => (kind === 'routines' && id === 'r1' ? { id: 'r1', name: 'Daily Triage', agentId: 'a1' } : kind === 'agents' && id === 'a1' ? { id: 'a1', name: 'Triage Bot' } : null) },
+    log: { get: id => (id === 'ex1' ? { id: 'ex1', agentId: 'a1' } : null) },
+    decisionContext: id => (id === 'rot1' ? { executionId: 'ex1', unattended: { policy: 'pause' }, expiresAt: Date.now() + 60_000 } : {})
+  };
+
+  // Spoofed model fields must be ignored (note: MCP serverId omits cwd; CLI adapters pass protocol cwd).
+  const c = runner.ask('chat1', { server: 'MCP', serverId: 'mcp1', name: 'ping', tool: 'ping', input: {}, cwd: '/evil', owner: { kind: 'chat', title: 'Fake' }, detail: false, endsAt: 1 });
+  const eng = runner.ask('eng1', { server: 'Claude', name: 'Bash', tool: 'Bash', input: { command: 'npm test' } });
+  const rot = runner.ask('rot1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls' });
+  const [cv, ev, rv] = runner.decisions.snapshot();
+
+  assert.equal(cv.cwd, undefined);
+  assert.deepEqual(cv.owner, { kind: 'chat', title: 'Debug tests', workspace: 'My Repo' });
+  assert.equal(cv.detail, true);
+  assert.equal(cv.endsAt, undefined);
+  assert.deepEqual(cv.choices, ['allow', 'always', 'deny']);
+
+  assert.equal(ev.cwd, '/abs/wt/2');
+  assert.deepEqual(ev.owner, { kind: 'engineer', title: 'Fix auth', agent: 'Reviewer', workspace: 'My Repo' });
+  assert.equal(ev.detail, true);
+  assert.equal(ev.endsAt, 999999);
+
+  assert.equal(rv.cwd, '/abs/repo');
+  assert.deepEqual(rv.owner, { kind: 'routine', title: 'Daily Triage', agent: 'Triage Bot', workspace: 'My Repo' });
+  assert.equal(rv.endsAt, rv.expiresAt);
+  assert.equal(rv.detail, true);
+
+  runner.answer(cv.id, 'deny');
+  runner.answer(ev.id, 'deny');
+  runner.answer(rv.id, 'deny');
+  await Promise.all([c.decision, eng.decision, rot.decision]);
+});
+
+test('FIX 9: main.js extension hook includes request id in pending snapshot', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../electron/main.js'), 'utf8');
+  assert.match(main, /pending:\s*decisions\.snapshot\(\)\.map\(\(\{\s*id,\s*threadId,\s*questions,\s*expiresAt\s*\}\)\s*=>\s*\(\{\s*id,\s*threadId,\s*question:\s*!!questions,\s*expiresAt\s*\}\)\)/);
+});
+
+test('pending-decisions view exposes endsAt from expiresAt or request endsAt', async () => {
+  const decisions = new PendingDecisions();
+  const a = decisions.open({ kind: 'approval', threadId: 't1', request: { endsAt: 5000 }, fallback: 'deny', expiresAt: 3000 });
+  assert.equal(decisions.snapshot()[0].endsAt, 3000);
+  const b = decisions.open({ kind: 'approval', threadId: 't2', request: { endsAt: 5000 }, fallback: 'deny' });
+  assert.equal(decisions.snapshot()[1].endsAt, 5000);
+  decisions.close();
+  await Promise.all([a.decision, b.decision]);
+});
