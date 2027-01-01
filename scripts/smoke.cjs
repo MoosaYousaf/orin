@@ -2520,9 +2520,7 @@ app.whenReady().then(async () => {
       if (coolCheck.settled || !coolCheck.disabled || coolCheck.cooling !== 'true' || !coolCheck.focusOnContent) {
         throw new Error('Review cooldown/focus check failed: ' + JSON.stringify(coolCheck));
       }
-      await sleep(750);
-      const afterCool = await win.webContents.executeJavaScript(`![...document.querySelectorAll('[data-request-id="inbox-long"] .approval-actions button')].find(b => b.textContent === 'Allow once')?.disabled`);
-      if (!afterCool) throw new Error('Allow once did not re-enable after 700ms cooldown');
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-long"] .approval-actions button')].find(b => b.textContent === 'Allow once')?.disabled === false`, 'Allow once is enabled again after the 700 ms cooldown');
       await shot(win, 'inbox-long-open');
 
       // A press without a pointer (VoiceOver, click detail 0) counts only on the focused button.
