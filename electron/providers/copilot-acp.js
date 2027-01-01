@@ -11,6 +11,14 @@ const toolName = call => KINDS[call.kind] || call.title || 'Tool';
 const contentText = list => (list || []).map(c => (c.type === 'content' ? (c.content?.text ?? '') : c.type === 'diff' ? `${c.path}\n${c.newText ?? ''}` : '')).filter(Boolean).join('\n');
 const asText = value => (typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value));
 
+function mergeToolCall(prev = {}, next = {}) {
+  const merged = { ...prev };
+  for (const [k, v] of Object.entries(next)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  return merged;
+}
+
 // Applies one session/update to the draft. Copilot sends notices ("Info: …") as whole message chunks with no
 // marker, so each notice gets its own paragraph; state.notice is true while the last text was a notice.
 function apply(update, draft, state = {}) {
@@ -25,9 +33,10 @@ function apply(update, draft, state = {}) {
   else if (kind === 'tool_call' || kind === 'tool_call_update') {
     const id = update.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === id);
-    if (update.rawInput !== undefined) {
-      state.rawInputs ||= new Map();
-      state.rawInputs.set(id, update.rawInput);
+    if (id !== undefined) {
+      state.toolCalls ||= new Map();
+      const { sessionUpdate: _su, ...fields } = update;
+      state.toolCalls.set(id, mergeToolCall(state.toolCalls.get(id), fields));
     }
     if (!shown && kind === 'tool_call') draft.tool({ id, name: toolName(update), input: update.rawInput ?? update.title });
     else if (shown && update.rawInput !== undefined) draft.tool({ id, input: update.rawInput });
@@ -48,9 +57,8 @@ const MAX_DIFF_LINES = 400;
 const MAX_DIFF_MS = 50;
 const MAX_DIFF_CELLS = 250000;
 const KNOWN_OPTION_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'reject_always']);
-const READ_LIKE_KINDS = new Set(['read', 'search', 'think']);
-const CHANGE_KINDS = new Set(['edit', 'delete', 'move']);
-const CONTENT_ARG_KEYS = new Set(['content', 'newText', 'oldText', 'new_string', 'old_string', 'replacement', 'patch', 'diff']);
+const KNOWN_TOOL_CALL_KEYS = new Set(['toolCallId', 'title', 'kind', 'status', 'rawInput', 'content', 'locations', 'rawOutput']);
+const READ_TARGET_KINDS = new Set(['read', 'search', 'think', 'fetch']);
 const NEW_CONTENT_KEYS = ['newText', 'new_string', 'content', 'patch', 'diff', 'text', 'replacement', 'edits', 'changes'];
 const BINARY_NOTE = 'Binary file, content not shown';
 
@@ -63,6 +71,20 @@ function isBinaryText(value) {
   return typeof value === 'string' && value.includes('\u0000');
 }
 
+// Detects binary text, blob resources, or media blocks at any nesting depth.
+function hasBinaryDeep(value, seen = new WeakSet()) {
+  if (typeof value === 'string') return value.includes('\u0000');
+  if (!value || typeof value !== 'object') return false;
+  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some(item => hasBinaryDeep(item, seen));
+  if ('blob' in value && value.blob != null) return true;
+  if (value.type === 'image' || value.type === 'audio') return true;
+  if (typeof value.mimeType === 'string' && !/^text\/|json|xml|javascript|typescript/i.test(value.mimeType) && ('data' in value || 'blob' in value)) return true;
+  return Object.values(value).some(v => hasBinaryDeep(v, seen));
+}
+
 function lineEndingStats(text) {
   if (typeof text !== 'string') return null;
   const crlf = (text.match(/\r\n/g) || []).length;
@@ -71,6 +93,10 @@ function lineEndingStats(text) {
   const cr = (noCrlf.match(/\r/g) || []).length;
   const trailingNewline = text.length > 0 && /\r?\n$/.test(text);
   return { crlf, lf, cr, trailingNewline };
+}
+
+function lineEndingSeq(text) {
+  return [...String(text).matchAll(/\r\n|\n|\r/g)].map(m => m[0]);
 }
 
 function lineEndingNotes(oldText, newText) {
@@ -84,7 +110,17 @@ function lineEndingNotes(oldText, newText) {
     } else if (o.lf === 0 && o.crlf > 0 && n.lf > 0 && n.crlf === 0) {
       notes.push(`Line endings change: CRLF to LF in ${n.lf} ${n.lf === 1 ? 'line' : 'lines'}`);
     } else {
-      notes.push('Line endings change');
+      const parts = [];
+      if (o.crlf !== n.crlf) parts.push(`CRLF ${o.crlf}→${n.crlf}`);
+      if (o.lf !== n.lf) parts.push(`LF ${o.lf}→${n.lf}`);
+      if (o.cr !== n.cr) parts.push(`CR ${o.cr}→${n.cr}`);
+      notes.push(`Line endings change: ${parts.join(', ')}`);
+    }
+  } else {
+    const os = lineEndingSeq(oldText);
+    const ns = lineEndingSeq(newText);
+    if (os.length === ns.length && os.some((e, i) => e !== ns[i])) {
+      notes.push('Line endings change (mixed)');
     }
   }
   if (o.trailingNewline !== n.trailingNewline) {
@@ -226,10 +262,6 @@ function boundPath(value) {
   return clipText(String(value ?? ''), MAX_PATH);
 }
 
-function isEmptyPlainObject(value) {
-  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
-}
-
 function hasCommand(raw, title) {
   if (typeof raw === 'string') {
     const t = raw.trim();
@@ -244,18 +276,13 @@ function hasCommand(raw, title) {
   return false;
 }
 
-function hasNewContent(raw, kind) {
+function hasNewContent(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   for (const key of NEW_CONTENT_KEYS) {
     const v = raw[key];
     if (typeof v === 'string' && v.length > 0) return true;
     if (Array.isArray(v) && v.length > 0) return true;
     if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0) return true;
-  }
-  if (kind === 'move') {
-    for (const key of ['destination', 'to', 'newPath', 'new_path']) {
-      if (typeof raw[key] === 'string' && raw[key].trim()) return true;
-    }
   }
   return false;
 }
@@ -270,140 +297,207 @@ function isMeaningfulInput(value, title) {
   return true;
 }
 
-// Keeps protocol data (locations, diffs, contentText, truncated) strictly separate from model rawInput.
-// Never copies large diffs into draft input. Never uses an earlier title as input.
+function hasNonEmptyString(obj, keys) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  return keys.some(k => typeof obj[k] === 'string' && obj[k].trim().length > 0);
+}
+
+function hasPathArg(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (hasNonEmptyString(raw, ['path', 'file_path', 'file', 'filePath', 'target'])) return true;
+  return Array.isArray(raw.paths) && raw.paths.some(p => typeof p === 'string' && p.trim().length > 0);
+}
+
+function hasMovePaths(raw, locations) {
+  const hasFrom = raw && typeof raw === 'object' && !Array.isArray(raw) && hasNonEmptyString(raw, ['from', 'oldPath', 'old_path', 'source', 'src', 'path', 'file_path', 'file']);
+  const hasTo = raw && typeof raw === 'object' && !Array.isArray(raw) && hasNonEmptyString(raw, ['to', 'newPath', 'new_path', 'destination', 'dest', 'dst', 'target']);
+  if (hasFrom && hasTo) return true;
+  return Array.isArray(locations) && locations.length >= 2;
+}
+
+function hasTarget(raw, locations) {
+  if (Array.isArray(locations) && locations.some(l => typeof l?.path === 'string' && l.path.trim().length > 0)) return true;
+  if (typeof raw === 'string') return raw.trim().length > 0;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (hasPathArg(raw)) return true;
+  return hasNonEmptyString(raw, ['query', 'pattern', 'search', 'url', 'uri', 'topic', 'prompt', 'thought', 'question']);
+}
+
+function hasOnlyKeys(obj, allowed) {
+  return Object.entries(obj).every(([k, v]) => v === undefined || allowed.has(k));
+}
+
+const DIFF_KEYS = new Set(['type', 'path', 'oldText', 'newText']);
+const CONTENT_WRAPPER_KEYS = new Set(['type', 'content']);
+const TEXT_BLOCK_KEYS = new Set(['type', 'text']);
+const LOCATION_KEYS = new Set(['path', 'line']);
+
+// Single completeness rule:
+// detail is true iff (a) every received part (title excluded) is forwarded losslessly (exact exception:
+// an arg value strictly equal to a complete shown diff's oldText/newText may be replaced with "shown in the diff"),
+// AND (b) what is forwarded states an action for the call's kind. Default is false.
 function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
   const raw = toolCall.rawInput !== undefined ? toolCall.rawInput : shownRawInput;
   const kind = toolCall.kind;
-  const rawLocations = Array.isArray(toolCall.locations) ? toolCall.locations.filter(l => l?.path) : [];
-  const rawDiffs = Array.isArray(toolCall.content) ? toolCall.content.filter(c => c?.type === 'diff') : [];
-  const rawTextBlocks = Array.isArray(toolCall.content)
-    ? toolCall.content.filter(c => c?.type === 'content' && c.content?.type === 'text' && typeof c.content.text === 'string' && c.content.text)
-    : [];
-  const hasBinaryResource = Array.isArray(toolCall.content) && toolCall.content.some(c => c?.type === 'resource' && c.resource?.blob);
 
   const notes = [];
   const detailNotes = [];
-  let incomplete = false;
+  let lossless = true;
+  const fail = (note, detailNote = note) => {
+    lossless = false;
+    if (note) notes.push(note);
+    if (detailNote) detailNotes.push(detailNote);
+  };
 
-  if (hasBinaryResource) {
-    incomplete = true;
-    detailNotes.push(BINARY_NOTE);
-  }
-
-  // Bound protocol locations separately.
-  let locations;
-  if (rawLocations.length) {
-    locations = rawLocations.slice(0, MAX_LOCATIONS).map(l => {
-      const p = boundPath(l.path);
-      if (p.cut) {
-        incomplete = true;
-        notes.push('path truncated');
-        detailNotes.push('A file path was too long to show completely.');
-      }
-      return { path: p.text, ...(Number.isFinite(l.line) ? { line: l.line } : {}) };
-    });
-    if (rawLocations.length > MAX_LOCATIONS) {
-      incomplete = true;
-      notes.push(`${rawLocations.length - MAX_LOCATIONS} more locations not shown`);
-      detailNotes.push('Not all file locations could be shown.');
+  // Unknown top-level fields on the tool call cannot be shown losslessly.
+  for (const [k, v] of Object.entries(toolCall)) {
+    if (v !== undefined && !KNOWN_TOOL_CALL_KEYS.has(k)) {
+      fail('unknown field', `Tool call contained unshown field "${k}".`);
     }
   }
 
-  // Compute bounded diff hunks separately (before rawInput so complete diffs can replace repeated raw content).
+  // Binary anywhere in the tool call forces detail: false.
+  if (hasBinaryDeep(raw) || hasBinaryDeep(toolCall.content) || hasBinaryDeep(toolCall.locations)) {
+    fail('binary file', BINARY_NOTE);
+  }
+
+  // 1. Locations (forwarded whole or losslessly rejected).
+  let locations;
+  if (toolCall.locations !== undefined && toolCall.locations !== null) {
+    if (!Array.isArray(toolCall.locations)) {
+      fail('locations invalid', 'Unrecognized locations format.');
+    } else if (toolCall.locations.length) {
+      locations = toolCall.locations.slice(0, MAX_LOCATIONS).map(l => {
+        if (!l || typeof l !== 'object' || typeof l.path !== 'string' || !l.path) {
+          fail('location invalid', 'A file location was missing its path.');
+          return { path: '' };
+        }
+        if (!hasOnlyKeys(l, LOCATION_KEYS)) {
+          fail('unknown location field', 'A file location contained unshown fields.');
+        }
+        const p = boundPath(l.path);
+        if (p.cut) fail('path truncated', 'A file path was too long to show completely.');
+        return { path: p.text, ...(Number.isFinite(l.line) ? { line: l.line } : {}) };
+      });
+      if (toolCall.locations.length > MAX_LOCATIONS) {
+        fail(`${toolCall.locations.length - MAX_LOCATIONS} more locations not shown`, 'Not all file locations could be shown.');
+      }
+    }
+  }
+
+  // 2. Content blocks: every block is classified as diff, text, or unknown/dropped.
   let diffs;
   let hasCompleteDiff = false;
-  let allDiffsComplete = false;
-  if (rawDiffs.length) {
-    let budget = diffOptions.maxBytes ?? MAX_DIFF_BYTES;
-    diffs = rawDiffs.slice(0, MAX_DIFFS).map(d => {
-      const p = boundPath(d.path || '');
-      if (p.cut) {
-        incomplete = true;
-        notes.push('diff path truncated');
-        detailNotes.push('A diff file path was too long to show completely.');
+  const completeDiffTexts = new Set();
+  const textLines = [];
+  if (toolCall.content !== undefined && toolCall.content !== null) {
+    if (!Array.isArray(toolCall.content)) {
+      fail('content invalid', 'Unrecognized content format.');
+    } else {
+      const diffBlocks = [];
+      for (const block of toolCall.content) {
+        if (!block || typeof block !== 'object') {
+          fail('unknown block', 'A tool call content block could not be shown.');
+          continue;
+        }
+        if (block.type === 'diff') {
+          if (!hasOnlyKeys(block, DIFF_KEYS)) fail('unknown diff field', 'A diff block contained unshown fields.');
+          diffBlocks.push(block);
+        } else if (block.type === 'content' && block.content?.type === 'text' && typeof block.content.text === 'string') {
+          if (!hasOnlyKeys(block, CONTENT_WRAPPER_KEYS) || !hasOnlyKeys(block.content, TEXT_BLOCK_KEYS)) {
+            fail('unknown text block field', 'A text block contained unshown fields.');
+          }
+          textLines.push(block.content.text);
+        } else if (block.type === 'text' && typeof block.text === 'string') {
+          if (!hasOnlyKeys(block, TEXT_BLOCK_KEYS)) {
+            fail('unknown text block field', 'A text block contained unshown fields.');
+          }
+          textLines.push(block.text);
+        } else {
+          if (hasBinaryDeep(block)) fail('binary file', BINARY_NOTE);
+          else fail('unknown block', 'A tool call content block could not be shown completely.');
+        }
       }
-      const res = diffHunks(d.oldText, d.newText, { ...diffOptions, maxBytes: Math.max(0, budget) });
-      const used = res.hunks.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0);
-      budget = Math.max(0, budget - used);
-      if (!res.complete) {
-        incomplete = true;
-        notes.push(res.note === BINARY_NOTE ? 'binary file' : 'diff truncated');
-        if (res.note) detailNotes.push(res.note);
-      } else if (res.hunks.length > 0) {
-        hasCompleteDiff = true;
+      if (diffBlocks.length) {
+        let budget = diffOptions.maxBytes ?? MAX_DIFF_BYTES;
+        diffs = diffBlocks.slice(0, MAX_DIFFS).map(d => {
+          const p = boundPath(d.path || '');
+          if (p.cut) fail('diff path truncated', 'A diff file path was too long to show completely.');
+          const res = diffHunks(d.oldText, d.newText, { ...diffOptions, maxBytes: Math.max(0, budget) });
+          const used = res.hunks.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0);
+          budget = Math.max(0, budget - used);
+          if (!res.complete) {
+            fail(res.note === BINARY_NOTE ? 'binary file' : 'diff truncated', res.note || 'The change could not be shown completely.');
+          } else if (res.hunks.length > 0) {
+            hasCompleteDiff = true;
+            if (typeof d.oldText === 'string') completeDiffTexts.add(d.oldText);
+            if (typeof d.newText === 'string') completeDiffTexts.add(d.newText);
+          }
+          return { path: p.text, hunks: res.hunks, complete: res.complete, ...(res.note ? { note: res.note } : {}) };
+        });
+        if (diffBlocks.length > MAX_DIFFS) {
+          fail(`${diffBlocks.length - MAX_DIFFS} more diffs not shown`, 'Not all file diffs could be shown.');
+        }
       }
-      return { path: p.text, hunks: res.hunks, complete: res.complete, ...(res.note ? { note: res.note } : {}) };
-    });
-    if (rawDiffs.length > MAX_DIFFS) {
-      incomplete = true;
-      notes.push(`${rawDiffs.length - MAX_DIFFS} more diffs not shown`);
-      detailNotes.push('Not all file diffs could be shown.');
     }
-    allDiffsComplete = rawDiffs.length <= MAX_DIFFS && diffs.every(d => d.complete);
   }
 
-  // Forward agent text blocks in their own field (for execute when command is only there).
+  // Text blocks are always forwarded in contentText.
   let contentText;
-  if (rawTextBlocks.length && (kind === 'execute' || !isMeaningfulInput(raw, toolCall.title))) {
-    const joined = rawTextBlocks.map(b => b.content.text).join('\n');
+  if (textLines.length) {
+    const joined = textLines.join('\n');
+    if (isBinaryText(joined)) fail('binary file', BINARY_NOTE);
     const clipped = clipText(joined, MAX_TEXT);
     contentText = `Text from agent:\n${clipped.text}`;
-    if (clipped.cut) notes.push('agent text truncated');
+    if (clipped.cut) fail('agent text truncated', 'Agent text was too large to show completely.');
   }
 
-  // Bound model rawInput separately; drop repeated content when a complete diff already shows the change.
+  // 3. rawInput: forwarded losslessly. Only values strictly equal to a complete diff's oldText/newText
+  // may be replaced with "shown in the diff".
   let input;
   const hasRaw = isMeaningfulInput(raw, toolCall.title);
   if (hasRaw) {
     if (typeof raw === 'string') {
       if (isBinaryText(raw)) {
-        incomplete = true;
-        detailNotes.push(BINARY_NOTE);
+        fail('binary file', BINARY_NOTE);
+      } else if (raw.length > MAX_TEXT && completeDiffTexts.has(raw)) {
+        input = 'shown in the diff';
+        notes.push('shown in the diff');
       } else {
         const clipped = clipText(raw, MAX_TEXT);
-        if (clipped.cut && allDiffsComplete && hasCompleteDiff && rawDiffs.some(d => d.newText === raw || d.oldText === raw)) {
-          notes.push('repeated content omitted; shown in diff');
-        } else {
-          input = clipped.text;
-          if (clipped.cut) {
-            incomplete = true;
-            notes.push('arguments truncated');
-            detailNotes.push('The arguments were too large to show completely.');
-          }
-        }
+        input = clipped.text;
+        if (clipped.cut) fail('arguments truncated', 'The arguments were too large to show completely.');
       }
     } else if (raw && typeof raw === 'object') {
       let serialized = '';
-      try { serialized = JSON.stringify(raw); } catch { serialized = ''; }
-      if (serialized && serialized.length > MAX_JSON) {
-        if (!Array.isArray(raw) && allDiffsComplete && hasCompleteDiff) {
-          const reduced = {};
-          let droppedContent = false;
-          let otherBig = false;
+      let serializable = true;
+      try { serialized = JSON.stringify(raw); } catch { serializable = false; }
+      if (!serializable) {
+        fail('arguments unserializable', 'The arguments could not be shown completely.');
+      } else if (serialized.length > MAX_JSON) {
+        let replaced = false;
+        let reduced = raw;
+        if (!Array.isArray(raw) && completeDiffTexts.size > 0) {
+          reduced = {};
           for (const [k, v] of Object.entries(raw)) {
-            if (CONTENT_ARG_KEYS.has(k)) { droppedContent = true; continue; }
-            let vs = '';
-            try { vs = JSON.stringify(v); } catch { vs = ''; }
-            if (vs.length > 1000) otherBig = true;
-            reduced[k] = v;
+            if (typeof v === 'string' && completeDiffTexts.has(v)) {
+              reduced[k] = 'shown in the diff';
+              replaced = true;
+            } else {
+              reduced[k] = v;
+            }
           }
-          let reducedStr = '';
-          try { reducedStr = JSON.stringify(reduced); } catch { reducedStr = ''; }
-          if (droppedContent && !otherBig && reducedStr.length <= MAX_JSON) {
-            input = reduced;
-            notes.push('repeated content omitted; shown in diff');
-          } else {
-            input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
-            incomplete = true;
-            notes.push('arguments truncated');
-            detailNotes.push('The arguments were too large to show completely.');
-          }
+        }
+        let reducedStr = serialized;
+        if (replaced) {
+          try { reducedStr = JSON.stringify(reduced); } catch { reducedStr = serialized; }
+        }
+        if (replaced && reducedStr.length <= MAX_JSON) {
+          input = reduced;
+          notes.push('shown in the diff');
         } else {
           input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
-          incomplete = true;
-          notes.push('arguments truncated');
-          detailNotes.push('The arguments were too large to show completely.');
+          fail('arguments truncated', 'The arguments were too large to show completely.');
         }
       } else {
         input = raw;
@@ -413,20 +507,32 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
     }
   }
 
-  const truncated = notes.length ? `… (${[...new Set(notes)].join('; ')})` : undefined;
-  let hasDetail = false;
-  if (!incomplete) {
-    if (CHANGE_KINDS.has(kind)) hasDetail = hasCompleteDiff || hasNewContent(input, kind);
-    else if (kind === 'execute') hasDetail = hasCommand(input, toolCall.title);
-    else if (READ_LIKE_KINDS.has(kind)) hasDetail = hasCompleteDiff || isEmptyPlainObject(input) || (hasRaw && !isEmptyPlainObject(input));
-    else hasDetail = hasCompleteDiff || (hasRaw && !isEmptyPlainObject(input));
+  // (b) What is forwarded states an action for this kind. Default false.
+  let statesAction = false;
+  if (kind === 'edit') {
+    statesAction = hasCompleteDiff || hasNewContent(raw, kind);
+  } else if (kind === 'delete') {
+    statesAction = hasCompleteDiff || hasPathArg(raw) || (Array.isArray(locations) && locations.length > 0);
+  } else if (kind === 'move') {
+    statesAction = hasCompleteDiff || hasMovePaths(raw, locations);
+  } else if (kind === 'execute') {
+    statesAction = hasCommand(raw, toolCall.title);
+  } else if (READ_TARGET_KINDS.has(kind)) {
+    statesAction = hasTarget(raw, locations);
+  } else {
+    // Missing or unknown kind: only a command or a complete diff states an action.
+    statesAction = hasCommand(raw, toolCall.title) || hasCompleteDiff;
   }
+
+  const truncated = notes.length ? `… (${[...new Set(notes)].join('; ')})` : undefined;
+  const hasDetail = lossless && statesAction;
   if (!hasDetail && !detailNotes.length) {
     if (kind === 'execute') detailNotes.push('No command was provided in the arguments.');
-    else if (CHANGE_KINDS.has(kind) && rawDiffs.length && !hasCompleteDiff) detailNotes.push('No changed lines were provided.');
-    else if (CHANGE_KINDS.has(kind)) detailNotes.push('No complete diff or new content was provided.');
-    else if (locations?.length) detailNotes.push('Only a file path was provided; no command, arguments, or change.');
-    else detailNotes.push('No command, arguments, or change was provided.');
+    else if (kind === 'edit') detailNotes.push('No complete diff or new content was provided.');
+    else if (kind === 'delete') detailNotes.push('No file path was provided.');
+    else if (kind === 'move') detailNotes.push('Both source and destination paths are required.');
+    else if (READ_TARGET_KINDS.has(kind)) detailNotes.push('No target path, query, or URL was provided.');
+    else detailNotes.push('No command or complete diff was provided.');
   }
   const detailNote = !hasDetail ? [...new Set(detailNotes)].join(' ') : undefined;
   return {
@@ -566,8 +672,9 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     const { toolCall = {}, options = [] } = message.params || {};
     const callId = toolCall.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
-    const tool = shown?.name || toolName(toolCall);
-    const built = buildInput(toolCall, state.rawInputs?.get(callId));
+    const mergedCall = mergeToolCall(state.toolCalls?.get(callId), toolCall);
+    const tool = shown?.name || toolName(mergedCall);
+    const built = buildInput(mergedCall);
     const optInfo = inspectOptions(options);
     const choices = permissionChoices(options);
     const detailNote = [built.detailNote, optInfo.ambiguous ? optInfo.note : null].filter(Boolean).join(' ') || undefined;

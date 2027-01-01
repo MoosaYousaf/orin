@@ -10,23 +10,174 @@ const { Runner, normalizeQuestions } = require('../electron/runner');
 const { PendingDecisions } = require('../electron/pending-decisions');
 const { Draft } = require('../electron/draft');
 
+test('THIRD REVIEW: property test on buildInput (random parts with unique markers), reviewer counterexamples, mixed line endings, dangling symlink', async () => {
+  // Reviewer's exact counterexamples:
+  // 1. { command: "run", patch: "rm -rf /..." } with unrelated diff a->b (patch cut -> MUST be detail: false).
+  const unrelatedBigPatch = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit',
+    rawInput: { command: 'run', patch: 'rm -rf / ' + 'x'.repeat(13000) },
+    content: [{ type: 'diff', path: 'foo.txt', oldText: 'a\n', newText: 'b\n' }]
+  });
+  assert.equal(unrelatedBigPatch.hasDetail, false, 'unrelated diff must not allow dropping patch');
+
+  // 2. Missing kind with { path: "a" } -> detail: false.
+  assert.equal(acp.buildInput({ title: 'Do', rawInput: { path: 'a' } }).hasDetail, false);
+
+  // 3. { description: "d" } with text block "rm -rf x" and kind 'other' -> detail: false, text forwarded in contentText.
+  const otherText = acp.buildInput({
+    kind: 'other',
+    title: 'Do',
+    rawInput: { description: 'd' },
+    content: [{ type: 'content', content: { type: 'text', text: 'rm -rf x' } }]
+  });
+  assert.equal(otherText.hasDetail, false);
+  assert.match(otherText.contentText || '', /rm -rf x/);
+
+  // 4. Nested binary resource -> detail: false.
+  const nestedBin = acp.buildInput({
+    kind: 'read',
+    title: 'Read',
+    rawInput: { path: 'a.bin' },
+    content: [{ type: 'content', content: { type: 'resource', resource: { blob: 'AAAA' } } }]
+  });
+  assert.equal(nestedBin.hasDetail, false);
+  assert.match(nestedBin.detailNote || '', /Binary file, content not shown/);
+
+  // 5. read with {} and no location -> detail: false.
+  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {} }).hasDetail, false);
+
+  // 6. Mixed line-ending change with equal counts -> visible note.
+  const mixed = acp.diffHunks('a\r\nb\n', 'a\nb\r\n');
+  assert.ok(mixed.note && /line endings/i.test(mixed.note), 'mixed line-ending swap must produce a visible note');
+  assert.ok(mixed.hunks.length > 0);
+
+  // 7. Property test: 250 deterministic random combinations of parts with unique markers.
+  // If detail is true, EVERY marker from every part MUST be present in the forwarded display data.
+  let seed = 0x12345678;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
+  const pick = arr => arr[Math.floor(rand() * arr.length)];
+  const kinds = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'fetch', 'think', 'other', undefined, 'mystery'];
+  const GENERATED_CASES = 250;
+  for (let i = 0; i < GENERATED_CASES; i++) {
+    const markers = [];
+    const mk = label => { const m = `MK_${i}_${label}_${markers.length}`; markers.push(m); return m; };
+    const call = { toolCallId: `id_${i}`, title: `Title_${i}` };
+    const k = pick(kinds);
+    if (k !== undefined) call.kind = k;
+
+    const content = [];
+    let completeDiffText = null;
+    if (rand() < 0.45) {
+      const mOld = mk('old'), mNew = mk('new'), mPath = mk('dpath');
+      const huge = rand() < 0.25 ? 'z'.repeat(17000) : '';
+      const oldText = `${mOld}\nline\n`;
+      const newText = `${mNew}\nline\n${huge}`;
+      if (!huge) completeDiffText = newText;
+      content.push({ type: 'diff', path: `${mPath}.txt`, oldText, newText });
+    }
+    if (rand() < 0.4) {
+      const m = mk('txt');
+      content.push({ type: 'content', content: { type: 'text', text: rand() < 0.15 ? `${m}${'t'.repeat(9000)}` : `note ${m}` } });
+    }
+    if (rand() < 0.2) {
+      const m = mk('bin');
+      content.push({ type: 'content', content: { type: 'resource', resource: { uri: m, blob: 'AQID' } } });
+    }
+    if (rand() < 0.15) {
+      const m = mk('unk');
+      content.push({ type: 'mystery_block', data: m });
+    }
+    if (content.length) call.content = content;
+
+    if (rand() < 0.4) {
+      const locs = [];
+      const count = rand() < 0.15 ? 42 : 1 + Math.floor(rand() * 2);
+      for (let j = 0; j < count; j++) {
+        const m = mk(`loc${j}`);
+        locs.push({ path: rand() < 0.15 ? `${m}${'p'.repeat(600)}` : `/dir/${m}.js`, line: j + 1 });
+      }
+      call.locations = locs;
+    }
+
+    const argChoice = Math.floor(rand() * 7);
+    if (argChoice === 0) call.rawInput = {};
+    else if (argChoice === 1) call.rawInput = { path: mk('path') };
+    else if (argChoice === 2) call.rawInput = { command: `cmd ${mk('cmd')}` };
+    else if (argChoice === 3) call.rawInput = { path: mk('epath'), newText: completeDiffText && rand() < 0.5 ? completeDiffText : mk('new') };
+    else if (argChoice === 4) call.rawInput = { query: mk('q'), extra: rand() < 0.25 ? `${mk('big')}${'b'.repeat(13000)}` : mk('ex') };
+    else if (argChoice === 5) call.rawInput = { from: mk('from'), to: mk('to') };
+    // argChoice === 6 -> no rawInput
+
+    const built = acp.buildInput(call);
+    if (built.hasDetail) {
+      const serialized = JSON.stringify({
+        input: built.input,
+        locations: built.locations,
+        diffs: built.diffs,
+        contentText: built.contentText,
+        truncated: built.truncated
+      });
+      for (const m of markers) {
+        // Exception: a marker replaced because its exact string equals a complete, shown diff's old/new text
+        // still appears inside built.diffs!
+        assert.ok(serialized.includes(m), `case ${i} (kind=${k}): detail=true dropped marker ${m}\ncall=${JSON.stringify(call).slice(0, 400)}\nbuilt=${serialized.slice(0, 400)}`);
+      }
+    }
+  }
+
+  // 9. Earlier tool_call / tool_call_update merge by toolCallId (newest wins; title never becomes input).
+  const draft = new Draft();
+  const state = {};
+  acp.apply({ sessionUpdate: 'tool_call', toolCallId: 'tc1', kind: 'read', title: 'Old Title', locations: [{ path: '/old.js' }] }, draft, state);
+  acp.apply({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', locations: [{ path: '/new.js' }] }, draft, state);
+  const merged = acp.buildInput(state.toolCalls.get('tc1'));
+  assert.equal(merged.hasDetail, true);
+  assert.equal(merged.input, undefined);
+  assert.deepEqual(merged.locations, [{ path: '/new.js' }]);
+
+  // 8. Dangling symlink pointing outside -> cwdOutside: true.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-dangling-'));
+  const repo = path.join(base, 'repo');
+  const outsideTarget = path.join(base, 'outside', 'missing');
+  fs.mkdirSync(repo);
+  fs.symlinkSync(outsideTarget, `${repo}/dangling`);
+  try {
+    const ws = { id: 'w1', name: 'Repo', path: repo };
+    const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo', allowedTools: [] };
+    const store = { data: { workspaces: [ws], threads: [thread] }, thread: () => thread, update: () => {} };
+    const runner = new Runner({ store, send: () => {} });
+    const req = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${repo}/dangling` });
+    const [view] = runner.decisions.snapshot();
+    assert.equal(view.cwdOutside, true, 'dangling symlink pointing outside must set cwdOutside: true');
+    runner.answer(view.id, 'deny');
+    await req.decision;
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('SECOND REVIEW 1, 2, 3, 6: ACP detail rules, contentText, line endings/EOF newline, diff-covered rawInput, binary', () => {
-  // 1a. edit/delete/move with path alone -> detail: false.
+  // 1a. edit/move with path alone -> detail: false; delete with path -> detail: true.
   const editPathOnly = acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { path: 'a.js' } });
   assert.equal(editPathOnly.hasDetail, false);
   const delPathOnly = acp.buildInput({ kind: 'delete', title: 'Delete', rawInput: { path: 'a.js' } });
-  assert.equal(delPathOnly.hasDetail, false);
+  assert.equal(delPathOnly.hasDetail, true);
   const movePathOnly = acp.buildInput({ kind: 'move', title: 'Move', rawInput: { path: 'a.js' } });
   assert.equal(movePathOnly.hasDetail, false);
+  const moveBoth = acp.buildInput({ kind: 'move', title: 'Move', rawInput: { from: 'a.js', to: 'b.js' } });
+  assert.equal(moveBoth.hasDetail, true);
 
   // 1b. edit with new content in args -> detail: true.
   const editWithContent = acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { path: 'a.js', newText: 'hello' } });
   assert.equal(editWithContent.hasDetail, true);
 
-  // 1c. rawInput: {} is complete ONLY for read, search, think.
-  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {} }).hasDetail, true);
-  assert.equal(acp.buildInput({ kind: 'search', title: 'Search', rawInput: {} }).hasDetail, true);
-  assert.equal(acp.buildInput({ kind: 'think', title: 'Think', rawInput: {} }).hasDetail, true);
+  // 1c. read/search/think/fetch require a target (empty {} with no location is false).
+  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'search', title: 'Search', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'think', title: 'Think', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'fetch', title: 'Fetch', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {}, locations: [{ path: 'a.js' }] }).hasDetail, true);
   assert.equal(acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: {} }).hasDetail, false);
   assert.equal(acp.buildInput({ kind: 'execute', title: 'Run', rawInput: {} }).hasDetail, false);
 
@@ -76,9 +227,9 @@ test('SECOND REVIEW 1, 2, 3, 6: ACP detail rules, contentText, line endings/EOF 
   });
   assert.equal(covered.hasDetail, true);
   assert.equal(covered.diffs[0].complete, true);
-  assert.equal(covered.input.newText, undefined);
-  assert.equal(covered.input.oldText, undefined);
-  assert.match(covered.truncated || '', /diff/i);
+  assert.equal(covered.input.newText, 'shown in the diff');
+  assert.equal(covered.input.oldText, 'shown in the diff');
+  assert.match(covered.truncated || '', /shown in the diff/i);
 
   // Non-content oversized arg keeps detail: false.
   const otherBig = acp.buildInput({

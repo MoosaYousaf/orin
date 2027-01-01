@@ -140,13 +140,14 @@ function hasInputDetail(input, description, { knownTool = false } = {}) {
   if (typeof input === 'object') return knownTool || Object.keys(input).length > 0;
   return true;
 }
-function resolveReal(input) {
+function resolveReal(input, seen = new Set()) {
   if (typeof input !== 'string' || !path.isAbsolute(input)) return { path: null, certain: false };
   const parts = input.split(path.sep).filter(Boolean);
   let current = path.parse(input).root;
   let missing = false;
   let certain = true;
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
     if (part === '.') continue;
     if (part === '..') {
       if (missing) certain = false;
@@ -157,7 +158,25 @@ function resolveReal(input) {
     if (!missing) {
       try { current = fs.realpathSync(next); }
       catch (err) {
-        if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        if (err && err.code === 'ENOENT') {
+          let isLink = false;
+          try { isLink = fs.lstatSync(next).isSymbolicLink(); } catch {}
+          if (isLink) {
+            if (seen.has(next) || seen.size >= 32) return { path: null, certain: false };
+            try {
+              const target = fs.readlinkSync(next);
+              const joined = path.isAbsolute(target) ? target : path.join(current, target);
+              const rest = parts.slice(i + 1);
+              const nextSeen = new Set(seen);
+              nextSeen.add(next);
+              return resolveReal(rest.length ? `${joined}/${rest.join('/')}` : joined, nextSeen);
+            } catch {
+              return { path: null, certain: false };
+            }
+          }
+          missing = true;
+          current = next;
+        } else if (err && err.code === 'ENOTDIR') {
           missing = true;
           current = next;
         } else {
