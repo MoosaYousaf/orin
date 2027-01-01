@@ -7,12 +7,13 @@ import {
   isMoveGuarded,
   ownerInfo,
   rectMoved,
+  requestEnded,
   settledText,
   shouldIgnoreInboxKey,
   sortOldestFirst
 } from '../request-view.mjs';
 import { ackFocusRequests, answerApproval, answerQuestion, errorText, useStore } from '../store.js';
-import { Approval, Question, useSharedNow } from './Requests.jsx';
+import { Approval, Question, useRequestNow } from './Requests.jsx';
 
 export function RequestInbox({ controlRef, onVisibilityChange }) {
   const approvals = useStore(s => s.approvals);
@@ -41,7 +42,7 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
   const [rows, setRows] = useState(() => sortOldestFirst(approvals).map(req => ({ id: req.id, request: req, settled: null })));
 
   const deadlines = rows.filter(r => !r.settled).map(r => r.request.endsAt ?? r.request.expiresAt).filter(Number.isFinite);
-  const now = useSharedNow(deadlines.length > 0, deadlines);
+  const now = useRequestNow(deadlines);
 
   const threadById = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
 
@@ -206,10 +207,13 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
     });
   }, [focusRequestRow, scheduleFlush]);
 
-  const isRowGuarded = useCallback(id => isMoveGuarded(movedAt.current.get(id)), []);
+  const isRowGuarded = useCallback(id => {
+    measureAllRows();
+    return isMoveGuarded(movedAt.current.get(id));
+  }, [measureAllRows]);
 
   const settleApproval = useCallback(async (req, decision) => {
-    if (pendingRef.current.has(req.id) || isRowGuarded(req.id)) return;
+    if (pendingRef.current.has(req.id) || requestEnded(req) || isRowGuarded(req.id)) return;
     // Capture height BEFORE disabling buttons (disabling drops :focus-within and hides key hints).
     const preHeight = rowRefs.current.get(req.id)?.getBoundingClientRect().height || 0;
     if (preHeight > 0) rowHeights.current.set(req.id, preHeight);
@@ -240,7 +244,7 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
   }, [isRowGuarded, markSettled]);
 
   const settleQuestion = useCallback(async (req, answers) => {
-    if (pendingRef.current.has(req.id) || isRowGuarded(req.id)) return;
+    if (pendingRef.current.has(req.id) || requestEnded(req) || isRowGuarded(req.id)) return;
     const preHeight = rowRefs.current.get(req.id)?.getBoundingClientRect().height || 0;
     if (preHeight > 0) rowHeights.current.set(req.id, preHeight);
     pendingRef.current.add(req.id);
@@ -294,7 +298,7 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
       return;
     }
 
-    if (row.settled || busyIds.has(id)) return;
+    if (row.settled || busyIds.has(id) || requestEnded(row.request)) return;
     if (isRowGuarded(id)) {
       if (e.key === 'Enter' || e.key === ' ' || e.key.toLowerCase() === 'a' || e.key.toLowerCase() === 'd') {
         e.preventDefault();

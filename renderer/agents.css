@@ -100,7 +100,6 @@
 .req-inbox-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 10px; }
 .req-inbox-head h2 { margin: 0; font-size: 15px; font-weight: 650; display: inline-flex; align-items: baseline; gap: 8px; }
 .req-inbox-count { font-size: 13px; font-weight: 650; color: var(--warning); font-variant-numeric: tabular-nums; }
-.req-inbox-hint { font-size: 12px; color: var(--text-3); }
 .req-inbox-list { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .req-row { padding: 14px 8px; margin-inline: -8px; border-radius: 8px; min-width: 0; }
 .req-row:focus-visible { background: var(--selected); }
@@ -121,5 +120,4 @@
   .ag-main { --ag-gutter: 16px; }
   .ag-header-controls .select { max-width: 144px; }
   .ag-header-title h1 { font-size: 18px; }
-  .req-inbox-hint { width: 100%; }
 }

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ASSIST_PRESS_MS,
   MOVE_GUARD_MS,
   PREVIEW_LINES,
   REVIEW_COOL_MS,
@@ -19,45 +18,33 @@ import {
   questionAnswers,
   questionReady,
   rectMoved,
+  requestEnded,
   sanitizeText,
   scanRequestMetadata
 } from '../request-view.mjs';
 import { answerApproval, answerQuestion, guard, openThread, setQuestionDraft, useStore } from '../store.js';
 
-// One shared clock for all "Ends in" labels so values stay exact and tick together.
-const clockSubscribers = new Set();
-let clockTimer = null;
-function subscribeClock(cb) {
-  clockSubscribers.add(cb);
-  if (!clockTimer) {
-    clockTimer = setInterval(() => {
-      const now = Date.now();
-      for (const fn of clockSubscribers) fn(now);
-    }, 1_000);
-  }
-  return () => {
-    clockSubscribers.delete(cb);
-    if (!clockSubscribers.size && clockTimer) {
-      clearInterval(clockTimer);
-      clockTimer = null;
-    }
-  };
-}
-export function useSharedNow(active = true, deadlines = []) {
+// The inbox and each conversation list own their clock.
+export function useRequestNow(deadlines) {
   const [now, setNow] = useState(() => Date.now());
   const deadlinesRef = useRef(deadlines);
   deadlinesRef.current = deadlines;
+  const active = deadlines.length > 0;
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    return subscribeClock(t => setNow(previous => (clockDue(previous, t, deadlinesRef.current) ? t : previous)));
+    const timer = setInterval(() => {
+      const t = Date.now();
+      setNow(previous => clockDue(previous, t, deadlinesRef.current) ? t : previous);
+    }, 1000);
+    return () => clearInterval(timer);
   }, [active]);
   return now;
 }
 
 // Tracks real screen coordinates of an element. When it appears or shifts (scroll, resize, sibling change,
 // collapse, new row), buttons ignore input for MOVE_GUARD_MS (500ms).
-export function usePositionGuard(ref) {
+function usePositionGuard(ref, active) {
   const rectRef = useRef(null);
   const movedAtRef = useRef(0);
   const timerRef = useRef(null);
@@ -83,17 +70,18 @@ export function usePositionGuard(ref) {
   }, [arm, ref]);
 
   useLayoutEffect(() => {
+    if (!active) return;
     arm();
     return () => clearTimeout(timerRef.current);
-  }, [arm]);
+  }, [active, arm]);
 
   useLayoutEffect(() => {
-    check();
+    if (active) check();
   });
 
   useEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!active || !el) return;
     const onMove = () => check();
     window.addEventListener('scroll', onMove, true);
     window.addEventListener('resize', onMove);
@@ -108,10 +96,69 @@ export function usePositionGuard(ref) {
       window.removeEventListener('resize', onMove);
       ro?.disconnect();
     };
-  }, [check, ref]);
+  }, [active, check, ref]);
 
-  const isGuarded = useCallback(() => movedAtRef.current > 0 && Date.now() - movedAtRef.current < MOVE_GUARD_MS, []);
-  return { guarded, isGuarded, checkPosition: check };
+  const isGuarded = () => {
+    check();
+    return Date.now() - movedAtRef.current < MOVE_GUARD_MS;
+  };
+  return { guarded, isGuarded };
+}
+
+function useRequestCard(request, { inbox, now, busy, externalGuarded, externalIsGuarded }) {
+  const localRef = useRef(null);
+  const answering = useRef(false);
+  const localPos = usePositionGuard(localRef, !inbox);
+  const guarded = inbox ? externalGuarded : localPos.guarded;
+  const isGuarded = inbox ? externalIsGuarded : localPos.isGuarded;
+  const ended = requestEnded(request, now);
+  const disabled = busy || ended;
+  const blocksPress = () => busy || requestEnded(request) || isGuarded();
+
+  useLayoutEffect(() => {
+    if (inbox) return;
+    const card = localRef.current;
+    return () => {
+      if (!answering.current || !card?.contains(document.activeElement)) return;
+      const thread = card.closest('.thread');
+      if (!thread) return;
+      const cards = [...thread.querySelectorAll('[data-conversation-request]')];
+      const index = cards.indexOf(card);
+      const candidates = [...cards.slice(index + 1), ...cards.slice(0, index)];
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body || !thread.isConnected) return;
+        const next = candidates.find(el => el.isConnected && !el.hasAttribute('data-ended'));
+        (next || thread.querySelector('.composer textarea'))?.focus();
+      });
+    };
+  }, [inbox]);
+
+  const answer = async submit => {
+    if (answering.current) return;
+    answering.current = true;
+    try {
+      await submit();
+    } catch (error) {
+      answering.current = false;
+      throw error;
+    }
+  };
+
+  const cardProps = {
+    ref: localRef,
+    tabIndex: inbox ? undefined : -1,
+    'data-conversation-request': inbox ? undefined : '',
+    'data-ended': ended || undefined,
+    'data-guarded': guarded || undefined,
+    onClickCapture: e => {
+      if (e.target.closest('button') && (e.detail > 1 || blocksPress())) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
+  };
+  const buttonProps = { disabled, 'aria-disabled': guarded || undefined, onKeyDown: ignoreRepeatedConfirm };
+  return { localRef, cardProps, buttonProps, guarded, blocksPress, disabled, answer };
 }
 
 function ignoreRepeatedConfirm(e) {
@@ -123,24 +170,20 @@ function ignoreRepeatedConfirm(e) {
 
 // Allow / Always button that only accepts its own pointerdown->click or keydown->keyup
 // that began AFTER the button became available (not disabled, cooling, or move-guarded). A press without a pointer
-// (VoiceOver: click detail 0) counts only on the focused button after ASSIST_PRESS_MS.
+// (VoiceOver: click detail 0) counts on the focused button after the guards clear.
 function SafeAllowButton({ buttonRef, className, disabled, guarded, isGuarded, cooling, label, ariaLabel, onConfirm }) {
   const available = !disabled && !cooling;
-  const enabledAtRef = useRef(available ? Date.now() : Infinity);
   const pointerArmedRef = useRef(false);
   const keyArmedRef = useRef(null);
 
-  useEffect(() => {
-    if (available && !guarded) {
-      enabledAtRef.current = Date.now();
-    } else {
-      enabledAtRef.current = Infinity;
+  useLayoutEffect(() => {
+    if (!available || guarded) {
       pointerArmedRef.current = false;
       keyArmedRef.current = null;
     }
   }, [available, guarded]);
 
-  const canBegin = () => available && !isGuarded() && Date.now() >= enabledAtRef.current;
+  const canBegin = () => available && !guarded && !isGuarded();
 
   return (
     <button
@@ -179,14 +222,14 @@ function SafeAllowButton({ buttonRef, className, disabled, guarded, isGuarded, c
         e.preventDefault();
         const armed = keyArmedRef.current === e.key;
         keyArmedRef.current = null;
-        if (!armed || e.repeat || !available || isGuarded() || Date.now() < enabledAtRef.current) return;
+        if (!armed || e.repeat || !canBegin()) return;
         onConfirm();
       }}
       onClick={e => {
         const armed = pointerArmedRef.current;
         pointerArmedRef.current = false;
-        if (!available || isGuarded() || Date.now() < enabledAtRef.current) return;
-        const assisted = e.detail === 0 && document.activeElement === e.currentTarget && Date.now() - enabledAtRef.current >= ASSIST_PRESS_MS;
+        if (!canBegin()) return;
+        const assisted = e.detail === 0 && document.activeElement === e.currentTarget;
         if (!armed && !assisted) return;
         onConfirm();
       }}
@@ -203,11 +246,11 @@ function diffLineClass(line) {
   return 'diff-ctx';
 }
 
-function DiffBlock({ diffInfo, expanded, contentRef, onReview, showReview }) {
+function DiffBlock({ diffInfo, expanded, contentRef, onReview, showReview, buttonProps }) {
   if (!diffInfo.items.length) return null;
   let remaining = expanded ? Infinity : 8;
   return (
-    <div className="req-box req-diff-box" ref={contentRef} tabIndex={-1} aria-label="Requested file changes">
+    <div className="req-box" ref={contentRef} tabIndex={-1} aria-label="Requested file changes">
       <div className="req-box-head">
         <span className="req-box-label">Changes</span>
       </div>
@@ -218,8 +261,7 @@ function DiffBlock({ diffInfo, expanded, contentRef, onReview, showReview }) {
           const hiddenLines = item.hunks.length - shown.length;
           return (
             <div key={`${item.path}-${idx}`} className="req-diff-file">
-              <div className="req-diff-path"><code>{item.path || 'File'}</code>{!item.complete ? <span className="req-warning"> · Incomplete diff</span> : null}</div>
-              {item.note ? <div className="req-diff-note">{item.note}</div> : null}
+              <div className="req-diff-path"><code>{item.path || 'File'}</code></div>
               {shown.length ? (
                 <pre className="req-diff-pre">{shown.map((line, i) => <div key={i} className={diffLineClass(line)}>{line}</div>)}</pre>
               ) : null}
@@ -229,7 +271,7 @@ function DiffBlock({ diffInfo, expanded, contentRef, onReview, showReview }) {
         })}
       </div>
       {showReview ? (
-        <button type="button" className="btn sm req-review-btn" onKeyDown={ignoreRepeatedConfirm} onClick={e => { if (e.detail > 1) return; onReview(); }}>
+        <button type="button" className="btn sm req-review-btn" {...buttonProps} onClick={onReview}>
           {expanded ? 'Collapse changes' : diffInfo.expandLabel || 'Review changes'}
         </button>
       ) : null}
@@ -237,7 +279,7 @@ function DiffBlock({ diffInfo, expanded, contentRef, onReview, showReview }) {
   );
 }
 
-export function RequestContent({ label, raw, expanded, contentRef, onReview, showReview = true }) {
+function RequestContent({ label, raw, expanded, contentRef, onReview, buttonProps, showReview = true }) {
   const info = useMemo(() => inspectContent(raw), [raw]);
   if (!info.safe) return null;
   const shown = info.truncated && !expanded ? info.preview : info.safe;
@@ -252,8 +294,8 @@ export function RequestContent({ label, raw, expanded, contentRef, onReview, sho
           type="button"
           className="btn sm req-review-btn"
           aria-expanded={expanded}
-          onKeyDown={ignoreRepeatedConfirm}
-          onClick={e => { if (e.detail > 1) return; onReview(); }}
+          {...buttonProps}
+          onClick={onReview}
         >
           {expanded ? 'Show fewer lines' : info.expandLabel}
         </button>
@@ -262,10 +304,10 @@ export function RequestContent({ label, raw, expanded, contentRef, onReview, sho
   );
 }
 
-function MetaLine({ request, thread, now, inbox }) {
+function MetaLine({ request, thread, now, inbox, buttonProps }) {
   const owner = ownerInfo(request, thread);
   const ends = endsText(request, now);
-  const cwd = request.cwd ? sanitizeText(request.cwd).text : '';
+  const cwd = request.origin === 'cli' ? sanitizeText(request.cwd).text : '';
   return (
     <>
       <div className="req-meta-line">
@@ -274,7 +316,7 @@ function MetaLine({ request, thread, now, inbox }) {
           <button
             type="button"
             className="link req-owner-link"
-            onKeyDown={ignoreRepeatedConfirm}
+            {...buttonProps}
             onClick={guard(() => openThread(request.threadId))}
           >
             {owner.title}
@@ -283,12 +325,14 @@ function MetaLine({ request, thread, now, inbox }) {
         {owner.workspace ? <span>{owner.workspace}</span> : null}
         {ends ? <span className="req-ends">{ends}</span> : null}
       </div>
-      {cwd ? <div className="req-cwd">{cwdLabelText(request)} <code title={cwd}>{shortenMiddle(cwd)}</code></div> : null}
+      {request.origin === 'cli' ? (
+        <div className="req-cwd">{cwd ? <>{cwdLabelText(request)} <code title={cwd}>{shortenMiddle(cwd)}</code></> : 'Folder not reported'}</div>
+      ) : null}
     </>
   );
 }
 
-function LocationsBlock({ locations, expanded, onReview }) {
+function LocationsBlock({ locations, expanded, onReview, buttonProps }) {
   if (!locations.length) return null;
   const long = locations.length > PREVIEW_LINES;
   return (
@@ -302,7 +346,7 @@ function LocationsBlock({ locations, expanded, onReview }) {
         })}
       </ul>
       {long ? (
-        <button type="button" className="btn sm req-review-btn" aria-expanded={expanded} onKeyDown={ignoreRepeatedConfirm} onClick={e => { if (e.detail > 1) return; onReview(); }}>
+        <button type="button" className="btn sm req-review-btn" aria-expanded={expanded} {...buttonProps} onClick={onReview}>
           {expanded ? 'Show fewer locations' : `Show all ${locations.length} locations`}
         </button>
       ) : null}
@@ -329,7 +373,7 @@ export function Approval({
   request,
   inbox = false,
   thread = null,
-  now: externalNow,
+  now,
   busy = false,
   guarded: externalGuarded = false,
   isGuarded: externalIsGuarded = null,
@@ -340,18 +384,13 @@ export function Approval({
   error = '',
   hints = null
 }) {
-  const localRef = useRef(null);
+  const { localRef, cardProps, buttonProps, guarded, blocksPress, disabled, answer } = useRequestCard(
+    request, { inbox, now, busy, externalGuarded, externalIsGuarded }
+  );
   const contentRef = useRef(null);
   const diffRef = useRef(null);
   const agentTextRef = useRef(null);
   const coolTimerRef = useRef(null);
-  const deadline = request.endsAt ?? request.expiresAt;
-  const sharedNow = useSharedNow(externalNow === undefined && Boolean(deadline), [deadline]);
-  const now = externalNow ?? sharedNow;
-
-  const localPos = usePositionGuard(localRef);
-  const guarded = externalGuarded || localPos.guarded;
-  const isGuarded = useCallback(() => Boolean(externalIsGuarded?.()) || localPos.isGuarded(), [externalIsGuarded, localPos]);
 
   const [localExpanded, setLocalExpanded] = useState(false);
   const expanded = controlledExpanded ?? localExpanded;
@@ -378,6 +417,7 @@ export function Approval({
   const choices = allowedChoices(request, { inbox });
   const isSignIn = request.kind === 'sign-in';
   const noDetail = request.detail === false;
+  const openToAllow = inbox && noDetail && allowedChoices(request).has('allow');
   const ariaTarget = `${action}, ${owner.label}: ${owner.title}`;
 
   const sanitizedBlockedPath = request.blockedPath ? sanitizeText(request.blockedPath).text : '';
@@ -386,14 +426,18 @@ export function Approval({
   const detailNote = request.detailNote ? sanitizeText(request.detailNote).text : '';
   const notShown = request.truncated ? sanitizeText(request.truncated).text.replace(/^…\s*\((.*)\)$/, '$1') : '';
   const points = [
-    request.cwdOutside && 'Runs outside this workspace folder.',
+    request.origin === 'cli' && request.cwdOutside && 'Runs outside this workspace folder.',
     metaScan.hasHidden && metaScan.warning,
     info.warning,
     diffInfo.warning,
+    ...diffInfo.items.flatMap(item => [
+      !item.complete && (item.path ? `Incomplete diff: ${item.path}.` : 'Incomplete diff.'),
+      item.note
+    ]),
     !metaScan.fields.includes('reason') && reasonInfo.warning,
     notShown && `Not shown in full: ${notShown}.`,
-    !choices.has('allow') && !detailNote && !(inbox && noDetail) && 'This request can only be denied here.',
-    inbox && noDetail && 'Open the conversation to allow it.',
+    !choices.has('allow') && !detailNote && !openToAllow && 'This request can only be denied here.',
+    openToAllow && 'Open the conversation to allow it.',
     noDetail && 'The agent did not send all details.',
     detailNote
   ].filter(Boolean);
@@ -430,10 +474,10 @@ export function Approval({
   };
 
   const decide = decision => {
-    if (busy || isGuarded()) return;
+    if (blocksPress()) return;
     if (decision !== 'deny' && (needsReview || isCoolDown(readyAt))) return;
     if (onDecide) onDecide(decision);
-    else guard(() => answerApproval(request.id, decision))();
+    else guard(() => answer(() => answerApproval(request.id, decision)))();
   };
 
   const title = isSignIn ? 'Connector sign-in' : 'Tool approval';
@@ -441,21 +485,22 @@ export function Approval({
   const denyLabel = isSignIn ? 'Skip' : 'Deny';
 
   return (
-    <div ref={localRef} data-guarded={guarded || undefined} className={`approval${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : title}>
+    <div {...cardProps} className={`approval${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : title}>
       <div className="approval-title">
         <strong>{action}</strong>
         {!inbox && !isSignIn && sanitizedServer && sanitizedTool ? <span className="req-conv-sub"> · {sanitizedServer}: <code>{sanitizedTool}</code></span> : null}
       </div>
-      <MetaLine request={request} thread={thread} now={now} inbox={inbox} />
+      <MetaLine request={request} thread={thread} now={now} inbox={inbox} buttonProps={buttonProps} />
       {isSignIn && !noDetail ? <div className="approval-detail">Sign in opens its page in your browser. The reply continues after you approve. Skip continues without {sanitizedServer}.</div> : null}
       {sanitizedBlockedPath ? <div className="approval-detail">Path: <code>{sanitizedBlockedPath}</code></div> : null}
-      <LocationsBlock locations={locations} expanded={expanded} onReview={toggleExpand} />
+      <LocationsBlock locations={locations} expanded={expanded} onReview={toggleExpand} buttonProps={buttonProps} />
       <RequestContent
         label={isSignIn ? 'Address' : extracted.label}
         raw={extracted.text}
         expanded={expanded}
         contentRef={contentRef}
         onReview={toggleExpand}
+        buttonProps={buttonProps}
         showReview={!diffInfo.items.length || hasTruncatedContent}
       />
       <DiffBlock
@@ -463,6 +508,7 @@ export function Approval({
         expanded={expanded}
         contentRef={diffRef}
         onReview={toggleExpand}
+        buttonProps={buttonProps}
         showReview={hasTruncatedDiff}
       />
       <RequestContent
@@ -471,6 +517,7 @@ export function Approval({
         expanded={expanded}
         contentRef={agentTextRef}
         onReview={toggleExpand}
+        buttonProps={buttonProps}
         showReview={hasTruncatedAgentText}
       />
       <RequestContent
@@ -478,20 +525,21 @@ export function Approval({
         raw={extracted.reason}
         expanded={expanded}
         onReview={toggleExpand}
+        buttonProps={buttonProps}
       />
       {needsReview && choices.has('allow') ? <div className="req-review-note">Review the full content above before allowing.</div> : null}
-      {error ? <div className="req-error" role="alert">{error}</div> : null}
+      {error ? <div className="req-error">{error}</div> : null}
       <Notice points={points} />
       <div className="approval-actions">
         {choices.has('deny') ? (
-          <button type="button" className="btn" disabled={busy} aria-disabled={guarded || undefined} aria-label={`${denyLabel}: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => decide('deny')}>{denyLabel}</button>
+          <button type="button" className="btn" {...buttonProps} aria-label={`${denyLabel}: ${ariaTarget}`} onClick={() => decide('deny')}>{denyLabel}</button>
         ) : null}
         {!inbox && !isSignIn && choices.has('always') ? (
           <SafeAllowButton
             className="btn"
-            disabled={busy || needsReview}
+            disabled={disabled || needsReview}
             guarded={guarded}
-            isGuarded={isGuarded}
+            isGuarded={blocksPress}
             cooling={cooling}
             label={alwaysLabel(request)}
             ariaLabel={`${alwaysLabel(request)}: ${owner.title}`}
@@ -499,14 +547,14 @@ export function Approval({
           />
         ) : null}
         {inbox && noDetail ? (
-          <button type="button" className="btn" disabled={busy} aria-label={`Open conversation: ${owner.title}`} onKeyDown={ignoreRepeatedConfirm} onClick={guard(() => openThread(request.threadId))}>Open conversation</button>
+          <button type="button" className="btn" {...buttonProps} aria-label={`Open conversation: ${owner.title}`} onClick={guard(() => openThread(request.threadId))}>Open conversation</button>
         ) : choices.has('allow') ? (
           <SafeAllowButton
             buttonRef={allowRef}
             className={`btn${needsReview || cooling ? '' : ' primary'}`}
-            disabled={busy || needsReview}
+            disabled={disabled || needsReview}
             guarded={guarded}
-            isGuarded={isGuarded}
+            isGuarded={blocksPress}
             cooling={cooling}
             label={allowLabel}
             ariaLabel={`${allowLabel}: ${ariaTarget}`}
@@ -524,7 +572,7 @@ export function Question({
   request,
   inbox = false,
   thread = null,
-  now: externalNow,
+  now,
   busy = false,
   guarded: externalGuarded = false,
   isGuarded: externalIsGuarded = null,
@@ -532,14 +580,9 @@ export function Question({
   error = '',
   hints = null
 }) {
-  const localRef = useRef(null);
-  const deadline = request.endsAt ?? request.expiresAt;
-  const sharedNow = useSharedNow(externalNow === undefined && Boolean(deadline), [deadline]);
-  const now = externalNow ?? sharedNow;
-
-  const localPos = usePositionGuard(localRef);
-  const guarded = externalGuarded || localPos.guarded;
-  const isGuarded = useCallback(() => Boolean(externalIsGuarded?.()) || localPos.isGuarded(), [externalIsGuarded, localPos]);
+  const { cardProps, buttonProps, blocksPress, disabled, answer } = useRequestCard(
+    request, { inbox, now, busy, externalGuarded, externalIsGuarded }
+  );
 
   const draft = useStore(s => s.questionDrafts[request.id]);
   const picked = draft?.picked || {};
@@ -568,15 +611,15 @@ export function Question({
   const ready = questionReady(questions, draft);
 
   const send = value => {
-    if (busy || isGuarded()) return;
+    if (blocksPress()) return;
     if (onAnswer) onAnswer(value);
-    else guard(() => answerQuestion(request.id, value))();
+    else guard(() => answer(() => answerQuestion(request.id, value)))();
   };
 
   return (
-    <div ref={localRef} data-guarded={guarded || undefined} className={`question${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : 'Questions from the model'}>
+    <div {...cardProps} className={`question${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : 'Questions from the model'}>
       <div className="approval-title"><strong>{action}</strong></div>
-      <MetaLine request={request} thread={thread} now={now} inbox={inbox} />
+      <MetaLine request={request} thread={thread} now={now} inbox={inbox} buttonProps={buttonProps} />
       {questions.map(q => {
         const header = q.header ? sanitizeText(q.header).text : '';
         const qText = sanitizeText(q.question || '').text;
@@ -591,12 +634,10 @@ export function Question({
                   <button
                     type="button"
                     key={o.label}
-                    disabled={busy}
-                    aria-disabled={guarded || undefined}
+                    {...buttonProps}
                     className={`question-option ${(picked[q.id] || []).includes(o.label) ? 'on' : ''}`}
                     aria-pressed={(picked[q.id] || []).includes(o.label)}
-                    onKeyDown={ignoreRepeatedConfirm}
-                    onClick={() => { if (!busy && !isGuarded()) toggle(q, o.label); }}
+                    onClick={() => toggle(q, o.label)}
                   >
                     <strong>{label}</strong>{desc ? <span>{desc}</span> : null}
                   </button>
@@ -605,7 +646,7 @@ export function Question({
             </div>
             <input
               className="question-other"
-              disabled={busy}
+              disabled={disabled}
               aria-label={`Your own answer: ${qText}`}
               placeholder={q.multiSelect ? 'Add your own answer' : 'Or type your own answer'}
               value={other[q.id] || ''}
@@ -614,15 +655,15 @@ export function Question({
           </fieldset>
         );
       })}
-      {error ? <div className="req-error" role="alert">{error}</div> : null}
+      {error ? <div className="req-error">{error}</div> : null}
       <Notice points={[
         metaScan.hasHidden && metaScan.warning,
         request.droppedQuestions > 0 && `${request.droppedQuestions} more ${request.droppedQuestions === 1 ? 'question was' : 'questions were'} not shown.`,
         ...questions.filter(q => q.droppedOptions > 0).map(q => `${sanitizeText(q.header || q.question || '').text}: ${q.droppedOptions} more ${q.droppedOptions === 1 ? 'option was' : 'options were'} not shown.`)
       ].filter(Boolean)} />
       <div className="approval-actions">
-        <button type="button" className="btn" disabled={busy} aria-disabled={guarded || undefined} aria-label={`Skip: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => send(null)}>Skip</button>
-        <button type="button" className="btn primary" disabled={busy || !ready} aria-disabled={guarded || undefined} aria-label={`Send answers: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => send(answers)}>Send answers</button>
+        <button type="button" className="btn" {...buttonProps} aria-label={`Skip: ${ariaTarget}`} onClick={() => send(null)}>Skip</button>
+        <button type="button" className="btn primary" {...buttonProps} disabled={disabled || !ready} aria-label={`Send answers: ${ariaTarget}`} onClick={() => send(answers)}>Send answers</button>
       </div>
       <KeyHints hints={hints} />
     </div>

@@ -76,16 +76,20 @@ test('extractContent renders Claude Bash command and description separately and 
 });
 
 test('actionLabel uses source: Codex Command/File change and MCP always Use <server>: <tool>', async () => {
-  const { actionLabel } = await view;
+  const { actionLabel, isMcpRequest } = await view;
   assert.equal(actionLabel({ server: 'Codex', cwdLabel: 'command', tool: 'Command', input: 'ls' }), 'Run a command');
   assert.equal(actionLabel({ server: 'Codex', cwdLabel: 'start', tool: 'File change', diffs: [{ path: 'a.js' }, { path: 'b.js' }] }), 'Change 2 files');
   assert.equal(actionLabel({ server: 'Codex', cwdLabel: 'start', tool: 'File change', input: {} }), 'Change files');
-  assert.equal(actionLabel({ server: 'GitHub', tool: 'delete', input: {} }), 'Use GitHub: delete');
-  assert.equal(actionLabel({ server: 'Ops', tool: 'execute', input: {} }), 'Use Ops: execute');
-  assert.equal(actionLabel({ server: 'GitHub', tool: 'create_issue', input: {} }), 'Use GitHub: create_issue');
+  assert.equal(actionLabel({ origin: 'mcp', server: 'GitHub', tool: 'delete', input: {} }), 'Use GitHub: delete');
+  assert.equal(actionLabel({ origin: 'mcp', server: 'Ops', tool: 'execute', input: {} }), 'Use Ops: execute');
+  assert.equal(actionLabel({ origin: 'mcp', server: 'GitHub', tool: 'create_issue', input: {} }), 'Use GitHub: create_issue');
   assert.equal(actionLabel({ server: 'Claude Code', cwdLabel: 'start', tool: 'Bash', input: { command: 'ls' } }), 'Run a command');
   assert.equal(actionLabel({ server: 'Claude Code', cwdLabel: 'start', tool: 'Edit', input: { files: [{ path: 'a.js' }, { path: 'b.js' }] } }), 'Change 2 files');
   assert.equal(actionLabel({ kind: 'sign-in', server: 'Linear' }), 'Sign in to Linear');
+  assert.equal(isMcpRequest({ server: 'Codex', tool: 'Command' }), false);
+  assert.equal(isMcpRequest({ origin: 'api', server: 'Codex', tool: 'Command' }), false);
+  assert.equal(isMcpRequest({ origin: 'cli', server: 'Codex', tool: 'Command' }), false);
+  assert.equal(isMcpRequest({ origin: 'mcp', cwd: '/tmp/repo', cwdLabel: 'command' }), true);
   assert.equal(actionLabel({ questions: [{ id: '0' }, { id: '1' }] }), 'Answer 2 questions');
 });
 
@@ -94,7 +98,7 @@ test('alwaysLabel states real grant and allowedChoices removes always when detai
   assert.equal(alwaysLabel({ server: 'Codex', cwdLabel: 'command', tool: 'Command' }), 'Allow every command from Codex in this conversation');
   assert.equal(alwaysLabel({ server: 'Codex', cwdLabel: 'start', tool: 'File change' }), 'Allow every file change from Codex in this conversation');
   assert.equal(alwaysLabel({ server: 'Claude Code', cwdLabel: 'start', tool: 'Bash' }), 'Allow every Bash command from Claude Code in this conversation');
-  assert.equal(alwaysLabel({ server: 'GitHub', tool: 'create_issue' }), 'Allow every call of create_issue on GitHub in this conversation');
+  assert.equal(alwaysLabel({ origin: 'mcp', server: 'GitHub', tool: 'create_issue' }), 'Allow every call of create_issue on GitHub in this conversation');
 
   assert.deepEqual([...allowedChoices({ choices: ['allow', 'always', 'deny'], detail: false })], ['allow', 'deny']);
   assert.deepEqual([...allowedChoices({ choices: ['allow', 'always', 'deny'] }, { inbox: true })], ['allow', 'deny']);
@@ -105,6 +109,7 @@ test('alwaysLabel states real grant and allowedChoices removes always when detai
 test('scanRequestMetadata catches hidden characters in path, folder, reason, title, tool, server, questions, options', async () => {
   const { scanRequestMetadata } = await view;
   const res = scanRequestMetadata({
+    origin: 'cli',
     server: 'Git\u200BHub',
     tool: 'edit',
     cwd: '/tmp/\u202Erepo',
@@ -144,7 +149,10 @@ test('endsText, sortOldestFirst, questionReady, rectMoved, and cooldown helpers'
   const { endsText, sortOldestFirst, questionAnswers, questionReady, rectMoved, isMoveGuarded, isCoolDown, shouldIgnoreInboxKey } = await view;
   const now = 1_000_000;
   assert.equal(endsText({ endsAt: now + 6 * 60_000 }, now), 'Ends in 6 min, then it is denied');
-  assert.equal(endsText({ expiresAt: now + 30_000, questions: [] }, now), 'Ends in under 1 min, then it is skipped');
+  assert.equal(endsText({ expiresAt: now + 30_000, questions: [] }, now), 'Ends in 30 sec, then it is skipped');
+  assert.equal(endsText({ endsAt: now + 1 }, now), 'Ends in 1 sec, then it is denied');
+  assert.equal(endsText({ endsAt: now }, now), 'This request has ended.');
+  assert.equal(endsText({ endsAt: now - 1 }, now), 'This request has ended.');
   assert.equal(endsText({}, now), '');
 
   const sorted = sortOldestFirst([{ id: 'c', createdAt: 30 }, { id: 'a1', createdAt: 10 }, { id: 'b' }, { id: 'a2', createdAt: 10 }]);
@@ -170,11 +178,11 @@ test('endsText, sortOldestFirst, questionReady, rectMoved, and cooldown helpers'
   assert.equal(shouldIgnoreInboxKey({ repeat: false, target: { matches: () => false } }), false);
 });
 
-test('a connector named like a CLI stays MCP: only a request with a folder from main is a CLI request', async () => {
+test('a connector named like a CLI stays MCP when its origin is MCP', async () => {
   const { actionLabel, alwaysLabel } = await view;
   for (const server of ['Local', 'Codex', 'Claude Code']) {
-    assert.equal(actionLabel({ server, tool: 'command', input: {} }), `Use ${server}: command`);
-    assert.equal(alwaysLabel({ server, tool: 'command' }), `Allow every call of command on ${server} in this conversation`);
+    assert.equal(actionLabel({ origin: 'mcp', server, tool: 'command', input: {} }), `Use ${server}: command`);
+    assert.equal(alwaysLabel({ origin: 'mcp', server, tool: 'command' }), `Allow every call of command on ${server} in this conversation`);
   }
 });
 
