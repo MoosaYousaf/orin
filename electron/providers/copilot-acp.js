@@ -25,6 +25,10 @@ function apply(update, draft, state = {}) {
   else if (kind === 'tool_call' || kind === 'tool_call_update') {
     const id = update.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === id);
+    if (update.rawInput !== undefined) {
+      state.rawInputs ||= new Map();
+      state.rawInputs.set(id, update.rawInput);
+    }
     if (!shown && kind === 'tool_call') draft.tool({ id, name: toolName(update), input: update.rawInput ?? update.title });
     else if (shown && update.rawInput !== undefined) draft.tool({ id, input: update.rawInput });
     if (update.status === 'completed' || update.status === 'failed') {
@@ -44,10 +48,49 @@ const MAX_DIFF_LINES = 400;
 const MAX_DIFF_MS = 50;
 const MAX_DIFF_CELLS = 250000;
 const KNOWN_OPTION_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'reject_always']);
+const READ_LIKE_KINDS = new Set(['read', 'search', 'think']);
+const CHANGE_KINDS = new Set(['edit', 'delete', 'move']);
+const CONTENT_ARG_KEYS = new Set(['content', 'newText', 'oldText', 'new_string', 'old_string', 'replacement', 'patch', 'diff']);
+const NEW_CONTENT_KEYS = ['newText', 'new_string', 'content', 'patch', 'diff', 'text', 'replacement', 'edits', 'changes'];
+const BINARY_NOTE = 'Binary file, content not shown';
 
 function clipText(value, max = MAX_TEXT) {
   if (typeof value !== 'string' || value.length <= max) return { text: value, cut: false };
   return { text: `${value.slice(0, max)}\n… (${value.length - max} more characters not shown)`, cut: true };
+}
+
+function isBinaryText(value) {
+  return typeof value === 'string' && value.includes('\u0000');
+}
+
+function lineEndingStats(text) {
+  if (typeof text !== 'string') return null;
+  const crlf = (text.match(/\r\n/g) || []).length;
+  const noCrlf = text.replace(/\r\n/g, '');
+  const lf = (noCrlf.match(/\n/g) || []).length;
+  const cr = (noCrlf.match(/\r/g) || []).length;
+  const trailingNewline = text.length > 0 && /\r?\n$/.test(text);
+  return { crlf, lf, cr, trailingNewline };
+}
+
+function lineEndingNotes(oldText, newText) {
+  const o = lineEndingStats(oldText);
+  const n = lineEndingStats(newText);
+  if (!o || !n) return [];
+  const notes = [];
+  if (o.crlf !== n.crlf || o.lf !== n.lf || o.cr !== n.cr) {
+    if (o.crlf === 0 && o.lf > 0 && n.crlf > 0 && n.lf === 0) {
+      notes.push(`Line endings change: LF to CRLF in ${n.crlf} ${n.crlf === 1 ? 'line' : 'lines'}`);
+    } else if (o.lf === 0 && o.crlf > 0 && n.lf > 0 && n.crlf === 0) {
+      notes.push(`Line endings change: CRLF to LF in ${n.lf} ${n.lf === 1 ? 'line' : 'lines'}`);
+    } else {
+      notes.push('Line endings change');
+    }
+  }
+  if (o.trailingNewline !== n.trailingNewline) {
+    notes.push(n.trailingNewline ? 'Newline added at end of file' : 'No newline at end of file');
+  }
+  return notes;
 }
 
 function splitLines(text) {
@@ -59,7 +102,12 @@ function splitLines(text) {
 
 // Computes unified diff hunks with context lines and 1-based line numbers under strict time and size bounds.
 function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, maxLines = MAX_DIFF_LINES, maxMs = MAX_DIFF_MS, maxCells = MAX_DIFF_CELLS, now = Date.now } = {}) {
+  if (isBinaryText(oldText) || isBinaryText(newText)) {
+    return { hunks: [], complete: false, note: BINARY_NOTE };
+  }
   const started = now();
+  const metaNotes = lineEndingNotes(oldText, newText);
+  const metaNote = metaNotes.length ? metaNotes.join('; ') : null;
   const a = oldText === undefined ? [] : splitLines(oldText);
   const b = newText === undefined ? [] : splitLines(newText);
   let prefix = 0;
@@ -68,7 +116,10 @@ function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, m
   while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
   const aMid = a.slice(prefix, a.length - suffix);
   const bMid = b.slice(prefix, b.length - suffix);
-  if (!aMid.length && !bMid.length) return { hunks: [], complete: true, note: null };
+  if (!aMid.length && !bMid.length) {
+    if (metaNote) return { hunks: [`\\ ${metaNote}`], complete: true, note: metaNote };
+    return { hunks: [], complete: true, note: null };
+  }
 
   // Build ops within the changed middle region.
   const ops = [];
@@ -167,11 +218,46 @@ function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, m
       if (!complete) break;
     }
   }
-  return { hunks, complete, note };
+  if (metaNote && complete) pushLine(`\\ ${metaNote}`);
+  return { hunks, complete, note: note || metaNote };
 }
 
 function boundPath(value) {
   return clipText(String(value ?? ''), MAX_PATH);
+}
+
+function isEmptyPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
+}
+
+function hasCommand(raw, title) {
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    return !!t && !(typeof title === 'string' && t === title.trim());
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  for (const key of ['command', 'cmd']) {
+    const v = raw[key];
+    if (typeof v === 'string' && v.trim()) return true;
+    if (Array.isArray(v) && v.length > 0) return true;
+  }
+  return false;
+}
+
+function hasNewContent(raw, kind) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  for (const key of NEW_CONTENT_KEYS) {
+    const v = raw[key];
+    if (typeof v === 'string' && v.length > 0) return true;
+    if (Array.isArray(v) && v.length > 0) return true;
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0) return true;
+  }
+  if (kind === 'move') {
+    for (const key of ['destination', 'to', 'newPath', 'new_path']) {
+      if (typeof raw[key] === 'string' && raw[key].trim()) return true;
+    }
+  }
+  return false;
 }
 
 function isMeaningfulInput(value, title) {
@@ -181,46 +267,28 @@ function isMeaningfulInput(value, title) {
     return !!trimmed && !(typeof title === 'string' && trimmed === title.trim());
   }
   if (Array.isArray(value)) return value.length > 0;
-  return true; // plain object (including {}) or primitive
+  return true;
 }
 
-// Keeps protocol data (locations, diffs, truncated) strictly separate from model rawInput.
-// Never copies large diffs into draft input. Sets hasDetail: false with detailNote when incomplete or title/path-only.
-function buildInput(toolCall = {}, shownInput, diffOptions = {}) {
-  const raw = toolCall.rawInput !== undefined ? toolCall.rawInput : shownInput;
+// Keeps protocol data (locations, diffs, contentText, truncated) strictly separate from model rawInput.
+// Never copies large diffs into draft input. Never uses an earlier title as input.
+function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
+  const raw = toolCall.rawInput !== undefined ? toolCall.rawInput : shownRawInput;
+  const kind = toolCall.kind;
   const rawLocations = Array.isArray(toolCall.locations) ? toolCall.locations.filter(l => l?.path) : [];
   const rawDiffs = Array.isArray(toolCall.content) ? toolCall.content.filter(c => c?.type === 'diff') : [];
+  const rawTextBlocks = Array.isArray(toolCall.content)
+    ? toolCall.content.filter(c => c?.type === 'content' && c.content?.type === 'text' && typeof c.content.text === 'string' && c.content.text)
+    : [];
+  const hasBinaryResource = Array.isArray(toolCall.content) && toolCall.content.some(c => c?.type === 'resource' && c.resource?.blob);
 
   const notes = [];
   const detailNotes = [];
   let incomplete = false;
 
-  // Bound model rawInput separately.
-  let input;
-  const hasRaw = isMeaningfulInput(raw, toolCall.title);
-  if (hasRaw) {
-    if (typeof raw === 'string') {
-      const clipped = clipText(raw, MAX_TEXT);
-      input = clipped.text;
-      if (clipped.cut) {
-        incomplete = true;
-        notes.push('arguments truncated');
-        detailNotes.push('The arguments were too large to show completely.');
-      }
-    } else if (raw && typeof raw === 'object') {
-      let serialized = '';
-      try { serialized = JSON.stringify(raw); } catch { serialized = ''; }
-      if (serialized && serialized.length > MAX_JSON) {
-        input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
-        incomplete = true;
-        notes.push('arguments truncated');
-        detailNotes.push('The arguments were too large to show completely.');
-      } else {
-        input = raw;
-      }
-    } else {
-      input = raw;
-    }
+  if (hasBinaryResource) {
+    incomplete = true;
+    detailNotes.push(BINARY_NOTE);
   }
 
   // Bound protocol locations separately.
@@ -242,9 +310,10 @@ function buildInput(toolCall = {}, shownInput, diffOptions = {}) {
     }
   }
 
-  // Compute bounded diff hunks separately.
+  // Compute bounded diff hunks separately (before rawInput so complete diffs can replace repeated raw content).
   let diffs;
   let hasCompleteDiff = false;
+  let allDiffsComplete = false;
   if (rawDiffs.length) {
     let budget = diffOptions.maxBytes ?? MAX_DIFF_BYTES;
     diffs = rawDiffs.slice(0, MAX_DIFFS).map(d => {
@@ -259,7 +328,7 @@ function buildInput(toolCall = {}, shownInput, diffOptions = {}) {
       budget = Math.max(0, budget - used);
       if (!res.complete) {
         incomplete = true;
-        notes.push('diff truncated');
+        notes.push(res.note === BINARY_NOTE ? 'binary file' : 'diff truncated');
         if (res.note) detailNotes.push(res.note);
       } else if (res.hunks.length > 0) {
         hasCompleteDiff = true;
@@ -271,13 +340,92 @@ function buildInput(toolCall = {}, shownInput, diffOptions = {}) {
       notes.push(`${rawDiffs.length - MAX_DIFFS} more diffs not shown`);
       detailNotes.push('Not all file diffs could be shown.');
     }
+    allDiffsComplete = rawDiffs.length <= MAX_DIFFS && diffs.every(d => d.complete);
+  }
+
+  // Forward agent text blocks in their own field (for execute when command is only there).
+  let contentText;
+  if (rawTextBlocks.length && (kind === 'execute' || !isMeaningfulInput(raw, toolCall.title))) {
+    const joined = rawTextBlocks.map(b => b.content.text).join('\n');
+    const clipped = clipText(joined, MAX_TEXT);
+    contentText = `Text from agent:\n${clipped.text}`;
+    if (clipped.cut) notes.push('agent text truncated');
+  }
+
+  // Bound model rawInput separately; drop repeated content when a complete diff already shows the change.
+  let input;
+  const hasRaw = isMeaningfulInput(raw, toolCall.title);
+  if (hasRaw) {
+    if (typeof raw === 'string') {
+      if (isBinaryText(raw)) {
+        incomplete = true;
+        detailNotes.push(BINARY_NOTE);
+      } else {
+        const clipped = clipText(raw, MAX_TEXT);
+        if (clipped.cut && allDiffsComplete && hasCompleteDiff && rawDiffs.some(d => d.newText === raw || d.oldText === raw)) {
+          notes.push('repeated content omitted; shown in diff');
+        } else {
+          input = clipped.text;
+          if (clipped.cut) {
+            incomplete = true;
+            notes.push('arguments truncated');
+            detailNotes.push('The arguments were too large to show completely.');
+          }
+        }
+      }
+    } else if (raw && typeof raw === 'object') {
+      let serialized = '';
+      try { serialized = JSON.stringify(raw); } catch { serialized = ''; }
+      if (serialized && serialized.length > MAX_JSON) {
+        if (!Array.isArray(raw) && allDiffsComplete && hasCompleteDiff) {
+          const reduced = {};
+          let droppedContent = false;
+          let otherBig = false;
+          for (const [k, v] of Object.entries(raw)) {
+            if (CONTENT_ARG_KEYS.has(k)) { droppedContent = true; continue; }
+            let vs = '';
+            try { vs = JSON.stringify(v); } catch { vs = ''; }
+            if (vs.length > 1000) otherBig = true;
+            reduced[k] = v;
+          }
+          let reducedStr = '';
+          try { reducedStr = JSON.stringify(reduced); } catch { reducedStr = ''; }
+          if (droppedContent && !otherBig && reducedStr.length <= MAX_JSON) {
+            input = reduced;
+            notes.push('repeated content omitted; shown in diff');
+          } else {
+            input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
+            incomplete = true;
+            notes.push('arguments truncated');
+            detailNotes.push('The arguments were too large to show completely.');
+          }
+        } else {
+          input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
+          incomplete = true;
+          notes.push('arguments truncated');
+          detailNotes.push('The arguments were too large to show completely.');
+        }
+      } else {
+        input = raw;
+      }
+    } else {
+      input = raw;
+    }
   }
 
   const truncated = notes.length ? `… (${[...new Set(notes)].join('; ')})` : undefined;
-  let hasDetail = !incomplete && (hasRaw || hasCompleteDiff);
+  let hasDetail = false;
+  if (!incomplete) {
+    if (CHANGE_KINDS.has(kind)) hasDetail = hasCompleteDiff || hasNewContent(input, kind);
+    else if (kind === 'execute') hasDetail = hasCommand(input, toolCall.title);
+    else if (READ_LIKE_KINDS.has(kind)) hasDetail = hasCompleteDiff || isEmptyPlainObject(input) || (hasRaw && !isEmptyPlainObject(input));
+    else hasDetail = hasCompleteDiff || (hasRaw && !isEmptyPlainObject(input));
+  }
   if (!hasDetail && !detailNotes.length) {
-    if (locations?.length) detailNotes.push('Only a file path was provided; no command, arguments, or change.');
-    else if (rawDiffs.length) detailNotes.push('No changed lines were provided.');
+    if (kind === 'execute') detailNotes.push('No command was provided in the arguments.');
+    else if (CHANGE_KINDS.has(kind) && rawDiffs.length && !hasCompleteDiff) detailNotes.push('No changed lines were provided.');
+    else if (CHANGE_KINDS.has(kind)) detailNotes.push('No complete diff or new content was provided.');
+    else if (locations?.length) detailNotes.push('Only a file path was provided; no command, arguments, or change.');
     else detailNotes.push('No command, arguments, or change was provided.');
   }
   const detailNote = !hasDetail ? [...new Set(detailNotes)].join(' ') : undefined;
@@ -285,6 +433,7 @@ function buildInput(toolCall = {}, shownInput, diffOptions = {}) {
     input,
     ...(locations ? { locations } : {}),
     ...(diffs ? { diffs } : {}),
+    ...(contentText ? { contentText } : {}),
     ...(truncated ? { truncated } : {}),
     hasDetail,
     ...(detailNote ? { detailNote } : {})
@@ -418,7 +567,7 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     const callId = toolCall.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
     const tool = shown?.name || toolName(toolCall);
-    const built = buildInput(toolCall, shown?.input);
+    const built = buildInput(toolCall, state.rawInputs?.get(callId));
     const optInfo = inspectOptions(options);
     const choices = permissionChoices(options);
     const detailNote = [built.detailNote, optInfo.ambiguous ? optInfo.note : null].filter(Boolean).join(' ') || undefined;
@@ -435,6 +584,7 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
           input: built.input,
           ...(built.locations ? { locations: built.locations } : {}),
           ...(built.diffs ? { diffs: built.diffs } : {}),
+          ...(built.contentText ? { contentText: built.contentText } : {}),
           ...(built.truncated ? { truncated: built.truncated } : {}),
           description: toolCall.title,
           choices,

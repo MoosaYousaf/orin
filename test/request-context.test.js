@@ -10,6 +10,134 @@ const { Runner, normalizeQuestions } = require('../electron/runner');
 const { PendingDecisions } = require('../electron/pending-decisions');
 const { Draft } = require('../electron/draft');
 
+test('SECOND REVIEW 1, 2, 3, 6: ACP detail rules, contentText, line endings/EOF newline, diff-covered rawInput, binary', () => {
+  // 1a. edit/delete/move with path alone -> detail: false.
+  const editPathOnly = acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { path: 'a.js' } });
+  assert.equal(editPathOnly.hasDetail, false);
+  const delPathOnly = acp.buildInput({ kind: 'delete', title: 'Delete', rawInput: { path: 'a.js' } });
+  assert.equal(delPathOnly.hasDetail, false);
+  const movePathOnly = acp.buildInput({ kind: 'move', title: 'Move', rawInput: { path: 'a.js' } });
+  assert.equal(movePathOnly.hasDetail, false);
+
+  // 1b. edit with new content in args -> detail: true.
+  const editWithContent = acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: { path: 'a.js', newText: 'hello' } });
+  assert.equal(editWithContent.hasDetail, true);
+
+  // 1c. rawInput: {} is complete ONLY for read, search, think.
+  assert.equal(acp.buildInput({ kind: 'read', title: 'Read', rawInput: {} }).hasDetail, true);
+  assert.equal(acp.buildInput({ kind: 'search', title: 'Search', rawInput: {} }).hasDetail, true);
+  assert.equal(acp.buildInput({ kind: 'think', title: 'Think', rawInput: {} }).hasDetail, true);
+  assert.equal(acp.buildInput({ kind: 'edit', title: 'Edit', rawInput: {} }).hasDetail, false);
+  assert.equal(acp.buildInput({ kind: 'execute', title: 'Run', rawInput: {} }).hasDetail, false);
+
+  // 1d. execute with command only in text content block -> contentText marked as from agent, detail: false.
+  const execTextOnly = acp.buildInput({
+    kind: 'execute',
+    title: 'Run command',
+    content: [{ type: 'content', content: { type: 'text', text: 'rm -rf build' } }]
+  });
+  assert.equal(execTextOnly.hasDetail, false);
+  assert.match(execTextOnly.contentText, /agent/i);
+  assert.match(execTextOnly.contentText, /rm -rf build/);
+
+  // 1e. execute with command in rawInput -> detail: true.
+  const execCmd = acp.buildInput({ kind: 'execute', title: 'Run', rawInput: { command: 'npm test' } });
+  assert.equal(execCmd.hasDetail, true);
+
+  // 2. Line ending change and EOF newline change must not return empty complete diff.
+  const lf = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\n') + '\n';
+  const crlf = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\r\n') + '\r\n';
+  const eolDiff = acp.diffHunks(lf, crlf);
+  assert.equal(eolDiff.complete, true);
+  assert.match(eolDiff.note || '', /Line endings change: LF to CRLF in 120 lines/);
+  assert.ok(eolDiff.hunks.length > 0);
+
+  const noEof = acp.diffHunks('a\nb\n', 'a\nb');
+  assert.equal(noEof.complete, true);
+  assert.match(noEof.note || '', /No newline at end of file/);
+  assert.ok(noEof.hunks.length > 0);
+
+  // Edit with identical old/new -> never complete with nothing to show (detail: false).
+  const identical = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit',
+    content: [{ type: 'diff', path: 'a.js', oldText: 'same\n', newText: 'same\n' }]
+  });
+  assert.equal(identical.hasDetail, false);
+
+  // 3. Oversized rawInput (> 12k) covered by a complete diff keeps detail: true and drops repeated content.
+  const bigSame = Array.from({ length: 600 }, (_, i) => `const x${i} = ${i};`).join('\n');
+  const bigChanged = bigSame.replace('const x300 = 300;', 'const x300 = 999;');
+  const covered = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit big file',
+    rawInput: { path: 'big.js', oldText: bigSame, newText: bigChanged },
+    content: [{ type: 'diff', path: 'big.js', oldText: bigSame, newText: bigChanged }]
+  });
+  assert.equal(covered.hasDetail, true);
+  assert.equal(covered.diffs[0].complete, true);
+  assert.equal(covered.input.newText, undefined);
+  assert.equal(covered.input.oldText, undefined);
+  assert.match(covered.truncated || '', /diff/i);
+
+  // Non-content oversized arg keeps detail: false.
+  const otherBig = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit big arg',
+    rawInput: { path: 'big.js', extra: 'z'.repeat(13000) },
+    content: [{ type: 'diff', path: 'big.js', oldText: 'a\n', newText: 'b\n' }]
+  });
+  assert.equal(otherBig.hasDetail, false);
+
+  // 6. Binary content -> "Binary file, content not shown" and detail: false.
+  const binary = acp.buildInput({
+    kind: 'edit',
+    title: 'Edit image',
+    content: [{ type: 'diff', path: 'img.png', oldText: 'PNG\u0000data', newText: 'PNG\u0000next' }]
+  });
+  assert.equal(binary.hasDetail, false);
+  assert.match(binary.detailNote || '', /Binary file, content not shown/);
+  assert.match(binary.diffs[0].note || '', /Binary file, content not shown/);
+});
+
+test('SECOND REVIEW 4 & 5: relative protocol cwd sends no cwd/command label; link/.. and symlinked root cwdOutside', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-cwd-'));
+  const realRoot = path.join(base, 'repo');
+  const symRoot = path.join(base, 'sym-repo');
+  const outside = path.join(base, 'outside');
+  fs.mkdirSync(realRoot);
+  fs.mkdirSync(outside);
+  fs.symlinkSync(realRoot, symRoot);
+  fs.symlinkSync(outside, path.join(realRoot, 'link'));
+  try {
+    const ws = { id: 'w1', name: 'Repo', path: symRoot };
+    const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo', allowedTools: [] };
+    const store = { data: { workspaces: [ws], threads: [thread] }, thread: () => thread, update: () => {} };
+    const runner = new Runner({ store, send: () => {} });
+
+    const rel = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: 'sub', cwdLabel: 'command' });
+    const linkParent = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/link/../secret` });
+    const linkNew = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/link/newdir/file` });
+    const missingDotDot = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/missing/../ok` });
+    const insideNew = runner.ask('t1', { server: 'Codex', name: 'Command', tool: 'Command', input: 'ls', cwd: `${symRoot}/newdir/file` });
+
+    const [rv, lpv, lnv, mdv, inv] = runner.decisions.snapshot();
+    // 4. Relative protocol cwd -> no cwd, never labeled 'command'.
+    assert.equal(rv.cwd, undefined);
+    assert.equal(rv.cwdLabel, undefined);
+    // 5. link/.. escapes symlinked root; link/newdir/file escapes; missing/.. is uncertain -> true; inside newdir/file -> false.
+    assert.equal(lpv.cwdOutside, true);
+    assert.equal(lnv.cwdOutside, true);
+    assert.equal(mdv.cwdOutside, true);
+    assert.equal(inv.cwdOutside, undefined);
+
+    for (const v of [rv, lpv, lnv, mdv, inv]) runner.answer(v.id, 'deny');
+    await Promise.all([rel.decision, linkParent.decision, linkNew.decision, missingDotDot.decision, insideNew.decision]);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('REVIEW 1 & 10: Runner.ask uses protocol cwd when absolute, sets cwdOutside and cwdLabel, omits cwd on MCP/sign-in', async () => {
   const ws = { id: 'w1', name: 'Repo', path: '/tmp/orin-repo' };
   const thread = { id: 't1', workspaceId: 'w1', title: 'Chat', connectionId: 'demo', allowedTools: [] };
@@ -30,8 +158,8 @@ test('REVIEW 1 & 10: Runner.ask uses protocol cwd when absolute, sets cwdOutside
   assert.equal(iv.cwd, '/tmp/orin-repo/sub');
   assert.equal(iv.cwdLabel, 'command');
   assert.equal(iv.cwdOutside, undefined);
-  assert.equal(rv.cwd, '/tmp/orin-repo');
-  assert.equal(rv.cwdLabel, 'start');
+  assert.equal(rv.cwd, undefined);
+  assert.equal(rv.cwdLabel, undefined);
   assert.equal(cv.cwd, '/tmp/orin-repo');
   assert.equal(cv.cwdLabel, 'start');
   assert.equal(mv.cwd, undefined);

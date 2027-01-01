@@ -60,6 +60,39 @@ function fakeEnv({ focused = false, enabled = true, quietHours = DEFAULT_QUIET_H
   };
 }
 
+test('SECOND REVIEW 7: summary count reflects answers given during quiet hours', () => {
+  const overnight = { enabled: true, start: '22:00', end: '08:00' };
+  const env = fakeEnv({ quietHours: overnight, startTime: new Date(2026, 0, 15, 23, 0).getTime() });
+  env.notices.onRequest('approval', { id: 'a1', threadId: 't1', owner: { kind: 'chat', title: 'One' } });
+  env.notices.onRequest('approval', { id: 'a2', threadId: 't2', owner: { kind: 'chat', title: 'Two' } });
+  env.notices.onRequest('question', { id: 'a3', threadId: 't3', owner: { kind: 'chat', title: 'Three' } });
+  assert.equal(env.badges.at(-1), '3');
+
+  // Answer two during quiet hours -> only 1 remains.
+  env.notices.onDone('a1');
+  env.notices.onDone('a2');
+  assert.equal(env.badges.at(-1), '1');
+
+  env.setTime(new Date(2026, 0, 16, 8, 5).getTime());
+  assert.equal(env.notices.checkQuiet(), true);
+  assert.equal(env.notes.length, 1);
+  assert.equal(env.notes[0].options.body, 'Chat "Three" has a question');
+  env.notes[0].handlers.click();
+  assert.deepEqual(env.openedThreads, ['t3']);
+
+  // Also check 3 open, 1 answered during quiet hours -> summary says "2 requests wait for you".
+  env.setTime(new Date(2026, 0, 16, 23, 0).getTime());
+  env.notices.onDone('a3');
+  env.notices.onRequest('approval', { id: 'b1', threadId: 't4', owner: { kind: 'chat', title: 'B1' } });
+  env.notices.onRequest('approval', { id: 'b2', threadId: 't5', owner: { kind: 'chat', title: 'B2' } });
+  env.notices.onRequest('approval', { id: 'b3', threadId: 't6', owner: { kind: 'chat', title: 'B3' } });
+  env.notices.onDone('b2');
+  env.setTime(new Date(2026, 0, 17, 8, 5).getTime());
+  assert.equal(env.notices.checkQuiet(), true);
+  assert.equal(env.notes.at(-1).options.body, '2 requests wait for you');
+  assert.equal(env.badges.at(-1), '2');
+});
+
 test('REVIEW 3, 4, 12: onReply preserves quiet-end summary; engineer hides task title and strips bidi/ZW chars; onDone updates/closes notice and ended click opens inbox', () => {
   // REVIEW 4: Engineer notice uses workspace, never model-written task title; strips bidi/zero-width/control chars.
   const eng = noticeText('approval', { kind: 'engineer', title: 'SECRET TASK TITLE', workspace: 'My\u202e\u200b\nRepo\u0007' });

@@ -140,13 +140,43 @@ function hasInputDetail(input, description, { knownTool = false } = {}) {
   if (typeof input === 'object') return knownTool || Object.keys(input).length > 0;
   return true;
 }
-function realIfExists(p) {
-  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+function resolveReal(input) {
+  if (typeof input !== 'string' || !path.isAbsolute(input)) return { path: null, certain: false };
+  const parts = input.split(path.sep).filter(Boolean);
+  let current = path.parse(input).root;
+  let missing = false;
+  let certain = true;
+  for (const part of parts) {
+    if (part === '.') continue;
+    if (part === '..') {
+      if (missing) certain = false;
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, part);
+    if (!missing) {
+      try { current = fs.realpathSync(next); }
+      catch (err) {
+        if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+          missing = true;
+          current = next;
+        } else {
+          return { path: null, certain: false };
+        }
+      }
+    } else {
+      current = next;
+    }
+  }
+  return { path: current, certain };
 }
 function isOutsideFolder(target, root) {
-  if (!target || !root) return false;
-  const rel = path.relative(realIfExists(root), realIfExists(target));
-  return rel.startsWith('..') || path.isAbsolute(rel);
+  if (!target || !root) return true;
+  const t = resolveReal(target);
+  const r = resolveReal(root);
+  if (!t.certain || !r.certain || !t.path || !r.path) return true;
+  const rel = path.relative(r.path, t.path);
+  return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
 }
 
 class Runner {
@@ -802,13 +832,16 @@ class Runner {
     const runCwd = typeof rawRunCwd === 'string' && path.isAbsolute(rawRunCwd) ? rawRunCwd : undefined;
     let cwd, cwdLabel, cwdOutside = false;
     if (!omitCwd) {
-      if (typeof protocolCwd === 'string' && path.isAbsolute(protocolCwd)) {
-        cwd = protocolCwd;
-        cwdLabel = 'command';
-        cwdOutside = isOutsideFolder(cwd, runCwd);
+      if (typeof protocolCwd === 'string' && protocolCwd.length > 0) {
+        if (path.isAbsolute(protocolCwd)) {
+          cwd = protocolCwd;
+          cwdLabel = 'command';
+          cwdOutside = isOutsideFolder(cwd, runCwd);
+        }
+        // Relative protocol cwd has no guaranteed resolution rule: send no cwd and never label run root as 'command'.
       } else if (runCwd) {
         cwd = runCwd;
-        cwdLabel = protocolCwdLabel === 'command' ? 'command' : 'start';
+        cwdLabel = 'start';
       }
     }
     const wsName = cleanName(workspace?.name);
@@ -840,7 +873,7 @@ class Runner {
   // Returns { decision, cancel, auto? }; cancel denies and removes the request, for example when the CLI withdraws it.
   // An MCP tool is remembered by connector id and revision, not by its display name: two connectors with one name, or a
   // connector edited to run something else, ask again. CLI permission prompts have no connector id and keep the old key.
-  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, detailNote, locations, diffs, truncated, cwd: protocolCwd, cwdLabel: protocolCwdLabel, noCwd = false, owner: _owner, detail: _detail, endsAt: _endsAt, cwdOutside: _cwdOutside, ...request }) {
+  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, detailNote, locations, diffs, contentText, truncated, cwd: protocolCwd, cwdLabel: protocolCwdLabel, noCwd = false, owner: _owner, detail: _detail, endsAt: _endsAt, cwdOutside: _cwdOutside, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve('deny'), cancel() {} };
     const connection = this.store.thread(threadId).connectionId;
     name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
@@ -858,6 +891,7 @@ class Runner {
       ...request,
       ...(Array.isArray(locations) ? { locations } : {}),
       ...(Array.isArray(diffs) ? { diffs } : {}),
+      ...(typeof contentText === 'string' && contentText ? { contentText } : {}),
       ...(typeof truncated === 'string' && truncated ? { truncated } : {}),
       ...(typeof detailNote === 'string' && detailNote ? { detailNote } : {}),
       ...(cwd ? { cwd, cwdLabel } : {}),
