@@ -19,7 +19,7 @@ import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, 
 import { listKeys, useReturnFocus } from '../focus.js';
 import { notesText } from './useAutomation.js';
 import { useStore, guard, call, openAgents, toast, copyText } from '../store.js';
-import { Approval, Question } from './Requests.jsx';
+import { Approval, Question, useRequestNow } from './Requests.jsx';
 
 const plugins = [remarkGfm, linkReferences];
 const ArtifactContext = createContext(false);
@@ -412,17 +412,17 @@ export function LiveMessage({ threadId, turn, modelLabel, automated }) {
   const startedAt = useStore(s => s.started[threadId]);
   const approvals = useStore(s => s.approvals);
   const thread = useStore(s => s.app?.threads?.find(t => t.id === threadId) || null);
-  const workspace = useStore(s => (thread ? s.app?.workspaces?.find(w => w.id === thread.workspaceId) || null : null));
-  if (!parts) return null;
   const mine = approvals.filter(a => a.threadId === threadId);
-  const fallbackFolder = thread?.task != null ? '' : workspace?.path || '';
+  const deadlines = parts ? mine.map(a => a.endsAt ?? a.expiresAt).filter(Number.isFinite) : [];
+  const now = useRequestNow(deadlines);
+  if (!parts) return null;
   return (
     <article className="msg assistant live">
       <div className="msg-meta">{modelLabel}</div>
       <NotesContext.Provider value={automated ? LIVE_NOTES : null}><Parts parts={parts} live /></NotesContext.Provider>
       {mine.map(a => (a.questions
-        ? <Question key={a.id} request={a} thread={thread} folder={fallbackFolder} />
-        : <Approval key={a.id} request={a} thread={thread} folder={fallbackFolder} />))}
+        ? <Question key={a.id} request={a} thread={thread} now={now} />
+        : <Approval key={a.id} request={a} thread={thread} now={now} />))}
       <TurnAgents threadId={threadId} turn={turn} />
       <Activity parts={parts} startedAt={startedAt} waiting={mine.length > 0} />
     </article>

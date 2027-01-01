@@ -6,7 +6,6 @@ export const PREVIEW_CHARS = 600;
 export const MOVE_GUARD_MS = 500;
 export const REVIEW_COOL_MS = 700;
 export const MIN_LINGER_MS = 1500;
-export const ASSIST_PRESS_MS = 700;
 
 // Characters that can spoof, reorder, hide, or silently alter text shown to a reviewer.
 // Real newlines (\n) and tabs (\t) stay readable; CRLF (\r\n) normalizes to \n while lone \r is revealed.
@@ -140,7 +139,7 @@ export function scanRequestMetadata(request, owner = null) {
   };
   push('server', request?.server);
   push('tool', request?.tool);
-  push('folder', request?.cwd);
+  if (request?.origin === 'cli') push('folder', request.cwd);
   push('path', request?.blockedPath);
   push('reason', request?.description);
   push('note', request?.detailNote);
@@ -249,10 +248,6 @@ export function extractContent(request) {
   return { text: formatValueLines(input).trimStart(), label: 'Arguments', reason: baseReason };
 }
 
-export function contentOf(request) {
-  return extractContent(request).text;
-}
-
 const SHELL_TOOLS = new Set(['bash', 'shell', 'sh', 'zsh', 'exec', 'terminal', 'run_command', 'execute', 'command']);
 const WRITE_TOOLS = new Set(['write', 'edit', 'multiedit', 'str_replace', 'str_replace_editor', 'patch', 'apply_patch', 'replace_file_content', 'multi_replace_file_content', 'write_to_file', 'file change']);
 const READ_TOOLS = new Set(['read', 'view', 'read_file', 'view_file', 'cat']);
@@ -268,12 +263,8 @@ export function isShellTool(tool) {
   return SHELL_TOOLS.has(String(tool || '').trim().toLowerCase());
 }
 
-// Only a CLI request has a folder: main sends none for an MCP tool. A connector name proves nothing (a connector can
-// be named "Codex"), so a request without cwdLabel counts as MCP.
 export function isMcpRequest(request) {
-  if (!request || request.kind === 'sign-in' || request.questions) return false;
-  if (!String(request.server || '').trim()) return false;
-  return request.cwdLabel !== 'command' && request.cwdLabel !== 'start';
+  return request?.origin === 'mcp';
 }
 
 function changedFileCount(request) {
@@ -410,14 +401,19 @@ export function ownerInfo(request, thread = null) {
   return { kind: 'chat', label: 'Conversation', title: sanitizeText(thread?.title || 'Conversation').text, agent: '', workspace: '' };
 }
 
+export function requestEnded(request, now = Date.now()) {
+  const target = request?.endsAt ?? request?.expiresAt;
+  return Number.isFinite(target) && target <= now;
+}
+
 export function endsText(request, now = Date.now()) {
   const target = request?.endsAt ?? request?.expiresAt;
-  if (!Number.isFinite(target) || target <= 0) return '';
+  if (!Number.isFinite(target)) return '';
   const verb = request?.questions ? 'skipped' : 'denied';
   const remaining = target - now;
-  if (remaining <= 0) return `Ending now, then it is ${verb}`;
+  if (requestEnded(request, now)) return 'This request has ended.';
   const mins = Math.ceil(remaining / 60000);
-  if (mins <= 1) return `Ends in under 1 min, then it is ${verb}`;
+  if (mins <= 1) return `Ends in ${Math.ceil(remaining / 1000)} sec, then it is ${verb}`;
   if (mins < 60) return `Ends in ${mins} min, then it is ${verb}`;
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
@@ -479,16 +475,6 @@ export function questionReady(questions, draft) {
   if (!Array.isArray(questions) || !questions.length) return false;
   const answers = questionAnswers(questions, draft);
   return questions.every(q => answers[q.id].length > 0);
-}
-
-export function movedIds(previousOrder, nextOrder) {
-  const prevIndex = new Map(previousOrder.map((id, i) => [id, i]));
-  const moved = [];
-  nextOrder.forEach((id, i) => {
-    const before = prevIndex.get(id);
-    if (before !== undefined && i < before) moved.push(id);
-  });
-  return moved;
 }
 
 export function rectMoved(prev, next, epsilon = 1) {

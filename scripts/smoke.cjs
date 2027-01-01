@@ -178,7 +178,14 @@ const originalHandle = ipcMain.handle;
 // While this is a promise, the answer to a tmux layout waits for it.
 let layoutHeld = null;
 ipcMain.handle = function (name, handler) {
-  originalHandle.call(this, name, name === 'terminal:layout' ? async (...args) => { const result = await handler(...args); await layoutHeld; return result; } : handler);
+  if (name === 'run:approve') {
+    originalHandle.call(this, name, (event, id, ...args) => {
+      if (id === 'inbox-answer-error') throw new Error('Smoke could not save the answer.');
+      return handler(event, id, ...args);
+    });
+  } else {
+    originalHandle.call(this, name, name === 'terminal:layout' ? async (...args) => { const result = await handler(...args); await layoutHeld; return result; } : handler);
+  }
   registered.add(name);
 };
 require('../electron/main.js');
@@ -674,12 +681,19 @@ app.whenReady().then(async () => {
     const lastInput = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.msg.user')].at(-1).dataset.messageId`);
     const engineer = (n, name) => ({ n, name, title: 'Part ' + n, status: 'running', strength: 'mid', turn: lastInput, startedAt: Date.now() - 5000, threadId: 'smoke-engineer-' + n, engineer: { connectionId: 'claude-code', label: name + ' · Claude Code' } });
     const turnRun = tasks => win.webContents.send('planner', { id: 'smoke-turn', threadId: 't1', state: 'discarded', createdAt: 1, plan: '', used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 1, top: 2, dispatches: 25 }, tasks });
+    // Start with enough live text to overflow, then grow only the row of agents.
+    win.webContents.send('run-update', { threadId: 't1', parts: [text('Both work now.\n\n' + longText)] });
+    await until(win, `(() => {
+      const view = document.querySelector('.scroller');
+      return document.querySelector('.msg.live')?.textContent.includes('Line 120:') && view.scrollHeight > view.clientHeight;
+    })()`, 'the live conversation overflows before the reply grows');
     // The reader is at the end, so the view follows; an earlier step scrolled up.
     await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
-    win.webContents.send('run-update', { threadId: 't1', parts: [text('Both work now.')] });
+    const liveHeight = await win.webContents.executeJavaScript(`document.querySelector('.msg.live').offsetHeight`);
     turnRun([engineer(1, 'Builder'), engineer(2, 'Reviewer')]);
     await until(win, `document.querySelector('.msg.live .turn-agents-head')?.textContent === '2 agents working' && document.querySelectorAll('.msg.live .turn-agent').length === 2`, 'the live reply shows the agents that work on it');
-    await until(win, `(() => { const e = document.querySelector('.scroller'); return e.scrollHeight - e.scrollTop - e.clientHeight < 3; })()`, 'the view follows a live reply that grows');
+    await until(win, `document.querySelector('.msg.live').offsetHeight > ${liveHeight}`, 'the live reply grows when the agents appear');
+    await until(win, `(() => { const e = document.querySelector('.scroller'); return e.scrollHeight > e.clientHeight && e.scrollHeight - e.scrollTop - e.clientHeight < 3; })()`, 'the view follows a live reply that grows');
     await shot(win, '1c-turn-agents');
     turnRun([]);
     await until(win, `!document.querySelector('.turn-agents')`, 'a reply without agents has no row');
@@ -2309,7 +2323,7 @@ app.whenReady().then(async () => {
 
       // 3 mixed requests: routine Bash with cwdOutside + MCP detail:false + Codex diff
       win.webContents.send('approval', {
-        id: 'inbox-bidi', threadId: 't1', server: 'Claude Code', tool: 'Bash',
+        id: 'inbox-bidi', threadId: 't1', origin: 'cli', server: 'Claude Code', tool: 'Bash',
         input: { command: 'echo ok\nrm -rf \u202E/tmp/demo\u200B', description: 'Checks staging directory before cleanup.' },
         cwd: '/tmp/\u202Eorin-outside',
         cwdLabel: 'command',
@@ -2320,7 +2334,7 @@ app.whenReady().then(async () => {
         createdAt: tNow - 40_000
       });
       win.webContents.send('approval', {
-        id: 'inbox-mcp', threadId: 't1', server: 'GitHub', tool: 'delete',
+        id: 'inbox-mcp', threadId: 't1', origin: 'mcp', server: 'GitHub', tool: 'delete',
         detail: false,
         detailNote: 'Only a target name was provided.',
         input: {},
@@ -2330,7 +2344,7 @@ app.whenReady().then(async () => {
         createdAt: tNow - 30_000
       });
       win.webContents.send('approval', {
-        id: 'inbox-diff', threadId: 't1', server: 'Codex', tool: 'File change',
+        id: 'inbox-diff', threadId: 't1', origin: 'cli', server: 'Codex', tool: 'File change',
         input: {},
         cwd: '/tmp/orin-wt',
         cwdLabel: 'start',
@@ -2464,15 +2478,14 @@ app.whenReady().then(async () => {
       // Position guard check: scroll changes row coordinates and sets data-guarded.
       await win.webContents.executeJavaScript(`(() => {
         const scroller = document.querySelector('.ag-main');
-        scroller.scrollTop += 80;
-        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+        scroller.scrollTop = scroller.scrollTop > 80 ? scroller.scrollTop - 80 : scroller.scrollTop + 80;
       })()`);
       await until(win, `!!document.querySelector('[data-request-id="inbox-mcp"][data-guarded="true"]')`, 'real position guard activates after scroll');
 
       // Long command requiring Review (separate button from disabled Allow once), real double-click on Review.
       win.webContents.send('approval-done', { id: 'inbox-bidi' });
       win.webContents.send('approval', {
-        id: 'inbox-long', threadId: 't1', server: 'Claude Code', tool: 'Bash',
+        id: 'inbox-long', threadId: 't1', origin: 'cli', server: 'Claude Code', tool: 'Bash',
         input: { command: longCmd, description: 'Runs full sequence of parser checks.' },
         cwd: '/tmp/orin-wt',
         cwdLabel: 'start',
@@ -2579,14 +2592,62 @@ app.whenReady().then(async () => {
       await until(win, `document.querySelector('[data-request-id="' + ${JSON.stringify(realQId)} + '"]')?.textContent.includes('Sent answers')`, 'real question shows Sent answers in place');
       await until(win, `window.orin.invoke('thread', ${JSON.stringify(inboxAskId)}).then(t => t.messages.some(m => JSON.stringify(m.parts).includes('Answer recorded') && JSON.stringify(m.parts).includes('Blue')))`, 'real run continues after answering in inbox');
 
+      const guardRow = '[data-request-id="inbox-answer-error"]';
+      win.webContents.send('approval', {
+        id: 'inbox-answer-error', threadId: 't1', origin: 'mcp', server: 'GitHub', tool: 'read',
+        detail: false, choices: ['deny'], contentText: longCmd
+      });
+      await until(win, `!!document.querySelector('${guardRow}[data-guarded]')`, 'new inbox card is guarded');
+      const inboxGuarded = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('${guardRow}');
+        const buttons = [...row.querySelectorAll('button')];
+        buttons.forEach(button => button.click());
+        return buttons.length >= 3 && buttons.every(button =>
+          (button.disabled || button.getAttribute('aria-disabled') === 'true') && Number(getComputedStyle(button).opacity) < 1)
+          && !row.textContent.includes('echo step 42') && !!document.querySelector('.agents-page');
+      })()`);
+      if (!inboxGuarded) throw new Error('New inbox card did not guard its Review, Deny and conversation buttons');
+      if (await win.webContents.executeJavaScript(`document.querySelector('${guardRow}').textContent.includes('Open the conversation to allow it.')`)) throw new Error('A deny-only request offers an allow instruction');
+      await until(win, `!!document.querySelector('${guardRow}:not([data-guarded])')`, 'inbox guard ends');
+      await click(win, `${guardRow} .approval-actions button`);
+      await until(win, `document.querySelector('${guardRow} .req-error')?.textContent.includes('Smoke could not save the answer.')`, 'answer error is shown');
+      const oneAnnouncement = await win.webContents.executeJavaScript(`(() => {
+        const regions = [...document.querySelectorAll('[role="alert"], [aria-live]')].filter(region => region.textContent.includes('Smoke could not save the answer.'));
+        return regions.length === 1 && regions[0].getAttribute('aria-live') === 'polite';
+      })()`);
+      if (!oneAnnouncement) throw new Error('Answer error must be announced once in the polite region');
+      win.webContents.send('approval-done', { id: 'inbox-answer-error' });
+
+      const expiredRow = '[data-request-id="inbox-deadline"]';
+      win.webContents.send('approval', {
+        id: 'inbox-deadline', threadId: 't1', server: 'Claude Code', tool: 'Bash',
+        origin: 'cli', owner: { kind: 'engineer', title: 'Task 3: Check deadline', workspace: 'Core' },
+        input: { command: 'echo deadline' }, endsAt: Date.now() + 2800
+      });
+      await until(win, `/Ends in [1-3] sec/.test(document.querySelector('${expiredRow} .req-ends')?.textContent)
+        && document.querySelector('${expiredRow} .req-cwd')?.textContent === 'Folder not reported'`, 'inbox deadline counts seconds and the engineer has no reported folder');
+      await until(win, `document.querySelector('${expiredRow} .req-ends')?.textContent === 'This request has ended.'
+        && [...document.querySelectorAll('${expiredRow} .approval-actions button')].every(button => button.disabled)`, 'inbox deadline disables actions');
+      win.webContents.send('approval-done', { id: 'inbox-deadline' });
+
       // Clean up synthetic items and verify conversation card scope, folder, and Always waits for Review.
       for (const id of ['inbox-mcp', 'inbox-diff', 'inbox-long', 'inbox-q']) win.webContents.send('approval-done', { id });
       await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(inboxAskId)})`);
       win.webContents.send('open-thread', 't1');
       await until(win, `!!document.querySelector('.thread') && !document.querySelector('.agents-page')`, 'conversation opens to check shared card');
       win.webContents.send('run-update', { threadId: 't1', parts: [text('Running a check.')] });
-      win.webContents.send('approval', { id: 'conv-bash', threadId: 't1', server: 'Claude Code', tool: 'Bash', cwd: '/tmp/conv-cwd', cwdLabel: 'command', input: { command: longCmd } });
+      win.webContents.send('approval', { id: 'conv-bash', threadId: 't1', origin: 'cli', server: 'Claude Code', tool: 'Bash', cwd: '/tmp/conv-cwd', cwdLabel: 'command', input: { command: longCmd } });
       await until(win, `document.querySelector('.approval')?.textContent.includes('Allow every Bash command from Claude Code in this conversation')`, 'conversation card describes real grant scope');
+      const convGuarded = await win.webContents.executeJavaScript(`(() => {
+        const card = document.querySelector('.approval[data-guarded]');
+        if (!card) return false;
+        const buttons = [...card.querySelectorAll('button')];
+        buttons.forEach(button => button.click());
+        return buttons.length === 4 && buttons.every(button =>
+          button.getAttribute('aria-disabled') === 'true' && Number(getComputedStyle(button).opacity) < 1)
+          && !card.textContent.includes('echo step 42');
+      })()`);
+      if (!convGuarded) throw new Error('New conversation card did not guard Show all, Deny, Always and Allow once');
       const convOk = await win.webContents.executeJavaScript(`(() => {
         const card = document.querySelector('.approval');
         const alwaysBtn = [...card.querySelectorAll('button')].find(b => b.textContent.includes('Allow every Bash'));
@@ -2597,7 +2658,7 @@ app.whenReady().then(async () => {
       })()`);
       if (!convOk) throw new Error('Conversation card failed Review gate for Always/Allow or missing folder');
       win.webContents.send('approval-done', { id: 'conv-bash' });
-      win.webContents.send('approval', { id: 'conv-partial', threadId: 't1', server: 'GitHub Copilot', tool: 'edit', detail: false, detailNote: 'No complete diff or new content was provided.', input: { path: 'src/partial.js' }, contentText: longCmd, truncated: '… (diff truncated)', cwd: '/tmp/conv-cwd', cwdLabel: 'start', choices: ['allow', 'always', 'deny'] });
+      win.webContents.send('approval', { id: 'conv-partial', threadId: 't1', origin: 'cli', server: 'GitHub Copilot', tool: 'edit', detail: false, detailNote: 'No complete diff or new content was provided.', input: { path: 'src/partial.js' }, contentText: longCmd, diffs: [{ path: 'src/partial.js', complete: false, note: 'Diff stopped early.' }], truncated: '… (diff truncated)', cwd: '/tmp/conv-cwd', cwdLabel: 'start', choices: ['allow', 'always', 'deny'] });
       await until(win, `document.querySelector('.approval')?.textContent.includes('src/partial.js')`, 'a request without all details shows what was received');
       const partialOk = await win.webContents.executeJavaScript(`(() => {
         const card = document.querySelector('.approval');
@@ -2606,7 +2667,10 @@ app.whenReady().then(async () => {
         const notice = card.querySelectorAll('.req-notice');
         const points = [...card.querySelectorAll('.req-notice li')].map(li => li.textContent);
         return !!allow?.disabled && !buttons.some(b => b.textContent.startsWith('Allow every')) && notice.length === 1 && notice[0].nextElementSibling === allow.parentElement
-          && points.at(-2) === 'The agent did not send all details.' && points.at(-1) === 'No complete diff or new content was provided.' && points.includes('Not shown in full: diff truncated.');
+          && points.at(-2) === 'The agent did not send all details.' && points.at(-1) === 'No complete diff or new content was provided.' && points.includes('Not shown in full: diff truncated.')
+          && points.includes('Incomplete diff: src/partial.js.')
+          && points.includes('Diff stopped early.') && !card.querySelector('.req-diff-path').textContent.includes('Incomplete diff')
+          && !card.querySelector('.req-diff-note');
       })()`);
       if (!partialOk) throw new Error('A request without all details must gate Allow once behind Review, with the note above it');
       await win.webContents.executeJavaScript(`document.querySelector('.approval').scrollIntoView({ block: 'end' })`);
@@ -2614,7 +2678,35 @@ app.whenReady().then(async () => {
       await until(win, `!!document.querySelector('.approval:not([data-guarded])')`, 'the card accepts input');
       await click(win, '.approval .req-review-btn');
       await until(win, `![...document.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once').disabled`, 'Review opens Allow once for a request without all details');
-      win.webContents.send('approval-done', { id: 'conv-partial' });
+      win.webContents.send('question', {
+        id: 'conv-focus-next', threadId: 't1', origin: 'cli', server: 'Claude Code',
+        questions: [{ id: 'one', question: 'What is next?', options: [] }]
+      });
+      await until(win, `document.querySelector('.question .req-cwd')?.textContent === 'Folder not reported'`, 'CLI without cwd reports a missing folder');
+      await until(win, `!!document.querySelector('.approval:not([data-guarded])')`, 'the first card is ready to answer');
+      await win.webContents.executeJavaScript(`(() => {
+        const deny = document.querySelector('.approval .approval-actions button');
+        deny.focus({ preventScroll: true });
+        deny.click();
+      })()`);
+      await until(win, `!document.querySelector('.approval') && !!document.activeElement.closest('.question')`, 'answer moves focus to the next waiting conversation card');
+      await until(win, `!!document.querySelector('.question:not([data-guarded])')`, 'the next card is ready to answer');
+      await win.webContents.executeJavaScript(`(() => {
+        const skip = document.querySelector('.question .approval-actions button');
+        skip.focus({ preventScroll: true });
+        skip.click();
+      })()`);
+      await until(win, `!document.querySelector('.question') && document.activeElement.matches('.composer textarea')`, 'last answer returns focus to the composer');
+      win.webContents.send('question', {
+        id: 'conv-deadline', threadId: 't1', server: 'Claude Code', cwd: '/tmp/ignored',
+        endsAt: Date.now() - 1, questions: [{ id: 'one', question: 'Late question?', options: [{ label: 'Yes' }] }]
+      });
+      await until(win, `(() => {
+        const card = document.querySelector('.question');
+        return card?.querySelector('.req-ends')?.textContent === 'This request has ended.'
+          && !card.querySelector('.req-cwd') && [...card.querySelectorAll('button, input')].every(control => control.disabled);
+      })()`, 'an expired conversation card disables actions, and missing origin shows no folder');
+      win.webContents.send('approval-done', { id: 'conv-deadline' });
       win.webContents.send('run-state', { threadId: 't1', running: false });
       await until(win, `!document.querySelector('.approval')`, 'conversation card clears');
       process.stdout.write('Request inbox smoke passed: contract fields, Review separation & 700ms cooldown, real double-click Review/Deny, real held-Enter isAutoRepeat, position guard, settled height, dropped Q/O, conversation card.\n');
