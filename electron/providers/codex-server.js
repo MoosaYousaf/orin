@@ -14,6 +14,8 @@ function args(mode, config = []) {
 }
 const MAX_ACTIVE_ITEMS = 2000;
 const NAMES = { 'item/commandExecution/requestApproval': 'Command', 'item/fileChange/requestApproval': 'File change' };
+const itemKey = ({ threadId, turnId, itemId }) => JSON.stringify([threadId, turnId, itemId]);
+const agrees = (left, right) => left == null || right == null || left === right;
 
 const asText = value => (typeof value === 'string' ? value : Array.isArray(value) ? value.map(v => v.text ?? JSON.stringify(v)).join('\n') : JSON.stringify(value ?? ''));
 
@@ -51,9 +53,21 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   const calls = new Map(); // request id -> { resolve, reject }
   const asking = new Map(); // server request id -> cancel
   const activeItems = new Map();
-  let nextId = 1, turnId, turnOpen = false;
-  const currentTurn = id => turnOpen && (id == null || id === turnId);
-  const currentItem = p => currentTurn(p.turnId) ? activeItems.get(p.itemId) : undefined;
+  let nextId = 1, threadId, turnId, usageTurnId, turnOpen = false, beforeAck;
+  const findItem = origin => {
+    if (origin.threadId != null && origin.turnId != null) {
+      const exact = activeItems.get(itemKey(origin));
+      if (exact) return exact;
+    }
+    // A missing ID can match only when the item ID identifies a single active item.
+    let only;
+    for (const entry of activeItems.values()) {
+      if (entry.itemId !== origin.itemId) continue;
+      if (only) return;
+      only = entry;
+    }
+    if (only && agrees(only.threadId, origin.threadId) && agrees(only.turnId, origin.turnId)) return only;
+  };
   const request = (method, params) => new Promise((resolve, reject) => { const id = nextId++; calls.set(id, { method, resolve, reject }); write({ id, method, params }); });
 
   let finished, failure = null, stderr = '';
@@ -75,7 +89,7 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       }
       draft.tool({ id: p.itemId, name: 'Question', input: p.questions.map(q => q.question).join('\n') });
       draft.setStatus(p.itemId, 'pending');
-      const fromMcp = currentItem(p)?.type === 'mcpToolCall';
+      const fromMcp = findItem(p)?.item.type === 'mcpToolCall';
       const { decision, cancel } = question({ callId: p.itemId, questions: p.questions }, fromMcp ? 'mcp' : 'cli');
       asking.set(message.id, cancel);
       decision.then(answers => {
@@ -90,7 +104,7 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     if (!name || !approve) { write({ id: message.id, error: { code: -32601, message: `Orchestaff does not handle ${message.method}.` } }); return; }
     const p = message.params || {};
     const callId = p.itemId;
-    const item = currentItem(p);
+    const item = findItem(p)?.item;
     const { input, cwd: commandCwd } = name === 'Command'
       ? { input: p.command ?? (item?.type === 'commandExecution' ? item.command : undefined),
           cwd: p.cwd ?? (item?.type === 'commandExecution' ? item.cwd : undefined) }
@@ -108,45 +122,69 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       write({ id: message.id, result: { decision: answer === 'deny' ? 'decline' : 'accept' } });
     });
   };
+  const notify = ({ method, params: payload }) => {
+    const params = payload || {};
+    const { item, turn, threadId: originThread } = params;
+    const originTurn = turn?.id ?? params.turnId;
+    const mainThread = agrees(threadId, originThread);
+    const mainTurn = mainThread && agrees(turnId, originTurn);
+
+    // On resume Codex replays the preceding turn's usage before acknowledging turn/start.
+    if (method === 'thread/tokenUsage/updated' && (!usageTurnId || params.turnId !== usageTurnId)) return;
+    if (method === 'turn/started' && turnOpen && mainTurn) {
+      turnId ??= originTurn;
+      usageTurnId = originTurn;
+    }
+    if (method === 'turn/completed') {
+      if (!turnOpen) return;
+      if (!mainTurn) {
+        for (const [key, entry] of activeItems) {
+          const sameThread = originThread != null && entry.threadId === originThread;
+          const sameOtherTurn = originTurn != null && originTurn !== turnId && entry.turnId === originTurn;
+          if ((sameThread || sameOtherTurn) && agrees(originThread, entry.threadId) && agrees(originTurn, entry.turnId)) activeItems.delete(key);
+        }
+        return;
+      }
+      activeItems.clear();
+      usageTurnId = undefined;
+      turnOpen = false;
+    }
+    // A different turn on the same identified thread is stale. A turn ID alone may belong to a worker.
+    if (originThread != null && originThread === threadId && !mainTurn &&
+        method !== 'serverRequest/resolved' && method !== 'thread/tokenUsage/updated') return;
+    if (turnOpen && typeof item?.id === 'string') {
+      const origin = { threadId: originThread, turnId: originTurn, itemId: item.id };
+      const key = itemKey(origin);
+      if (method === 'item/started' && (activeItems.has(key) || activeItems.size < MAX_ACTIVE_ITEMS)) {
+        activeItems.set(key, { ...origin, item });
+      } else if (method === 'item/completed') {
+        const entry = activeItems.get(key) || findItem(origin);
+        if (entry) activeItems.delete(itemKey(entry));
+      }
+    }
+    try { apply(method, params, draft); } catch (error) { fail(error); }
+    // The server withdrew a request, for example because the turn ended.
+    if (method === 'serverRequest/resolved') { asking.get(params.requestId)?.(); asking.delete(params.requestId); }
+    if (method === 'turn/completed') finished();
+  };
+  const dispatch = message => message.id === undefined ? notify(message) : serve(message);
   const handle = line => {
     if (!line.trim()) return;
     let message;
     try { message = JSON.parse(line); } catch { return; }
-    if (message.method && message.id !== undefined) serve(message);
-    else if (message.method) {
-      // On resume Codex replays the preceding turn's usage before acknowledging turn/start.
-      if (message.method === 'turn/started' && turnOpen && !turnId) turnId = message.params?.turn?.id;
-      const { item, turnId: itemTurn, turn } = message.params || {};
-      if (message.method === 'item/started' || message.method === 'item/completed') {
-        if (!currentTurn(itemTurn)) return;
-        if (typeof item?.id === 'string') {
-          activeItems.delete(item.id);
-          if (message.method === 'item/started' && activeItems.size < MAX_ACTIVE_ITEMS) {
-            if (item.type === 'mcpToolCall') activeItems.set(item.id, { type: item.type });
-            else if (item.type === 'commandExecution' || item.type === 'fileChange') activeItems.set(item.id, item);
-          }
-        }
-      }
-      if (message.method === 'turn/completed') {
-        if (!currentTurn(turn?.id ?? itemTurn)) return;
-        activeItems.clear();
-        turnId = undefined;
-        turnOpen = false;
-      }
-      if (message.method === 'thread/tokenUsage/updated' && (!turnId || itemTurn !== turnId)) return;
-      try { apply(message.method, message.params || {}, draft); } catch (error) { fail(error); }
-      // The server withdrew a request, for example because the turn ended.
-      if (message.method === 'serverRequest/resolved') { asking.get(message.params?.requestId)?.(); asking.delete(message.params?.requestId); }
-      if (message.method === 'turn/completed') finished();
+    if (message.method) {
+      if (beforeAck) beforeAck.push(message);
+      else dispatch(message);
     } else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
-      if (call.method === 'turn/start' && turnOpen) {
-        const acknowledged = message.result?.turn?.id;
-        if (acknowledged && acknowledged !== turnId) {
-          activeItems.clear();
-          turnId = acknowledged;
-        }
+      if (call.method === 'turn/start') {
+        // Use the acknowledged ID to classify queued events. Usage starts at turn/started or this response.
+        turnId = message.result?.turn?.id;
+        const queued = beforeAck;
+        beforeAck = undefined;
+        queued.forEach(dispatch);
+        if (turnOpen) usageTurnId = turnId;
       }
       if (message.error) call.reject(new Error(message.error.message || 'Codex app-server error.'));
       else call.resolve(message.result);
@@ -185,9 +223,11 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       settings.config = { 'skills.config': [...keep, ...disabledSkills.map(path => ({ path, enabled: false }))] };
     }
     const started = resume ? await request('thread/resume', { threadId: resume, ...settings, excludeTurns: true }) : await request('thread/start', settings);
-    onSession(started.thread.id);
+    threadId = started.thread.id;
+    onSession(threadId);
     turnOpen = true;
-    await request('turn/start', { threadId: started.thread.id, input: [
+    beforeAck = [];
+    await request('turn/start', { threadId, input: [
       { type: 'text', text: input, text_elements: [] },
       ...images.map(({ mediaType, data }) => ({ type: 'image', url: `data:${mediaType};base64,${data}` }))
     ], ...(effort ? { effort } : {}) });

@@ -572,7 +572,7 @@ test('FIX 2: runner refuses always and unsupported choices; sign-in never allows
   assert.equal(await denyOnly.decision, 'deny');
 });
 
-async function codexApprovals({ approve, question, scenario } = {}) {
+async function codexApprovals({ approve, question, scenario, variant, resume, signal } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-codex-'));
   const script = path.join(dir, 'fake-codex.cjs');
   fs.writeFileSync(script, `#!/usr/bin/env node
@@ -583,8 +583,11 @@ const send = (...messages) => process.stdout.write(messages.map(msg => JSON.stri
 rl.on('line', line => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') send({ id: m.id, result: {} });
-  else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 'thr-1' } } });
-  else if (${scenario ? 'true' : 'false'}) (${scenario || '() => {}'})(m, send);
+  else if (m.method === 'thread/start' || m.method === 'thread/resume') {
+    send({ id: m.id, result: { thread: { id: 'thr-1' } } });
+    if (m.method === 'thread/resume') send({ method: 'thread/tokenUsage/updated', params: { turnId: 'turn-0', tokenUsage: { last: { inputTokens: 999 } } } });
+  }
+  else if (${scenario ? 'true' : 'false'}) (${scenario || '() => {}'})(m, send, ${JSON.stringify(variant)});
   else if (m.method === 'turn/start') {
     send({ id: m.id, result: { turn: { id: 'turn-1' } } });
     if (process.env.ORIN_TEST_ORIGINS) {
@@ -615,18 +618,19 @@ rl.on('line', line => {
   try {
     const codex = require('../electron/providers/codex-server');
     const seen = [], draft = new Draft();
-    const controller = new AbortController();
-    await codex.run({
+    const result = await codex.run({
       executable: script,
       env: { ...process.env, ORIN_TEST_ORIGINS: question ? '1' : '' },
       cwd: dir,
       input: 'hi',
       draft,
-      signal: controller.signal,
+      signal: signal || new AbortController().signal,
+      resume,
       onSession: () => {},
       approve: approve || (req => { seen.push(req); return { decision: Promise.resolve('deny'), cancel() {} }; }),
       question
     });
+    assert.deepEqual(result, {}, 'Codex must finish before the test aborts the server');
     return { seen, draft };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1111,7 +1115,7 @@ test('pending decisions rearm a far deadline and expire exactly once', async t =
 test('Codex approval evidence must belong to the running turn', async () => {
   const { seen } = await codexApprovals({ scenario: (message, send) => {
     const current = 'turn-1';
-    const started = (id, turnId) => send({ method: 'item/started', params: { turnId, item: { id, type: 'commandExecution', command: id } } });
+    const started = (id, turnId) => send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id, type: 'commandExecution', command: id } } });
     const ask = (id, itemId, turnId) => send({ id, method: 'item/commandExecution/requestApproval', params: { itemId, turnId } });
     if (message.method === 'turn/start') {
       send({ id: message.id, result: { turn: { id: current } } });
@@ -1128,6 +1132,78 @@ test('Codex approval evidence must belong to the running turn', async () => {
     }
   } });
   assert.deepEqual(seen.map(({ input }) => input), [undefined, 'current-without-turn', 'current-with-turn', undefined]);
+});
+
+test('Codex keeps items and completion before turn/start responds', { timeout: 2500 }, async ({ signal }) => {
+  const { draft } = await codexApprovals({ signal, scenario: (m, send) => {
+    if (m.method !== 'turn/start') return;
+    send({ method: 'item/started', params: { turnId: 't', item: { id: 'c', type: 'commandExecution', command: 'ls' } } },
+      { method: 'item/agentMessage/delta', params: { turnId: 't', itemId: 'm', delta: 'once' } },
+      { method: 'turn/completed', params: { turn: { id: 't', status: 'completed' } } },
+      { id: m.id, result: { turn: { id: 't' } } });
+  } });
+  assert.deepEqual(draft.final().map(p => p.input ?? p.text), ['ls', 'once']);
+});
+
+for (const [name, order] of [
+  ['retains an unscoped file change across turn acknowledgment', 'early'],
+  ['handles the normal notification order', 'normal'],
+  ['handles notifications with no turn IDs', 'unscoped'],
+  ['withholds an old file change from a new-turn approval', 'old'],
+  ['matches sub-agent approvals and waits for main completion', 'subagent'],
+  ['matches a sub-agent by turn ID alone', 'subagent-turn']
+]) {
+  test(`Codex ${name}`, { timeout: 2500 }, async ({ signal }) => {
+    const { seen, draft } = await codexApprovals({ signal, variant: order, scenario: (m, send, order) => {
+      const main = { threadId: 'thr-1', turnId: 't' };
+      const sub = { threadId: 'worker', turnId: 's' };
+      const origin = order === 'subagent' ? sub : order === 'subagent-turn' ? { turnId: 's' }
+        : order === 'unscoped' || order === 'early' ? {} : order === 'old' ? { ...main, turnId: 'old' } : main;
+      const started = (ids, diff) => ({ method: 'item/started', params: { ...ids,
+        item: { id: 'x', type: 'fileChange', changes: [{ path: 'foo', kind: 'add', diff }] } } });
+      const approve = (id, ids) => ({ id, method: 'item/fileChange/requestApproval', params: { ...ids, itemId: 'x' } });
+      const completed = (ids, status = 'completed') => ({ method: 'turn/completed', params: {
+        threadId: ids.threadId, turn: { id: ids.turnId, status, error: { message: 'foreign turn' } } } });
+      if (m.method === 'turn/start') {
+        if (order === 'early') send(started(origin, '+secret'));
+        send({ id: m.id, result: { turn: order === 'unscoped' ? {} : { id: 't' } } });
+        if (order === 'normal') send({ method: 'turn/started', params: { threadId: main.threadId, turn: { id: 't' } } });
+        if (order !== 'early') send(started(origin, '+secret'));
+        if (order === 'subagent') send(started(main, '+main'), approve(100, { turnId: 's' }));
+        else send(approve(101, order === 'early' || order === 'old' ? main : origin));
+      } else if (m.id === 100) send(approve(101, sub));
+      else if (m.id === 101) {
+        if (order === 'subagent') send(completed(sub, 'failed'), completed({ ...main, turnId: 'old' }, 'failed'), approve(102, sub));
+        else send(completed(order === 'unscoped' ? {} : main));
+      } else if (m.id === 102) {
+        send({ method: 'item/agentMessage/delta', params: { ...main, itemId: 'm', delta: 'main finished' } }, completed(main));
+      }
+    } });
+    const expected = [{ path: 'foo', kind: 'add', diff: '+secret' }];
+    const inputs = order === 'subagent' ? [undefined, expected, undefined] : [order === 'old' ? undefined : expected];
+    assert.deepEqual(seen.map(req => req.input), inputs);
+    assert.deepEqual(seen.map(req => req.hasDetail), inputs.map(Boolean));
+    if (order === 'subagent') assert.equal(draft.final().at(-1).text, 'main finished');
+  });
+}
+
+test('Codex resume excludes replayed usage and counts the current turn once', { timeout: 2500 }, async ({ signal }) => {
+  const { draft } = await codexApprovals({ resume: 'thr-1', signal, scenario: (m, send) => {
+    if (m.method !== 'turn/start') return;
+    const usage = (turnId, inputTokens) => ({ method: 'thread/tokenUsage/updated', params: { turnId, tokenUsage: { last: { inputTokens } } } });
+    send(usage('turn-0', 100), { method: 'turn/started', params: { turn: { id: 't' } } }, usage('t', 5),
+      { id: m.id, result: { turn: { id: 't' } } }, usage('turn-0', 200), usage('t', 10),
+      { method: 'turn/completed', params: { turn: { id: 't' } } });
+  } });
+  assert.deepEqual(draft.turn, { input: 15, cached: 0, output: 0 });
+});
+
+test('Codex reports a failed turn before turn/start responds', { timeout: 2500 }, async ({ signal }) => {
+  await assert.rejects(codexApprovals({ signal, scenario: (m, send) => {
+    if (m.method !== 'turn/start') return;
+    send({ method: 'turn/completed', params: { turn: { id: 't', status: 'failed', error: { message: 'early turn failure' } } } },
+      { id: m.id, result: { turn: { id: 't' } } });
+  } }), { message: 'early turn failure' });
 });
 
 test('Codex skips malformed questions with the default answer', async () => {
