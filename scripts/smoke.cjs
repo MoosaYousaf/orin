@@ -675,7 +675,7 @@ app.whenReady().then(async () => {
     const engineer = (n, name) => ({ n, name, title: 'Part ' + n, status: 'running', strength: 'mid', turn: lastInput, startedAt: Date.now() - 5000, threadId: 'smoke-engineer-' + n, engineer: { connectionId: 'claude-code', label: name + ' · Claude Code' } });
     const turnRun = tasks => win.webContents.send('planner', { id: 'smoke-turn', threadId: 't1', state: 'discarded', createdAt: 1, plan: '', used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 1, top: 2, dispatches: 25 }, tasks });
     // The reader is at the end, so the view follows; an earlier step scrolled up.
-    await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
+    await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; e.dispatchEvent(new Event('scroll')); return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
     win.webContents.send('run-update', { threadId: 't1', parts: [text('Both work now.')] });
     turnRun([engineer(1, 'Builder'), engineer(2, 'Reviewer')]);
     await until(win, `document.querySelector('.msg.live .turn-agents-head')?.textContent === '2 agents working' && document.querySelectorAll('.msg.live .turn-agent').length === 2`, 'the live reply shows the agents that work on it');
@@ -700,6 +700,7 @@ app.whenReady().then(async () => {
     win.webContents.send('approval', { id: 'p1', threadId: 't1', callId: 'c', server: 'Notion', tool: 'search', input: { query: 'release plan' } });
     win.webContents.send('question', { id: 'q1', threadId: 't1', callId: 'q', server: 'Claude Code', questions: [{ id: '0', header: 'Scope', question: 'Which releases should I cover?', multiSelect: false, options: [{ label: 'Only 2.x', description: 'The current major version.' }, { label: 'All releases', description: 'Includes 1.x.' }] }] });
     await until(win, `!!document.querySelector('.approval') && !!document.querySelector('.question') && !!document.querySelector('.send.stop')`, 'live reply, approval, and question render');
+    await sleep(600); // wait past the 500ms position guard after the live card scrolls in
     await clickText(win, '.question-option', 'All releases');
     await until(win, `!document.querySelector('.question .btn.primary').disabled`, 'an option enables Send answers');
     await win.webContents.executeJavaScript(`document.querySelector('.question').scrollIntoView({ block: 'end' })`);
@@ -1912,7 +1913,9 @@ app.whenReady().then(async () => {
     await until(win, `[...document.querySelectorAll('.question')].some(q => q.textContent.includes('Which colour?'))`, 'a reload shows the waiting question again');
     const pendingId = await win.webContents.executeJavaScript(`window.orin.invoke('decisions:pending').then(list => list.length === 1 && list[0].threadId === ${JSON.stringify(askId)} ? list[0].id : null)`);
     if (!pendingId) throw new Error('main does not list exactly the one waiting question');
+    await until(win, `!!document.querySelector('.question:not([data-guarded])')`, 'the waiting question settles before answering');
     await clickText(win, '.question-option', 'Blue');
+    await until(win, `[...document.querySelectorAll('.question-option')].find(b => b.textContent.includes('Blue'))?.getAttribute('aria-pressed') === 'true'`, 'Blue option is selected');
     await clickText(win, '.question .btn', 'Send answers');
     await until(win, `[...document.querySelectorAll('.msg.assistant')].some(m => m.textContent.includes('Answer recorded') && m.textContent.includes('Blue'))`, 'the run continues with the answer');
     // The time stays at the end of a finished reply, also in focus mode, after the live timer is gone.
@@ -2273,6 +2276,306 @@ app.whenReady().then(async () => {
       })()`);
       process.stdout.write('Team smoke passed: manager in the form, task to the report, result back to the chief.\n');
     } finally { manyAgents = false; }
+    // Request inbox (answer in place): contract fields, Review separation & 700ms cooldown,
+    // real double-click on Review & Deny, real held-Enter with isAutoRepeat, position guard,
+    // settled row height preservation, hidden metadata chars, MCP/Codex labels, conversation card.
+    await (async () => {
+      const prevSize = win.getSize();
+      const tNow = Date.now();
+      const realDoubleClick = async selector => {
+        const pt = await win.webContents.executeJavaScript(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center' });
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        })()`);
+        if (!pt) throw new Error('Target not found for double click: ' + selector);
+        await sleep(550); // wait out any scroll-triggered 500ms position guard
+        win.webContents.focus();
+        win.webContents.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
+        for (const clickCount of [1, 2]) {
+          win.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount });
+          win.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount });
+          await sleep(40);
+        }
+        return pt;
+      };
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await until(win, `document.querySelector('.ag-head h1')?.textContent === 'Overview'`, 'Agents Overview opens for request inbox');
+      const longCmd = Array.from({ length: 42 }, (_, i) => `echo step ${i + 1}`).join('\n');
+
+      // 3 mixed requests: routine Bash with cwdOutside + MCP detail:false + Codex diff
+      win.webContents.send('approval', {
+        id: 'inbox-bidi', threadId: 't1', server: 'Claude Code', tool: 'Bash',
+        input: { command: 'echo ok\nrm -rf \u202E/tmp/demo\u200B', description: 'Checks staging directory before cleanup.' },
+        cwd: '/tmp/\u202Eorin-outside',
+        cwdLabel: 'command',
+        cwdOutside: true,
+        owner: { kind: 'routine', title: 'Nightly \u200Bcheck', agent: 'Tester', workspace: 'Core' },
+        choices: ['allow', 'always', 'deny'],
+        endsAt: tNow + 6 * 60_000,
+        createdAt: tNow - 40_000
+      });
+      win.webContents.send('approval', {
+        id: 'inbox-mcp', threadId: 't1', server: 'GitHub', tool: 'delete',
+        detail: false,
+        detailNote: 'Only a target name was provided.',
+        input: {},
+        owner: { kind: 'chat', title: 'Release notes', workspace: 'Core' },
+        choices: ['allow', 'always', 'deny'],
+        endsAt: tNow + 15 * 60_000,
+        createdAt: tNow - 30_000
+      });
+      win.webContents.send('approval', {
+        id: 'inbox-diff', threadId: 't1', server: 'Codex', tool: 'File change',
+        input: {},
+        cwd: '/tmp/orin-wt',
+        cwdLabel: 'start',
+        owner: { kind: 'engineer', title: 'Task 2: Update parser', workspace: 'Core' },
+        locations: [{ path: 'src/parser.js', line: 12 }],
+        diffs: [{
+          path: 'src/parser.js',
+          complete: true,
+          hunks: [
+            '@@ -10,5 +10,6 @@',
+            ' const mode = "strict";',
+            '-return parseLegacy(input);',
+            '+// Handle escaped input safely.',
+            '+return parseSafe(input);',
+            ' }'
+          ]
+        }],
+        truncated: '… (1 more diff not shown)',
+        detailNote: 'One additional file diff was omitted.',
+        endsAt: tNow + 10 * 60_000,
+        createdAt: tNow - 20_000
+      });
+      await until(win, `document.querySelectorAll('.req-inbox .req-row').length === 3`, 'three mixed requests show in the inbox');
+
+      const countsAgree = await win.webContents.executeJavaScript(`(() => {
+        const inbox = document.querySelector('.req-inbox-count')?.textContent?.trim();
+        const nav = [...document.querySelectorAll('.ag-nav .ag-entry')].find(b => b.textContent.includes('Overview'))?.querySelector('.ag-nav-status')?.textContent?.trim();
+        const summary = document.querySelector('.ag-facts')?.textContent || '';
+        return inbox === '3' && nav === '3 need you' && summary.includes('3 need you');
+      })()`);
+      if (!countsAgree) throw new Error('Overview sidebar, summary line, and inbox request counts do not agree');
+
+      const contractOk = await win.webContents.executeJavaScript(`(() => {
+        const bidi = document.querySelector('[data-request-id="inbox-bidi"]');
+        const mcp = document.querySelector('[data-request-id="inbox-mcp"]');
+        const diff = document.querySelector('[data-request-id="inbox-diff"]');
+        const hasAlways = [...document.querySelectorAll('.req-inbox button')].some(b => /Allow every|Always allow/i.test(b.textContent));
+        const bidiActionFirst = bidi.querySelector('.approval-title strong')?.textContent === 'Run a command';
+        const bidiMeta = bidi.querySelector('.req-meta-line')?.textContent || '';
+        const bidiMarkers = bidi.textContent.includes('‹U+202E›') && bidi.textContent.includes('‹U+200B›') && bidi.textContent.includes('Runs outside this workspace folder.') && bidi.textContent.includes('Hidden characters in');
+        const bidiReason = bidi.textContent.includes('Reason from the model') && bidi.textContent.includes('Checks staging directory before cleanup.');
+        const mcpAction = mcp.querySelector('.approval-title strong')?.textContent === 'Use GitHub: delete';
+        const mcpNoAllow = ![...mcp.querySelectorAll('button')].some(b => /Allow/i.test(b.textContent));
+        const mcpNote = mcp.textContent.includes('Only a target name was provided.');
+        const diffAction = diff.querySelector('.approval-title strong')?.textContent === 'Change a file';
+        const diffMeta = diff.querySelector('.req-meta-line')?.textContent || '';
+        const diffFields = diffMeta.includes('Started in') && diff.textContent.includes('src/parser.js:12') && !!diff.querySelector('.diff-add') && !!diff.querySelector('.diff-del') && diff.textContent.includes('1 more diff not shown');
+        const allowAria = bidi.querySelector('button.primary')?.getAttribute('aria-label') || '';
+        return !hasAlways && bidiActionFirst && bidiMeta.includes('Runs in') && bidiMeta.includes('Core') && bidiMarkers && bidiReason && mcpAction && mcpNoAllow && mcpNote && diffAction && diffFields && allowAria.includes('Run a command') && allowAria.includes('Nightly');
+      })()`);
+      if (!contractOk) throw new Error('Inbox contract checks failed (source actions, metadata scan, cwdLabel, cwdOutside, locations, diffs, truncated, detailNote, aria-label)');
+
+      // Screenshot 1: 3 mixed requests (dark and light).
+      await shot(win, 'inbox-mixed');
+
+      // Check focus ring & selected background on roving row + key hints on focused row only.
+      const focusCheck = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-bidi"]');
+        row.focus();
+        const style = getComputedStyle(row);
+        const hints = row.querySelector('.req-key-hints');
+        const otherHints = document.querySelector('[data-request-id="inbox-mcp"] .req-key-hints');
+        return {
+          tabIndex: row.tabIndex,
+          bg: style.backgroundColor,
+          outline: style.outlineStyle,
+          hintShown: hints && getComputedStyle(hints).display !== 'none',
+          otherHintHidden: otherHints && getComputedStyle(otherHints).display === 'none'
+        };
+      })()`);
+      if (focusCheck.tabIndex !== 0 || focusCheck.outline === 'none' || !focusCheck.hintShown || !focusCheck.otherHintHidden) {
+        throw new Error('Focused row check failed: ' + JSON.stringify(focusCheck));
+      }
+
+      // Check D key does NOT deny when focused on a link or button.
+      const dIgnored = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-bidi"]');
+        const link = row.querySelector('.req-owner-link');
+        link.focus();
+        link.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true }));
+        return !row.dataset.settled;
+      })()`);
+      if (!dIgnored) throw new Error('D shortcut must not fire on links/buttons');
+
+      // Screenshot 2: hidden chars close-up.
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-bidi"]').scrollIntoView({ block: 'start' })`);
+      await shot(win, 'inbox-hidden');
+
+      // Screenshot 3: diff view close-up.
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-diff"]').scrollIntoView({ block: 'center' })`);
+      await shot(win, 'inbox-diff');
+
+      // Real held-Enter with isAutoRepeat via webContents.sendInputEvent on Allow once button.
+      await sleep(550);
+      await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-bidi"]');
+        row.scrollIntoView({ block: 'center' });
+        row.querySelector('.btn.primary')?.focus();
+      })()`);
+      await sleep(550);
+      win.webContents.focus();
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return', modifiers: ['isAutoRepeat'] });
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return', modifiers: ['isAutoRepeat'] });
+      await sleep(150);
+      const heldStillOpen = await win.webContents.executeJavaScript(`!document.querySelector('[data-request-id="inbox-bidi"]')?.dataset.settled`);
+      if (!heldStillOpen) throw new Error('Real held-Enter (isAutoRepeat) settled a request');
+
+      // Real double-click on Deny on inbox-bidi with inbox-mcp right below it:
+      // settled row keeps full height so inbox-mcp does NOT move up and is NOT settled!
+      const beforeLayout = await win.webContents.executeJavaScript(`(() => {
+        const r1 = document.querySelector('[data-request-id="inbox-bidi"]').getBoundingClientRect();
+        const r2 = document.querySelector('[data-request-id="inbox-mcp"]').getBoundingClientRect();
+        return { h1: r1.height, top2: r2.top };
+      })()`);
+      await realDoubleClick('[data-request-id="inbox-bidi"] .approval-actions button');
+      await until(win, `document.querySelector('[data-request-id="inbox-bidi"]')?.textContent.includes('Already answered or ended')`, 'double-clicked Deny settles synthetic request as Already answered or ended');
+      const afterLayout = await win.webContents.executeJavaScript(`(() => {
+        const row1 = document.querySelector('[data-request-id="inbox-bidi"]');
+        const row2 = document.querySelector('[data-request-id="inbox-mcp"]');
+        return { h1: row1.getBoundingClientRect().height, top2: row2.getBoundingClientRect().top, row2Settled: !!row2.dataset.settled };
+      })()`);
+      if (Math.abs(afterLayout.h1 - beforeLayout.h1) > 4 || Math.abs(afterLayout.top2 - beforeLayout.top2) > 4 || afterLayout.row2Settled) {
+        throw new Error('Settled row did not keep height or double-click leaked: ' + JSON.stringify({ beforeLayout, afterLayout }));
+      }
+
+      // Position guard check: scroll changes row coordinates and sets data-guarded.
+      await win.webContents.executeJavaScript(`(() => {
+        const scroller = document.querySelector('.ag-main');
+        scroller.scrollTop += 80;
+        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+      })()`);
+      await until(win, `!!document.querySelector('[data-request-id="inbox-mcp"][data-guarded="true"]')`, 'real position guard activates after scroll');
+
+      // Long command requiring Review (separate button from disabled Allow once), real double-click on Review.
+      win.webContents.send('approval-done', { id: 'inbox-bidi' });
+      win.webContents.send('approval', {
+        id: 'inbox-long', threadId: 't1', server: 'Claude Code', tool: 'Bash',
+        input: { command: longCmd, description: 'Runs full sequence of parser checks.' },
+        owner: { kind: 'engineer', title: 'Task 2: Update parser' },
+        endsAt: tNow + 8 * 60_000,
+        createdAt: tNow - 5_000
+      });
+      await until(win, `!!document.querySelector('[data-request-id="inbox-long"]')`, 'long command appears at end');
+      const longClosedCheck = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-long"]');
+        const review = row.querySelector('.req-review-btn');
+        const allow = [...row.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once');
+        const engineerNoWsFolder = !row.querySelector('.req-cwd');
+        return !!review && review.textContent === 'Show all 42 lines' && !!allow && allow.disabled && review !== allow && engineerNoWsFolder;
+      })()`);
+      if (!longClosedCheck) throw new Error('Long command must have separate Review button, disabled Allow once, and no workspace folder for engineer');
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-long"]').scrollIntoView({ block: 'center' })`);
+      await shot(win, 'inbox-long-closed');
+
+      await realDoubleClick('[data-request-id="inbox-long"] .req-review-btn');
+      await until(win, `document.querySelector('[data-request-id="inbox-long"]')?.textContent.includes('echo step 42')`, 'real double-click on Review opens all 42 lines');
+      const coolCheck = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-long"]');
+        const allow = [...row.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once');
+        return {
+          settled: !!row.dataset.settled,
+          disabled: allow.disabled,
+          cooling: allow.dataset.cooling,
+          focusOnContent: document.activeElement?.classList.contains('req-box')
+        };
+      })()`);
+      if (coolCheck.settled || !coolCheck.disabled || coolCheck.cooling !== 'true' || !coolCheck.focusOnContent) {
+        throw new Error('Review cooldown/focus check failed: ' + JSON.stringify(coolCheck));
+      }
+      await sleep(750);
+      const afterCool = await win.webContents.executeJavaScript(`![...document.querySelectorAll('[data-request-id="inbox-long"] .approval-actions button')].find(b => b.textContent === 'Allow once')?.disabled`);
+      if (!afterCool) throw new Error('Allow once did not re-enable after 700ms cooldown');
+      await shot(win, 'inbox-long-open');
+
+      // Question with droppedQuestions & droppedOptions + persistence across page change.
+      win.webContents.send('question', {
+        id: 'inbox-q', threadId: 't1', server: 'Claude Code',
+        owner: { kind: 'chat', title: 'Migration choices', workspace: 'Core' },
+        droppedQuestions: 1,
+        endsAt: tNow + 20 * 60_000,
+        createdAt: tNow - 1_000,
+        questions: [
+          { id: 'q1', header: 'Scope', question: 'Which environment?', multiSelect: false, droppedOptions: 2, options: [{ label: 'Staging', description: 'Safe test cluster' }, { label: 'Production', description: 'Live users' }] },
+          { id: 'q2', header: 'Extras', question: 'Include checks?', multiSelect: true, options: [{ label: 'Lint', description: 'Style scan' }, { label: 'Smoke', description: 'End-to-end run' }] }
+        ]
+      });
+      await until(win, `!!document.querySelector('[data-request-id="inbox-q"]')`, 'question row appears');
+      const qDroppedOk = await win.webContents.executeJavaScript(`(() => {
+        const text = document.querySelector('[data-request-id="inbox-q"]').textContent;
+        return text.includes('1 more question was not shown.') && text.includes('2 more options were not shown.');
+      })()`);
+      if (!qDroppedOk) throw new Error('droppedQuestions/droppedOptions warnings missing');
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-q"]').scrollIntoView({ block: 'center' })`);
+      await shot(win, 'inbox-question');
+
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.click()`);
+      await click(win, '.view-switch [aria-label="Code"]');
+      await until(win, `!document.querySelector('.agents-page')`, 'leave Agents page');
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.getAttribute('aria-pressed') === 'true'`, 'question selection survives page change');
+
+      // Narrow 620px screenshot.
+      win.setSize(620, 760);
+      await sleep(300);
+      await win.webContents.executeJavaScript(`document.querySelector('.ag-main').scrollTop = 0`);
+      await shot(win, 'inbox-narrow');
+      win.setSize(prevSize[0], prevSize[1]);
+      await sleep(250);
+
+      // Real pending question answered in the inbox.
+      const inboxAskId = await win.webContents.executeJavaScript(`(async () => {
+        const thread = await window.orin.invoke('thread:new', 'w1');
+        await window.orin.invoke('thread:settings', thread.id, { connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a' });
+        await window.orin.invoke('run:send', thread.id, { text: 'ASK-ME inbox colour' });
+        return thread.id;
+      })()`);
+      await until(win, `document.querySelector('.req-inbox')?.textContent.includes('Which colour?')`, 'real question shows in Agents Overview inbox');
+      const realQId = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.req-inbox .req-row')].find(r => r.textContent.includes('Which colour?'))?.dataset.requestId`);
+      if (!realQId) throw new Error('Could not find real question row id in inbox');
+      await until(win, `!!document.querySelector('[data-request-id="' + ${JSON.stringify(realQId)} + '"]:not([data-guarded]) .question:not([data-guarded])')`, 'real question row settles before answering');
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="' + ${JSON.stringify(realQId)} + '"] .question-option')].find(b => b.textContent.includes('Blue'))?.click()`);
+      await until(win, `[...document.querySelectorAll('[data-request-id="' + ${JSON.stringify(realQId)} + '"] .question-option')].find(b => b.textContent.includes('Blue'))?.getAttribute('aria-pressed') === 'true'`, 'Blue option selected in inbox');
+      await clickText(win, `[data-request-id="${realQId}"] .question .btn.primary`, 'Send answers');
+      await until(win, `document.querySelector('[data-request-id="' + ${JSON.stringify(realQId)} + '"]')?.textContent.includes('Sent answers')`, 'real question shows Sent answers in place');
+      await until(win, `window.orin.invoke('thread', ${JSON.stringify(inboxAskId)}).then(t => t.messages.some(m => JSON.stringify(m.parts).includes('Answer recorded') && JSON.stringify(m.parts).includes('Blue')))`, 'real run continues after answering in inbox');
+
+      // Clean up synthetic items and verify conversation card scope, folder, and Always waits for Review.
+      for (const id of ['inbox-mcp', 'inbox-diff', 'inbox-long', 'inbox-q']) win.webContents.send('approval-done', { id });
+      await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(inboxAskId)})`);
+      win.webContents.send('open-thread', 't1');
+      await until(win, `!!document.querySelector('.thread') && !document.querySelector('.agents-page')`, 'conversation opens to check shared card');
+      win.webContents.send('run-update', { threadId: 't1', parts: [text('Running a check.')] });
+      win.webContents.send('approval', { id: 'conv-bash', threadId: 't1', server: 'Claude Code', tool: 'Bash', cwd: '/tmp/conv-cwd', cwdLabel: 'command', input: { command: longCmd } });
+      await until(win, `document.querySelector('.approval')?.textContent.includes('Allow every Bash command from Claude Code in this conversation')`, 'conversation card describes real grant scope');
+      const convOk = await win.webContents.executeJavaScript(`(() => {
+        const card = document.querySelector('.approval');
+        const alwaysBtn = [...card.querySelectorAll('button')].find(b => b.textContent.includes('Allow every Bash'));
+        const allowBtn = [...card.querySelectorAll('button')].find(b => b.textContent === 'Allow once');
+        const noSilentClip = getComputedStyle(card.querySelector('.approval-input')).maxHeight === 'none';
+        const hasFolder = card.textContent.includes('Runs in') && card.textContent.includes('/tmp/conv-cwd');
+        return !!alwaysBtn && alwaysBtn.disabled && !!allowBtn && allowBtn.disabled && noSilentClip && hasFolder;
+      })()`);
+      if (!convOk) throw new Error('Conversation card failed Review gate for Always/Allow or missing folder');
+      win.webContents.send('run-state', { threadId: 't1', running: false });
+      await until(win, `!document.querySelector('.approval')`, 'conversation card clears');
+      process.stdout.write('Request inbox smoke passed: contract fields, Review separation & 700ms cooldown, real double-click Review/Deny, real held-Enter isAutoRepeat, position guard, settled height, dropped Q/O, conversation card.\n');
+    })();
     await keyboard(win);
     // Ship: the model writes the handoff, the user picks a file and the text, and a new conversation holds the draft.
     fs.writeFileSync(path.join(folder, 'ship-notes.md'), 'ship\n');

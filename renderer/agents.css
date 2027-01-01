@@ -94,8 +94,32 @@
 .agent-form textarea { width: 100%; min-width: 0; resize: vertical; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); }
 .schedule-line { display: flex; flex-wrap: wrap; gap: 8px; }
 .schedule-line > * { flex: 1 1 120px; }
+
+/* Request inbox at the top of Agents Overview. Plain slate list with separators, no cards inside cards. */
+.req-inbox { margin: 12px 0 8px; }
+.req-inbox-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 10px; }
+.req-inbox-head h2 { margin: 0; font-size: 15px; font-weight: 650; display: inline-flex; align-items: baseline; gap: 8px; }
+.req-inbox-count { font-size: 13px; font-weight: 650; color: var(--warning); font-variant-numeric: tabular-nums; }
+.req-inbox-hint { font-size: 12px; color: var(--text-3); }
+.req-inbox-list { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.req-row { padding: 14px 8px; margin-inline: -8px; border-radius: 8px; min-width: 0; }
+.req-row:focus-visible { background: var(--selected); }
+.req-row + .req-row { border-top: 1px solid var(--border); border-top-left-radius: 0; border-top-right-radius: 0; }
+.req-row .req-card { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; gap: 6px; }
+.req-row .approval-title { font-size: 14px; margin-bottom: 4px; }
+.req-row .question-option { background: var(--surface); }
+.req-row .question-option.on { background: var(--selected); }
+.req-row .question-other { background: var(--surface); }
+.req-row .approval-actions { justify-content: flex-start; margin-top: 4px; }
+.req-row [aria-disabled="true"], .req-row [data-cooling="true"] { opacity: .55; cursor: default; }
+.req-row-settled { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; gap: 4px 10px; padding: 12px 8px; font-size: 13px; color: var(--text-3); }
+.req-settled-action { color: var(--text-2); font-weight: 550; }
+.req-settled-owner { min-width: 0; overflow-wrap: anywhere; }
+.req-settled-status { margin-inline-start: auto; font-size: 12px; color: var(--text-2); }
+
 @container (max-width: 500px) {
   .ag-main { --ag-gutter: 16px; }
   .ag-header-controls .select { max-width: 144px; }
   .ag-header-title h1 { font-size: 18px; }
+  .req-inbox-hint { width: 100%; }
 }
