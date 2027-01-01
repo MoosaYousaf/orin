@@ -208,6 +208,7 @@ class Runner {
     this.automation = null;
     this.waiting = new Map(); // threadId -> resolvers of done()
     this.planner = null; // set by main: the planner runs (electron/planner.js)
+    this.screen = null; // set by main: Screen control (electron/screen.js)
     this.runs = new Map(); // threadId -> { controller, draft }
     this.helpers = new Set();
     this.tasks = new Map(); // threadId -> background tasks of its open Claude Code process
@@ -523,6 +524,7 @@ class Runner {
           plannerServer = await this.planner.connector(await this.planner.ensure(threadId, turn), { codex: codexPlanner });
           common.thread = thread = claude ? { ...thread, tools: PLANNER_TOOLS, disallowed: PLANNER_DISALLOWED, allowed: PLANNER_ALLOWED } : { ...thread, mode: 'read' };
         }
+        const screenServer = !plain && !ship && this.screen?.offered(thread, preset) ? await this.screen.connector(threadId) : null;
         const instructions = outputInstructions({ cli: preset.cli, planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, compact: plain });
         const delivery = this.skills ? await this.skills.cli(workspace, preset.cli, thread.planner, draft.skillUsage, target) : {};
         if (isolatedId) common.thread = { ...thread, id: isolatedId, ephemeral: true, sessionId: null, catchUp: null, replay: history.length > 0 };
@@ -538,7 +540,7 @@ class Runner {
         const documents = attached.filter(p => !pictures.includes(p));
         const imageFallback = attachmentBlock(pictures, attachments, { paths: true });
         result = await cli.run({ ...common, preset, history, images, imageFallback, ...delivery, replayLimit: replayLimit(this.catalog?.find(thread.model)?.context || contextWindow(thread.model)), prompt: [claude ? '' : instructions, attachmentBlock(documents, attachments, { paths: true }), text].filter(Boolean).join('\n\n'), system: claude ? instructions : '', cwd: workspace.path,
-          mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) || preset.agent ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : [])],
+          mcpServers: codexPlanner ? [plannerServer] : [...(CONNECTOR_CLIS.has(preset.cli) || preset.agent ? await this.mcp.cliConfigs(this.connectorSignIn(threadId, draft)) : this.mcp.enabledConfigs()), ...(plannerServer ? [plannerServer] : []), ...(screenServer ? [screenServer] : [])],
           onSession: id => { if (!isolatedId && id !== thread.sessionId) this.store.update(threadId, { sessionId: id, replay: false }); },
           approve: (request, source) => (ship ? { decision: Promise.resolve('deny'), cancel() {} } : this.ask(threadId, { server: preset.name, ...request }, source)),
           question: (request, source) => (ship ? { decision: Promise.resolve(null), cancel() {} } : this.question(threadId, { server: preset.name, ...request }, source)),
@@ -559,7 +561,7 @@ class Runner {
         const automatic = this.skills?.library.catalogEnabled(connection);
         const skillSet = this.skills && !thread.planner && !plain && (automatic || selected.length)
           ? await this.skills.api(workspace, { usage: draft.skillUsage, route: target.route, target, requested: options.requested, explicit: selected, automatic, window: this.catalog?.find(thread.model)?.context || contextWindow(thread.model) }).catch(() => null) : null;
-        const tools = plain ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || [])];
+        const tools = plain ? [] : plannerTools ? [...plannerTools.tools, ASK_TOOL] : [...await this.mcp.tools(this.connectorSignIn(threadId, draft)), ...(local ? [] : [ASK_TOOL, ...(this.files ? [WRITE_TOOL] : [])]), ...(skillSet?.tools || []), ...(!ship && this.screen?.offered(thread, preset) ? this.screen.tools(threadId, { pictures: !local && !this.catalog?.find(thread.model)?.textOnly }) : [])];
         const project = workspace.kind === 'project' ? await projects.apiContext(workspace) : null;
         const instructions = outputInstructions({ planner: thread.planner, rules: thread.planner && this.planner.policy()?.prompt, writeFile: tools.includes(WRITE_TOOL), compact: plain });
         const system = [instructions, this.store.data.preferences.systemPrompt, ...(thread.planner ? [] : [project?.instructions, skillSet?.catalog])].filter(Boolean).join('\n\n');
@@ -823,7 +825,7 @@ class Runner {
       if (!tool) { const result = { output: `Unknown tool ${name}.`, isError: true }; draft.toolResult(callId, result); return result; }
       // Planner tools are Orchestaff's own (the run's plan, engineers, and reads of the run branch): no approval, as on Claude Code.
       if (tool.call) {
-        try { const result = await tool.call(input); draft.toolResult(callId, result); return result; }
+        try { const result = await tool.call(input, callId); draft.toolResult(callId, result); return result; }
         catch (error) { const result = { output: error.message, isError: true }; draft.toolResult(callId, result); return result; }
       }
       const invalid = checkArguments(tool, input);

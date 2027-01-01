@@ -396,6 +396,36 @@ function VoiceSection() {
   );
 }
 
+// Screen control needs two macOS permissions. The user grants them in System Settings, so the state is read again on return.
+function ScreenSection() {
+  const screen = useStore(s => s.app.screen);
+  const [access, setAccess] = useState(null);
+  const active = screen.on && screen.available;
+  useEffect(() => {
+    if (!active) return;
+    const read = () => call('screen:status').then(setAccess, toast);
+    read();
+    window.addEventListener('focus', read);
+    return () => window.removeEventListener('focus', read);
+  }, [active]);
+  return (
+    <>
+      <h3>Screen control</h3>
+      <label className="check"><input type="checkbox" disabled={!screen.available} checked={screen.on} onChange={e => guard(() => call('prefs:set', { screen: e.target.checked }))()} /> Let models see and use other apps on this Mac</label>
+      <p className="hint">Claude Code, Codex, API, and local models can look at one app’s window, click, scroll, and type in it. Orchestaff asks before the first look at each app and before every set of actions, in every access mode. The picture goes to the provider of the model. Press any key to stop a set of actions. Password managers, Keychain Access, System Settings, and Orchestaff itself are off limits.</p>
+      {!screen.available ? <p className="hint warn">The screen helper is missing from this copy of Orchestaff. Install the Xcode Command Line Tools (xcode-select --install), then run npm run build.</p> : null}
+      {active && access ? (
+        <div className="shortcut-row screen-access">
+          <Status ok={access.accessibility}>Accessibility (click and type)</Status>
+          <Status ok={access.capture}>Screen Recording (pictures)</Status>
+          {!access.accessibility || !access.capture ? <button className="btn sm" onClick={guard(() => call('screen:allow').then(setAccess))}>Ask macOS</button> : null}
+        </div>
+      ) : null}
+      {active && access && !(access.accessibility && access.capture) ? <p className="hint">Turn Orchestaff on in System Settings → Privacy &amp; Security → Accessibility and Screen Recording. macOS can ask you to reopen Orchestaff. An update of an unsigned copy can reset both.</p> : null}
+    </>
+  );
+}
+
 // The Overseer plans on the model chosen in the menu and gives tasks to engineers. The user picks which models may be engineers.
 function OverseerSection() {
   const prefs = useStore(s => s.app.preferences.overseer) || {};
@@ -446,6 +476,7 @@ function GeneralPane() {
       <textarea className="system-prompt" aria-label="Instructions for API and local models" rows={6} value={system} onChange={e => { setSystem(e.target.value); setPref({ systemPrompt: e.target.value }); }} onBlur={() => system !== prefs.systemPrompt && setPref({ systemPrompt: system })} placeholder="For example: Answer briefly. Use metric units." />
       <p className="hint">CLI agents use their own instructions, such as CLAUDE.md or AGENTS.md.</p>
       <VoiceSection />
+      <ScreenSection />
       <DesktopSection />
       <h3>Privacy</h3>
       <p className="hint">Orchestaff has no account, no server of its own, and no analytics. Conversations, attached files, and settings stay in this Mac’s Application Support folder. Orchestaff encrypts only keys and sign-ins, so turn on FileVault to protect the rest.</p>

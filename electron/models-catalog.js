@@ -14,7 +14,7 @@ function shorten(data) {
     const models = data?.[id]?.models;
     if (!models || !Object.keys(models).length) continue;
     const number = n => Number.isFinite(n) && n >= 0 ? n : null;
-    providers[id] = Object.values(models).filter(m => m && typeof m.id === 'string' && m.id.length <= 200).slice(0, 10000).map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name.slice(0, 200) : m.id, release: typeof m.release_date === 'string' ? m.release_date.slice(0, 40) : '', input: number(m.cost?.input), output: number(m.cost?.output), context: number(m.limit?.context), openWeights: m.open_weights === true, ...(m.status === 'deprecated' ? { deprecated: true } : {}) }));
+    providers[id] = Object.values(models).filter(m => m && typeof m.id === 'string' && m.id.length <= 200).slice(0, 10000).map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name.slice(0, 200) : m.id, release: typeof m.release_date === 'string' ? m.release_date.slice(0, 40) : '', input: number(m.cost?.input), output: number(m.cost?.output), context: number(m.limit?.context), openWeights: m.open_weights === true, ...(Array.isArray(m.modalities?.input) && !m.modalities.input.includes('image') ? { textOnly: true } : {}), ...(m.status === 'deprecated' ? { deprecated: true } : {}) }));
   }
   return providers;
 }

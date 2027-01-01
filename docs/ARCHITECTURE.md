@@ -34,6 +34,7 @@ electron/main.js
   ├─ projects.js       project folders: instructions files, knowledge/ documents, API context
   ├─ desktop.js        window bounds, background notifications and Dock badge, update check against GitHub Releases, BackgroundChecks (all automatic requests; preferences.autoConnect stops them)
   ├─ speech.js         voice input through native/speech.swift (Apple speech recognition, on-device): start, partial text, stop, cancel
+  ├─ screen.js         Screen control: the tools screen_look and screen_act, their checks and approvals, and their MCP server (127.0.0.1); input and pictures through native/screen.swift
   ├─ limits.js         plan limits of the CLI subscriptions: Claude Code rate_limit_event, Codex account/rateLimits/read, Copilot account.getQuota, Antigravity usage command
   ├─ files.js          conversation files: attachments (Files/<thread>/in), model files (out), tile thumbnails (thumbs), viewer data, HTML to docx/rtf/odt/pdf, path checks
   ├─ extract.js        document text (PDF, Word, RTF, ODT, PowerPoint, Excel) with macOS tools, cached in knowledge/.text/
@@ -261,6 +262,19 @@ Each connection is a model family in the picker. The rail on the left has one lo
 ## Voice input
 
 The microphone button and Fn drive `renderer/voice/voice.js`, which calls `voice:start`, `voice:stop`, and `voice:cancel`. Because Chromium drops macOS Fn `flagsChanged` events, `electron/fn-key.js` loads a universal AppKit local-monitor addon (`dist/native/orin-fn.node`, built from `native/fn-key.m` by `scripts/build-fn.cjs` with no Accessibility or Input Monitoring permission) and forwards `down`, `up`, and `cancel` events to the focused window on the `fn-key` channel. Main (`electron/speech.js`) runs the helper `orin-speech`, built from `native/speech.swift` by `scripts/build-speech.cjs` (a universal binary in `dist/native/`, copied to `Contents/Resources` in packaged builds). The helper records the microphone with AVAudioEngine and runs `SFSpeechRecognizer` with `requiresOnDeviceRecognition`, so audio never leaves the Mac; a language without on-device support fails instead of using Apple's servers. It prints JSON lines (`ready`, `level`, `partial`, `final`, `error`) and reads `stop` or `cancel` on stdin. Partial text goes into the composer after the text that was there; Esc puts the composer back. The helper's permissions belong to the app that started it: macOS stops it with SIGABRT when that app has no `NSSpeechRecognitionUsageDescription`. Packaged builds get the key from `package.json`; the build script adds it to the development `Electron.app`. The renderer gets no device permissions. The locale is the Mac's locale when it is in the chosen language (en-GB stays en-GB), else a default region per language. Tests and smoke use `test/fixtures/fake-speech.cjs` (`ORIN_SPEECH_HELPER`).
+
+## Screen control
+
+Off by default (Settings → General). A model looks at one app's window and works in it. `electron/screen.js` holds the rules; `native/screen.swift` (built to `dist/native/orin-screen`) does one request per process: `find`, `look`, `activate`, `act`, `status`, `allow`. The idea and several safety rules come from Opensky (MIT, github.com/saadkamal/opensky); the code is Orchestaff's own.
+
+- **Tools.** `screen_look` returns a JPEG of the window and a numbered list of its controls. `screen_act` does up to 12 steps (click, type, press, scroll) in the window of the last look. API and local models get them in process (`Screen.tools`). Claude Code and Codex get an MCP server on 127.0.0.1 with one token per conversation (`Screen.connector`). The token stays the same between turns, because a changed connector config restarts the Claude Code process. Antigravity takes no HTTP connectors, so it has no screen tools.
+- **Who gets them.** `offered`: only a conversation with a person. Not the Overseer, its engineers, comparison copies, or routines.
+- **Approvals.** The tools call `Runner.ask` themselves, so they ask in every access mode, and the CLI is told not to ask again (`approve: true`). A look asks once per app and can be always allowed. `screen_act` and opening an app pass `grant: false` and no `always` choice. Over MCP an open request ends after 4 minutes, because Claude Code drops an HTTP call after 5, and it ends when the caller goes away.
+- **Limits of a look.** Only windows of that app are in the picture. The list has names, never the text in a field. `REFUSED` stops Orchestaff itself (a model must not reach its own Allow button), System Settings, Keychain Access, and password managers.
+- **Checks before each input.** The app is in front, its window has the same id and frame, no other app covers the point, a named control is still there, no password field has the keyboard, and the user pressed no key since the batch began. Input from the helper enters at the session tap, so the hardware key counter counts only the user. The first failed check ends the batch. Nothing is retried.
+- **Not checked.** With x and y in place of a control number, the page can change under the point while the window stays the same. Text on the screen can try to instruct the model (prompt injection): the approval of each batch is the protection.
+- **Pictures are not saved.** The adapters remove them from `native` after the turn.
+- **Permissions.** Accessibility and Screen Recording belong to Orchestaff, which starts the helper. macOS binds them to the signature, so an install of an ad-hoc signed build can reset them.
 
 ## Commands, mentions, and suggestions
 

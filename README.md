@@ -54,6 +54,7 @@ Orchestaff runs on macOS 12 Monterey and later, including Intel Macs. It pins El
   - File cards show files you attach, files the model makes, and files a CLI agent writes. Each card has **Preview** (Quick Look), **Copy** (text, image, or the file itself), **Download**, **Open with default app**, and **Show in Finder**.
   - **Download** on a reply saves it as Markdown, Word, or PDF.
 - Voice input: click the microphone to start and click again to stop, or hold it to talk and release to stop. **Fn** works the same way, and Esc cancels. The words show in the composer while you speak, so you can check them before you send. Apple speech recognition runs on this Mac (on-device only), so audio never leaves it. Choose the language you speak in **Settings → General**. macOS asks once for microphone access and once for Speech Recognition.
+- Screen control (off at first, **Settings → General**): Claude Code, Codex, API, and local models can look at one app’s window, click, scroll, and type in it. Orchestaff asks before the first look at each app and before every set of actions, in every access mode. Press any key to stop a set of actions. It needs the macOS Accessibility and Screen Recording permissions.
 - Desktop app:
   - Notifications, a Dock badge, and a Dock bounce when a reply finishes or needs your approval while Orchestaff is in the background. Click a notification to open the conversation.
   - **⌥ Space** shows Orchestaff from any app and hides it again. Change or turn off the shortcut in **Settings → General**.
@@ -158,6 +159,7 @@ Orchestaff no longer supports Gemini CLI, because Google moved personal Google A
 - Orchestaff encrypts only keys and sign-ins. Conversations, attached files, and tool output are plain files, and Orchestaff does not remove secrets from saved tool output. Turn on FileVault to protect them.
 - If you delete a conversation, Orchestaff deletes its copy and its attached files. CLIs and model providers keep their own history.
 - Voice input uses Apple speech recognition on this Mac. Orchestaff does not send or save the audio.
+- Screen control, when on, sends a picture of the app window you approve, and the names of its controls, to the provider of the model. Orchestaff does not save the picture. Claude Code and Codex can keep it in their own history. Password managers, Keychain Access, System Settings, and Orchestaff are off limits.
 - Plan usage: Orchestaff reads no CLI credential and calls no usage endpoint itself. Claude Code reports usage through its own CLI and in its output stream. Codex and Copilot report it through their own CLIs (`codex app-server`, `copilot --headless --stdio`). Orchestaff does not forward CLI error text.
 - A saved API key, connector header, or connector sign-in belongs to its server. When you change the server address, Orchestaff deletes it, and you enter it again for the new address. "Always allow" for a connector tool also ends when the connector's command or address changes.
 - Plain `http` is allowed only for this Mac and the local network. A server on the internet needs `https`.

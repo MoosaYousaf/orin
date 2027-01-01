@@ -139,6 +139,8 @@ process.env.ORIN_MARKET_FIXTURE = JSON.stringify({ models: [
 ] });
 // A fake speech helper streams words without a microphone.
 process.env.ORIN_SPEECH_HELPER = path.join(__dirname, '../test/fixtures/fake-speech.cjs');
+// A fake screen helper answers for an app named Notes. Nothing looks at or touches the real screen.
+process.env.ORIN_SCREEN_HELPER = path.join(__dirname, '../test/fixtures/fake-screen.cjs');
 // The Terminal page runs tmux on its own server, so the user's tmux sessions stay untouched.
 process.env.ORIN_TMUX_SOCKET = `orin-smoke-${process.pid}`;
 const stopTmux = () => {
@@ -1512,6 +1514,12 @@ app.whenReady().then(async () => {
     await shot(win, '5-theme');
     await until(win, `[...document.querySelectorAll('.settings .shortcut-row')].map(r => r.textContent).join('|').match(/Show Orchestaff from any app.*⌥ Space.*\\|Orchestaff 0\\.\\d+\\.\\d+.*Check now/) !== null`, 'desktop settings show the shortcut and the version');
     await until(win, `document.querySelector('.voice-language .select-btn')?.textContent.trim() === 'English' && !document.querySelector('.settings .hint.warn')`, 'voice settings show the language and a ready helper');
+    const screenSwitch = `[...document.querySelectorAll('.settings label.check')].find(l => l.textContent.includes('see and use other apps'))?.querySelector('input')`;
+    await until(win, `${screenSwitch}?.checked === false && !document.querySelector('.screen-access')`, 'Screen control is off at first');
+    await win.webContents.executeJavaScript(`${screenSwitch}.click()`);
+    await until(win, `${screenSwitch}?.checked === true && document.querySelectorAll('.screen-access .status.ok').length === 2`, 'Screen control turns on and shows both macOS permissions');
+    await win.webContents.executeJavaScript(`document.querySelector('.screen-access').scrollIntoView({ block: 'center' })`);
+    await shot(win, '5-screen-control');
     const autoConnect = `[...document.querySelectorAll('.settings label.check')].find(l => l.textContent.includes('Connect automatically'))?.querySelector('input')`;
     await until(win, `${autoConnect}?.checked === true`, 'automatic connections are on at first');
     await win.webContents.executeJavaScript(`${autoConnect}.click()`);
@@ -1860,6 +1868,15 @@ app.whenReady().then(async () => {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const isDraft = request.messages?.[0]?.content?.startsWith('Return a complete reusable SKILL.md');
         if (isDraft) skillRequests++;
+        // SCREEN-SMOKE: the model looks at an app, then acts in it, then answers.
+        const screenCalls = (request.messages || []).filter(m => m.role === 'tool').length;
+        if (JSON.stringify(request.messages || []).includes('SCREEN-SMOKE') && screenCalls < 2) {
+          const [name, args] = screenCalls ? ['orin__screen_act', { purpose: 'Save the note', steps: [{ action: 'click', control: 1 }, { action: 'type', text: 'Hello' }] }] : ['orin__screen_look', {}];
+          if (screenCalls && !JSON.stringify(request.messages).includes('data:image/jpeg;base64')) throw new Error('the picture did not reach the model');
+          res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `screen${screenCalls}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
         // ASK-ME: the model asks a question through Orchestaff's ask_user tool, then reports the answer it got.
         const answered = request.messages?.find(m => m.role === 'tool');
         if (JSON.stringify(request.messages || []).includes('ASK-ME') && !answered) {
@@ -1916,6 +1933,23 @@ app.whenReady().then(async () => {
     await click(win, '.skill-review .primary');
     await until(win, `window.orin.invoke('skills:list', 'w1').then(v => v.library.some(s => s.name === 'saved-steps' && s.active))`, 'generated skill installed only on approval');
     if (skillRequests !== 1) throw new Error('Editing or reviewing sent an extra model request');
+    // Screen control: the look and the actions each wait for the user, also in Full access. Actions have no Always allow.
+    const screenId = await win.webContents.executeJavaScript(`(async () => {
+      const thread = await window.orin.invoke('thread:new', 'w1');
+      await window.orin.invoke('thread:settings', thread.id, { connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a', mode: 'full' });
+      await window.orin.invoke('run:send', thread.id, { text: 'SCREEN-SMOKE save my note' });
+      return thread.id;
+    })()`);
+    win.webContents.send('open-thread', screenId);
+    const screenCard = text => `[...document.querySelectorAll('[aria-label="Tool approval"]')].find(c => c.textContent.includes(${JSON.stringify(text)}))`;
+    // A press with no pointer counts only on the focused button.
+    const allowScreen = async text => { await until(win, `(() => { const b = [...(${screenCard(text)}?.querySelectorAll('button') || [])].find(b => b.textContent.trim() === 'Allow once'); return !!b && !b.disabled && b.getAttribute('aria-disabled') !== 'true'; })()`, `${text}: Allow once is ready`); await win.webContents.executeJavaScript(`(() => { const b = [...${screenCard(text)}.querySelectorAll('button')].find(b => b.textContent.trim() === 'Allow once'); b.focus(); b.click(); })()`); };
+    await allowScreen('look at Notes');
+    await until(win, `/Click button "Save"[\\s\\S]*Type: Hello/.test(${screenCard('act in Notes')}?.textContent || '') && !/Allow every/.test(${screenCard('act in Notes')}.textContent)`, 'the card of the actions lists each step and has no grant for later');
+    await shot(win, '12-screen-control');
+    await allowScreen('act in Notes');
+    await until(win, `window.orin.invoke('thread', ${JSON.stringify(screenId)}).then(t => !t.live && /Done: 2 of 2 steps/.test(JSON.stringify(t.messages)) && !JSON.stringify(t.messages).includes('base64'))`, 'the actions run after the approval, and the picture is not saved');
+    await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(screenId)})`);
     // A real question from the model waits in main (electron/pending-decisions.js): a window reload shows it again,
     // it can be answered once, and the run continues with the answer.
     const askId = await win.webContents.executeJavaScript(`(async () => {

@@ -117,6 +117,7 @@ Open Settings with ⌘, or the last button in the sidebar. The page buttons are 
 | Usage this month | Settings → Usage | `.settings-nav button` text "Usage", `.usage-table` | `renderer/components/Usage.jsx` | `electron/usage-log.js` | `test/usage-log.test.js` |
 | Local models and engine | Settings → Models → On this Mac | `.local-engine` | `renderer/components/LocalModels.jsx` | `electron/llama.js` | `test/llama.test.js` |
 | MCP connectors | Settings → Connectors | `.settings-nav button` text "Connectors" | `renderer/components/Settings.jsx` | `electron/mcp.js` | `test/mcp-auth.test.js` |
+| Screen control: see and use other apps | Settings → General → Screen control; each request shows in the reply | `.screen-access`, `[aria-label="Tool approval"]` | `renderer/components/Settings.jsx`, `renderer/components/Requests.jsx` | `electron/screen.js` | `test/screen.test.js` |
 | Theme, shortcut, privacy, engineers | Settings → General | `.settings-nav button` text "General", `.shortcut-row` | `renderer/components/Settings.jsx` | `electron/desktop.js` | `test/desktop.test.js`, `test/privacy.test.js` |
 
 ## Shared parts

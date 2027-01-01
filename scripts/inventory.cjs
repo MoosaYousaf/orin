@@ -20,6 +20,7 @@ function inspect(edition, app) {
   assert.ok(!entries.some(f => /^\/(?:\.git|\.env|scripts|test|renderer)(?:[./]|$)/.test(f)), 'unexpected development files');
   assert.ok(entries.includes('/dist/native/orin-fn.node'));
   assert.ok(fs.existsSync(path.join(resources, 'orin-speech')));
+  assert.ok(fs.existsSync(path.join(resources, 'orin-screen')));
   for (const name of ['Orin-core.txt', 'Dependencies.txt', 'Renderer.md', 'Electron-LICENSE', 'Electron-LICENSES.chromium.html']) {
     assert.ok(fs.statSync(path.join(resources, 'Notices', name)).size > 0, 'missing ' + name);
   }

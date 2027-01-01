@@ -15,6 +15,10 @@ async function listModels(apiKey) {
   return models;
 }
 
+// A picture from a tool serves its own turn. It is not saved: each later turn would send it again, and the data file would keep it.
+const withoutToolImages = messages => messages.map(m => (m.role !== 'user' || !Array.isArray(m.content) ? m : { ...m, content: m.content.map(block => (block.type !== 'tool_result' || !Array.isArray(block.content) ? block
+  : { ...block, content: [...block.content.filter(part => part.type !== 'image'), { type: 'text', text: '[The picture was not kept.]' }] })) }));
+
 async function run({ thread, history, attachments, apiKey, system, reference, tools, callTool, draft, signal }) {
   const api = client(apiKey);
   const messages = withReference(toProvider(history, 'anthropic', attachments), reference);
@@ -61,9 +65,9 @@ async function run({ thread, history, attachments, apiKey, system, reference, to
     for (const use of uses) draft.tool({ id: use.id, name: use.name, input: use.input });
     // Parallel calls run together, and all results return in one user message.
     const results = await Promise.all(uses.map(use => callTool(use.id, use.name, use.input)));
-    messages.push({ role: 'user', content: uses.map((use, i) => ({ type: 'tool_result', tool_use_id: use.id, content: results[i].output, ...(results[i].isError ? { is_error: true } : {}) })) });
+    messages.push({ role: 'user', content: uses.map((use, i) => ({ type: 'tool_result', tool_use_id: use.id, content: results[i].images?.length ? [{ type: 'text', text: results[i].output }, ...results[i].images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } }))] : results[i].output, ...(results[i].isError ? { is_error: true } : {}) })) });
   }
-  return { native: { format: 'anthropic', messages: messages.slice(start) } };
+  return { native: { format: 'anthropic', messages: withoutToolImages(messages.slice(start)) } };
 }
 
 // One short non-streaming reply, used for side requests such as suggested replies.

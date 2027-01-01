@@ -98,8 +98,9 @@ function codexMcp(servers = [], mode = 'auto') {
 
 // Tools Claude Code may use without a permission prompt. In Auto, Orchestaff refuses prompts, so the connectors the user turned on
 // in Orchestaff are allowed by name (Claude names their tools mcp__<server>__<tool>); the planner adds its own server.
+// A server with approve: true asks the user itself, so the CLI does not ask a second time in any mode.
 const mcpName = name => String(name).replace(/[^A-Za-z0-9_-]/g, '_');
-const claudeAllowed = (thread, servers = []) => [...new Set([...(thread.allowed || []), ...(thread.mode === 'auto' ? servers.map(s => `mcp__${mcpName(s.name)}`) : [])])];
+const claudeAllowed = (thread, servers = []) => [...new Set([...(thread.allowed || []), ...(thread.mode === 'auto' ? servers : servers.filter(s => s.approve)).map(s => `mcp__${mcpName(s.name)}`)])];
 
 // The prompt always goes through stdin, so prompt text can never be parsed as a CLI option.
 function command(cli, { sessionId, model = '', effort = '', mode = 'auto', mcpConfig, system = '', mcpArgs = [], tools = [], disallowed = [], allowed = [], addDirs = [], pluginDir, disabledSkills = [], ephemeral = false }) {
@@ -320,7 +321,8 @@ function runTurn({ preset, thread, history, prompt, images = [], imageFallback, 
   const env = { ...childEnv(), COPILOT_AUTO_UPDATE: 'false' };
   if (preset.cli === 'claude' && managedPath('claude')) env.DISABLE_UPDATES = '1';
   // A planner's dispatch and wait calls take up to 4 minutes (planner.js WAIT_MS); this limit must stay above that.
-  if (thread.planner) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
+  // Screen control waits for the user's approval inside its tool call (screen.js).
+  if (thread.planner || mcpServers?.some(s => s.toolTimeout)) env.MCP_TOOL_TIMEOUT = String(45 * 60 * 1000);
   if (preset.cli === 'claude') {
     const content = images.length ? [
       ...images.map(({ mediaType, data }) => ({ type: 'image', source: { type: 'base64', media_type: mediaType, data } })),

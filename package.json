@@ -6,7 +6,7 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "node scripts/dev.cjs",
-    "build": "node scripts/build-speech.cjs && node scripts/build-fn.cjs && vite build && node scripts/notices.cjs",
+    "build": "node scripts/build-speech.cjs && node scripts/build-screen.cjs && node scripts/build-fn.cjs && vite build && node scripts/notices.cjs",
     "start": "npm run build && electron .",
     "test": "node --test test/*.test.js",
     "smoke": "npm run build && electron scripts/smoke.cjs",
@@ -85,6 +85,10 @@
       {
         "from": "dist/native/orin-speech",
         "to": "orin-speech"
+      },
+      {
+        "from": "dist/native/orin-screen",
+        "to": "orin-screen"
       }
     ]
   },

@@ -75,5 +75,5 @@ Risks:
 ## R6. Plans on hold
 
 - VS Code integration (on hold by the user, 2026-11-10). Advice given: start with "Open in VS Code" and the Claude Code IDE link, not a fork.
-- Computer use through a local MCP server with approval gates.
+- Computer use is built: see Screen control in `ARCHITECTURE.md`. Open: Antigravity, Copilot, and added CLIs; voice as the way to start it; and a shortcut that stops a batch from any app.
 - Overseer phase 2 (also B15).

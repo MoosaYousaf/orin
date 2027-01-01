@@ -28,7 +28,7 @@ async function listModels(baseURL, apiKey, modelsURL) {
 async function run({ thread, baseURL, history, attachments, apiKey, system, reference, tools, callTool, draft, signal }) {
   const api = client(baseURL, apiKey);
   const messages = withReference(toProvider(history, 'openai', attachments), reference);
-  const start = messages.length;
+  const start = messages.length, pictures = new Set();
   const definitions = tools.map(t => ({ type: 'function', function: { name: t.qualified, description: `${t.description}\n(From the ${t.server} connector.)`.trim(), parameters: t.inputSchema } }));
 
   for (let step = 0; step < MAX_STEPS; step++) {
@@ -75,8 +75,12 @@ async function run({ thread, baseURL, history, attachments, apiKey, system, refe
       return callTool(c.id, c.name, input);
     }));
     present.forEach((c, i) => messages.push({ role: 'tool', tool_call_id: c.id, content: results[i].output }));
+    // A tool message holds only text on these servers, so a picture from a tool follows as a user message.
+    const images = results.flatMap(r => r.images || []);
+    if (images.length) { const message = { role: 'user', content: [{ type: 'text', text: 'The picture from the tool call:' }, ...images.map(i => ({ type: 'image_url', image_url: { url: `data:${i.mediaType};base64,${i.data}` } }))] }; messages.push(message); pictures.add(message); }
   }
-  return { native: { format: 'openai', messages: messages.slice(start) } };
+  // A picture serves its own turn. It is not saved: each later turn would send it again, and the data file would keep it.
+  return { native: { format: 'openai', messages: messages.slice(start).filter(m => !pictures.has(m)) } };
 }
 
 // One short non-streaming reply, used for side requests such as suggested replies.

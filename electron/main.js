@@ -28,6 +28,7 @@ let visuals;
 const { recordAction, resolveArtifact } = require('./artifacts.mjs');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
+const { Screen } = require('./screen');
 const { FnKeyMonitor } = require('./fn-key');
 const { githubSource } = require('./skill-sources');
 const { SkillTrials } = require('./skill-trials');
@@ -84,7 +85,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
 let extensions, decisions, automation, executions, coordinator;
-let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, fnKey, limits, attention, requestNotices, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, fnKey, screenControl, limits, attention, requestNotices, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -214,6 +215,7 @@ function state() {
     presets: Object.fromEntries(Object.entries(presets).map(([id, p]) => [id, { name: p.name, kind: p.kind, route: p.route, needsKey: !!p.needsKey, baseURL: p.baseURL || '', efforts: p.efforts, keyUrl: p.keyUrl || '', note: p.note || '', customModels: !!p.customModels, asks: !!p.asks, ...(p.access ? { access: p.access } : {}), ...(p.kind === 'cli' ? { models: p.models, cli: p.cli } : {}),
       ...(p.agent ? { agent: { protocol: p.agent.protocol, command: [p.agent.command, ...p.agent.args].join(' '), login: p.agent.login } } : {}) }])),
     voice: { language: store.data.preferences.voice?.language || 'en', available: speech.available() },
+    screen: { on: !!store.data.preferences.screen, available: screenControl.available() },
     local: { engine: engine.status(), downloads: downloads.list(), models: library.list() },
     desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, quietHours: normalizeQuietHours(store.data.preferences.quietHours), keepAwake: !!store.data.preferences.keepAwake, update, screenReader: app.accessibilitySupportEnabled },
     modes, mcpStatus: mcp.statuses(), running: Object.keys(runner.live()), background: runner.backgroundTasks(), warning: store.warning || secrets.warning || drafts.warning || prompts.warning, secretsAvailable: secrets.available()
@@ -733,6 +735,7 @@ const handlers = {
     const allowed = ['theme', 'systemPrompt']; for (const k of allowed) if (k in patch) store.data.preferences[k] = String(patch[k]).slice(0, 20000);
     if ('suggestReplies' in patch) store.data.preferences.suggestReplies = !!patch.suggestReplies;
     if ('keepAwake' in patch) { store.data.preferences.keepAwake = !!patch.keepAwake; keepAwake(); }
+    if ('screen' in patch) { store.data.preferences.screen = !!patch.screen; audit('screen-control', { on: !!patch.screen }); }
     if ('notify' in patch) store.data.preferences.notify = !!patch.notify;
     if ('quietHours' in patch) {
       store.data.preferences.quietHours = parseQuietHours(patch.quietHours, store.data.preferences.quietHours);
@@ -1123,6 +1126,9 @@ const handlers = {
     if (!mic) throw new Error('Orchestaff cannot use the microphone. Allow it in System Settings → Privacy & Security → Microphone.');
     await speech.start(localeFor(store.data.preferences.voice?.language || 'en', app.getSystemLocale()));
   },
+  // The two macOS permissions of Screen control. allow shows the macOS prompts.
+  'screen:status': () => screenControl.status(),
+  'screen:allow': () => screenControl.allow(),
   'voice:stop': () => speech.stop(),
   'voice:cancel': () => speech.cancel(),
   // Plan limits of the conversation's CLI subscription, or null for API and local models.
@@ -1254,6 +1260,8 @@ app.whenReady().then(() => {
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
   decisions = new PendingDecisions({ send });
   runner = new Runner({ store, secrets, mcp, send, audit, files, limits, decisions, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
+  screenControl = new Screen({ helper: devEnv('ORIN_SCREEN_HELPER') || (app.isPackaged ? path.join(process.resourcesPath, 'orin-screen') : path.join(__dirname, '../dist/native/orin-screen')), runner, enabled: () => !!store.data.preferences.screen });
+  runner.screen = screenControl;
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });
   planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } }, policy: () => extensions?.orchestration() || null, notes: (agentId, workspaceId) => automation.notesPrompt(agentId, workspaceId) });
   runner.planner = planner;
@@ -1466,4 +1474,4 @@ app.on('before-quit', event => {
   // Live approvals and questions end with their default answer (deny, or skipped). None is saved for the next launch.
   decisions?.close('shutdown');
   extensions?.dispose();
-  terminal?.closeAll(); speech?.cancel(); engine?.close(); runner?.stopAll(); planner?.close(); mcp?.closeAll(); store?.flush(); try { drafts?.flush(); } catch {} });
+  terminal?.closeAll(); speech?.cancel(); screenControl?.close(); engine?.close(); runner?.stopAll(); planner?.close(); mcp?.closeAll(); store?.flush(); try { drafts?.flush(); } catch {} });
