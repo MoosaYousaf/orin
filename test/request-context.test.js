@@ -6,7 +6,7 @@ const path = require('node:path');
 const EventEmitter = require('node:events');
 const { PassThrough } = require('node:stream');
 const acp = require('../electron/providers/copilot-acp');
-const { Runner, normalizeQuestions } = require('../electron/runner');
+const { Runner, ASK_TOOL, normalizeQuestions } = require('../electron/runner');
 const { PendingDecisions } = require('../electron/pending-decisions');
 const { Draft } = require('../electron/draft');
 
@@ -572,7 +572,7 @@ test('FIX 2: runner refuses always and unsupported choices; sign-in never allows
   assert.equal(await denyOnly.decision, 'deny');
 });
 
-async function codexApprovals() {
+async function codexApprovals({ approve, question } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-codex-'));
   const script = path.join(dir, 'fake-codex.cjs');
   fs.writeFileSync(script, `#!/usr/bin/env node
@@ -585,6 +585,10 @@ rl.on('line', line => {
   else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 'thr-1' } } });
   else if (m.method === 'turn/start') {
     send({ id: m.id, result: { turn: { id: 'turn-1' } } });
+    if (process.env.ORIN_TEST_ORIGINS) {
+      send({ id: 102, method: 'item/commandExecution/requestApproval', params: { itemId: 'relative', command: 'ls', cwd: 'sub', origin: 'api' } });
+      return;
+    }
     send({ id: 99, method: 'item/commandExecution/requestApproval', params: { itemId: 'c1', command: 'ls', cwd: '/work/sub', reason: 'Need directory listing' } });
   } else if (m.id === 99) {
     send({ method: 'item/started', params: { turnId: 'turn-1', item: { type: 'commandExecution', id: 'c2', command: 'x'.repeat(1000000), cwd: '/work/sub' } } });
@@ -592,6 +596,14 @@ rl.on('line', line => {
   } else if (m.id === 100) {
     send({ method: 'item/completed', params: { turnId: 'turn-1', item: { type: 'commandExecution', id: 'c2', command: 'x'.repeat(1000000), exitCode: 0 } } });
     send({ id: 101, method: 'item/commandExecution/requestApproval', params: { turnId: 'turn-1', itemId: 'c2' } });
+  } else if (m.id === 102) {
+    send({ method: 'item/started', params: { turnId: 'turn-1', item: { type: 'mcpToolCall', id: 'lookup', server: 'docs', tool: 'lookup' } } });
+    send({ id: 103, method: 'item/tool/requestUserInput', params: { turnId: 'turn-1', itemId: 'lookup', questions: [], origin: 'cli' } });
+  } else if (m.id === 103) {
+    send({ method: 'item/completed', params: { turnId: 'turn-1', item: { type: 'mcpToolCall', id: 'lookup', server: 'docs', tool: 'lookup' } } });
+    send({ id: 104, method: 'item/tool/requestUserInput', params: { turnId: 'turn-1', itemId: 'lookup', questions: [], origin: 'mcp' } });
+  } else if (m.id === 104) {
+    send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
   } else if (m.id === 101) {
     send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
   }
@@ -604,13 +616,14 @@ rl.on('line', line => {
     const controller = new AbortController();
     await codex.run({
       executable: script,
-      env: process.env,
+      env: { ...process.env, ORIN_TEST_ORIGINS: question ? '1' : '' },
       cwd: dir,
       input: 'hi',
       draft,
       signal: controller.signal,
       onSession: () => {},
-      approve: req => { seen.push(req); return { decision: Promise.resolve('deny'), cancel() {} }; }
+      approve: approve || (req => { seen.push(req); return { decision: Promise.resolve('deny'), cancel() {} }; }),
+      question
     });
     return { seen, draft };
   } finally {
@@ -635,6 +648,38 @@ test('Codex bounds saved command input while preserving approval input', async (
   const input = draft.final().find(p => p.id === 'c2').input;
   assert.ok(input.length < 13000, `draft retained ${input.length} characters`);
   assert.match(input, /characters not shown/);
+});
+
+test('Pending origins come from main for approvals and questions, including Codex MCP items', async () => {
+  const thread = { id: 't1', connectionId: 'demo', worktree: '/work', mode: 'ask' };
+  const seen = [];
+  const store = { data: { workspaces: [] }, thread: () => thread };
+  const runner = new Runner({ store, send: (channel, value) => {
+    if (channel !== 'approval' && channel !== 'question') return;
+    const pending = runner.decisions.snapshot().find(request => request.id === value.id);
+    seen.push({ pending, live: value });
+    runner.answer(value.id, channel === 'approval' ? 'deny' : null);
+  } });
+  const draft = new Draft();
+  const connector = { qualified: 'docs_lookup', name: 'lookup', server: 'Docs', serverId: 'docs-1' };
+  const call = runner.toolCaller(thread.id, [ASK_TOOL, connector], draft);
+  await runner.ask(thread.id, { name: 'Read', origin: 'sign-in' }).decision;
+  await runner.question(thread.id, { questions: [], origin: 'mcp' }).decision;
+  await call('connector', connector.qualified, { origin: 'api' });
+  await call('api', ASK_TOOL.qualified, { origin: 'cli', questions: [{ question: 'Color?', options: ['Blue', 'Red'] }] });
+  await runner.connectorSignIn(thread.id, draft).signIn({ name: 'Docs', url: 'https://example.test' });
+  await codexApprovals({
+    approve: (request, source) => runner.ask(thread.id, request, source),
+    question: (request, source) => runner.question(thread.id, request, source)
+  });
+
+  const expected = ['cli', 'cli', 'mcp', 'api', 'sign-in', 'cli', 'mcp', 'cli'];
+  assert.deepEqual(seen.map(({ live }) => live.origin), expected);
+  assert.deepEqual(seen.map(({ pending }) => pending.origin), expected);
+  assert.equal(seen[5].live.callId, 'relative');
+  assert.equal(seen[5].live.cwd, undefined);
+  assert.equal(seen[5].live.cwdLabel, undefined);
+  assert.equal(seen[6].live.cwd, undefined);
 });
 
 test('FIX 4: normalizeQuestions adds visible ellipsis and dropped counts', () => {

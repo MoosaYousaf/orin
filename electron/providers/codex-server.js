@@ -65,7 +65,9 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       const p = message.params || {};
       draft.tool({ id: p.itemId, name: 'Question', input: draftInput(p.questions?.map(q => q.question).join('\n')) });
       draft.setStatus(p.itemId, 'pending');
-      const { decision, cancel } = question({ callId: p.itemId, questions: p.questions || [] });
+      const active = activeItems.get(p.itemId);
+      const fromMcp = active?.item.type === 'mcpToolCall' && !!turnId && p.turnId === turnId && active.turnId === turnId;
+      const { decision, cancel } = question({ callId: p.itemId, questions: p.questions || [] }, fromMcp ? 'mcp' : 'cli');
       asking.set(message.id, cancel);
       decision.then(answers => {
         asking.delete(message.id);
@@ -113,7 +115,8 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       if (item?.id !== undefined) {
         if (message.method === 'item/started') {
           activeItems.delete(item.id);
-          if (item.type === 'commandExecution' || item.type === 'fileChange') activeItems.set(item.id, { item, turnId: itemTurn });
+          if (item.type === 'mcpToolCall') activeItems.set(item.id, { item: { type: item.type }, turnId: itemTurn });
+          else if (item.type === 'commandExecution' || item.type === 'fileChange') activeItems.set(item.id, { item, turnId: itemTurn });
         }
         if (message.method === 'item/completed' && activeItems.get(item.id)?.turnId === itemTurn) activeItems.delete(item.id);
       }
