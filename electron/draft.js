@@ -12,8 +12,47 @@ function clipInput(text, limit) {
 
 const size = value => JSON.stringify(value)?.length ?? 0;
 
+const INPUT_PREFIXES = {
+  file_path: MAX_TOOL_FIELD, notebook_path: MAX_TOOL_FIELD, path: MAX_TOOL_FIELD, command: MAX_TOOL_FIELD,
+  old_string: 4000, new_string: 4000, content: 4000
+};
+
+function inputPrefix(text, chars, limit) {
+  if (text.length <= chars && size(text) <= limit) return text;
+  let best = '…', low = 0, high = Math.min(chars, text.length - 1);
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = text.slice(0, mid) + '…';
+    if (size(candidate) <= limit) {
+      best = candidate;
+      low = mid + 1;
+    } else high = mid - 1;
+  }
+  return best;
+}
+
+function boundedEdits(edits, limit) {
+  const result = [];
+  let remaining = limit - 2;
+  for (const edit of edits) {
+    if (!edit || typeof edit !== 'object' || Array.isArray(edit)) break;
+    const cost = size(edit) + (result.length ? 1 : 0);
+    if (cost > remaining) {
+      // Keep the start of the replay even if the first edit alone is oversized.
+      if (!result.length && remaining >= 3) {
+        const first = boundedValue(edit, remaining, true);
+        if (size(first) <= remaining) result.push(first);
+      }
+      break;
+    }
+    result.push(edit);
+    remaining -= cost;
+  }
+  return result;
+}
+
 // Keep container types. When the shape alone exceeds the budget, mark omitted entries in the same container.
-function boundedValue(value, limit) {
+function boundedValue(value, limit, toolInput = false, wholeEdits = false) {
   if (size(value) <= limit) return value;
   if (typeof value === 'string') {
     const clipped = clipInput(value, Math.min(limit - 2, value.length - 1));
@@ -27,16 +66,40 @@ function boundedValue(value, limit) {
   let marker = mark;
   while (!array && Object.hasOwn(value, marker)) marker += mark;
   let left = limit - 2 - (array ? 4 : size(marker) + 5);
-  for (const [key, child] of Object.entries(value)) {
+  const entries = Object.entries(value);
+  const preferred = toolInput && !array
+    ? Object.keys(INPUT_PREFIXES).filter(key => Object.hasOwn(value, key) && typeof value[key] === 'string')
+    : [];
+  if (wholeEdits && Array.isArray(value.edits)) preferred.push('edits');
+  const priority = new Set(preferred);
+  const ordered = preferred.length
+    ? [...preferred.map(key => [key, value[key]]), ...entries.filter(([key]) => !priority.has(key))]
+    : entries;
+  // Reserve room for later priority keys even when escaped text uses more than one JSON character.
+  let reserved = preferred.reduce((total, key) => total + size(key) + 5, 0);
+  let omittedEdits = false;
+  for (const [key, child] of ordered) {
     const overhead = array ? 1 : size(key) + 2;
-    if (left - overhead < 3) break;
-    const short = boundedValue(child, typeof child === 'string' ? Math.min(left - overhead, 1002) : left - overhead);
+    const preferredKey = priority.has(key);
+    if (preferredKey) reserved -= overhead + 3;
+    const room = left - overhead - reserved;
+    if (room < 3) break;
+    let short;
+    if (preferredKey && key === 'edits') {
+      short = boundedEdits(child, room);
+      omittedEdits = short.length !== child.length || short[0] !== child[0];
+    } else if (preferredKey) {
+      const cap = INPUT_PREFIXES[key];
+      short = inputPrefix(child, cap === MAX_TOOL_FIELD && child.length > cap ? cap - 1 : cap, room);
+    } else {
+      short = boundedValue(child, typeof child === 'string' ? Math.min(room, 1002) : room);
+    }
     const used = overhead + size(short);
     if (used > left) break;
     result.push(array ? short : [key, short]);
     left -= used;
   }
-  if (result.length < (array ? value.length : Object.keys(value).length)) result.push(array ? mark : [marker, mark]);
+  if (omittedEdits || result.length < entries.length) result.push(array ? mark : [marker, mark]);
   return array ? result : Object.fromEntries(result);
 }
 
@@ -68,7 +131,7 @@ function draftInput(value, name) {
       (name === 'File change' || (name == null && value.every(change => typeof change?.path === 'string' && Object.hasOwn(change, 'kind'))))) {
     return fileChangesInput(value);
   }
-  return boundedValue(value, MAX_TOOL_INPUT);
+  return boundedValue(value, MAX_TOOL_INPUT, true, name === 'MultiEdit');
 }
 
 const boundField = value => typeof value === 'string' ? clipInput(value, MAX_TOOL_FIELD) : value;

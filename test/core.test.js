@@ -278,6 +278,63 @@ test('CLI replay: edits as diffs, changed files, omitted turns, and a limit from
   assert.equal(replayLimit(32000), 40000);
 });
 
+function savedToolReplay(name, input) {
+  const draft = new Draft();
+  draft.tool({ id: 'call', name, input });
+  draft.toolResult('call', { output: 'ok' });
+  const [part] = draft.final();
+  assert.ok(JSON.stringify(part.input).length <= 12000);
+  return {
+    saved: part.input,
+    replay: replayPrompt([{ role: 'assistant', parts: [part] }], 'Next'),
+    original: replayPrompt([{ role: 'assistant', parts: [{ ...part, input }] }], 'Next')
+  };
+}
+
+test('CLI replay preserves a large Write and its late path', () => {
+  const content = 'write\n'.repeat(5000);
+  const file_path = '/' + 'w'.repeat(4095);
+  const { saved, replay, original } = savedToolReplay('Write', { content, extra: 'x'.repeat(12000), file_path });
+  assert.ok(saved.content.startsWith(content.slice(0, 4000)));
+  assert.equal(saved.file_path, file_path);
+  assert.equal(replay, original);
+  for (const key of ['file_path', 'notebook_path', 'path', 'command']) {
+    for (const input of [{ [key]: file_path, content }, { content, [key]: file_path }]) {
+      assert.equal(draftInput(input)[key], file_path, key);
+    }
+  }
+});
+
+test('CLI replay preserves a large Edit and both text prefixes', () => {
+  const old_string = 'old!'.repeat(5000);
+  const new_string = 'new!'.repeat(5000);
+  const { saved, replay, original } = savedToolReplay('Edit', { new_string, file_path: '/w/edit.js', old_string });
+  assert.ok(saved.old_string.startsWith(old_string.slice(0, 4000)));
+  assert.ok(saved.new_string.startsWith(new_string.slice(0, 4000)));
+  assert.equal(replay, original);
+
+  const longestPath = '/' + 'w'.repeat(4095);
+  const longPathEdit = savedToolReplay('Edit', { new_string, old_string, file_path: longestPath });
+  assert.equal(longPathEdit.saved.file_path, longestPath);
+  assert.equal(longPathEdit.replay, longPathEdit.original);
+});
+
+test('CLI replay keeps whole MultiEdit entries when later edits are omitted', () => {
+  const edits = Array.from({ length: 100 }, (_, i) => ({
+    old_string: `before ${i} ${'a'.repeat(100)}`,
+    new_string: `after ${i} ${'b'.repeat(100)}`,
+    replace_all: false
+  }));
+  const { saved, replay, original } = savedToolReplay('MultiEdit', { edits, file_path: '/w/multi.js' });
+  assert.equal(replay, original);
+  assert.doesNotMatch(replay, /undefined/);
+  assert.ok(saved.edits.length > 0 && saved.edits.length < edits.length);
+  assert.deepEqual(saved.edits, edits.slice(0, saved.edits.length));
+  assert.match(JSON.stringify({ ...saved, edits: [] }), /…/);
+  const legacy = savedToolReplay('MultiEdit', { edits: [edits[0], '…'], file_path: '/w/multi.js' });
+  assert.doesNotMatch(legacy.replay, /undefined/);
+});
+
 test('settings validation accepts listed CLI models and any API model id', () => {
   assert.throws(() => validateSettings({ preset: 'gemini' }, { model: '', mode: 'auto' }), /Unknown connection/);
   assert.throws(() => validateSettings({ preset: 'claude-code' }, { model: 'made-up', effort: '', mode: 'auto' }));
