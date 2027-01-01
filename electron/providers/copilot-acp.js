@@ -35,12 +35,143 @@ function apply(update, draft, state = {}) {
 }
 
 const MAX_TEXT = 8000;
+const MAX_JSON = 12000;
+const MAX_PATH = 500;
 const MAX_LOCATIONS = 40;
 const MAX_DIFFS = 10;
+const MAX_DIFF_BYTES = 16000;
+const MAX_DIFF_LINES = 400;
+const MAX_DIFF_MS = 50;
+const MAX_DIFF_CELLS = 250000;
+const KNOWN_OPTION_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'reject_always']);
 
 function clipText(value, max = MAX_TEXT) {
-  if (typeof value !== 'string' || value.length <= max) return value;
-  return `${value.slice(0, max)}\n… (${value.length - max} more characters not shown)`;
+  if (typeof value !== 'string' || value.length <= max) return { text: value, cut: false };
+  return { text: `${value.slice(0, max)}\n… (${value.length - max} more characters not shown)`, cut: true };
+}
+
+function splitLines(text) {
+  if (!text) return [];
+  const lines = String(text).split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
+// Computes unified diff hunks with context lines and 1-based line numbers under strict time and size bounds.
+function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, maxLines = MAX_DIFF_LINES, maxMs = MAX_DIFF_MS, maxCells = MAX_DIFF_CELLS, now = Date.now } = {}) {
+  const started = now();
+  const a = oldText === undefined ? [] : splitLines(oldText);
+  const b = newText === undefined ? [] : splitLines(newText);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  const aMid = a.slice(prefix, a.length - suffix);
+  const bMid = b.slice(prefix, b.length - suffix);
+  if (!aMid.length && !bMid.length) return { hunks: [], complete: true, note: null };
+
+  // Build ops within the changed middle region.
+  const ops = [];
+  if (aMid.length * bMid.length <= maxCells) {
+    const m = aMid.length, n = bMid.length;
+    const width = n + 1;
+    const dp = new Int32Array((m + 1) * width);
+    for (let i = m - 1; i >= 0; i--) {
+      if ((i & 31) === 0 && now() - started > maxMs) {
+        return { hunks: [], complete: false, note: 'Diff calculation exceeded the time limit.' };
+      }
+      const row = i * width;
+      const next = (i + 1) * width;
+      for (let j = n - 1; j >= 0; j--) {
+        dp[row + j] = aMid[i] === bMid[j] ? dp[next + j + 1] + 1 : Math.max(dp[next + j], dp[row + j + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < m && j < n) {
+      if (aMid[i] === bMid[j]) { ops.push({ type: ' ', line: aMid[i], oa: prefix + i, nb: prefix + j }); i++; j++; }
+      else if (dp[(i + 1) * width + j] >= dp[i * width + j + 1]) { ops.push({ type: '-', line: aMid[i], oa: prefix + i, nb: prefix + j }); i++; }
+      else { ops.push({ type: '+', line: bMid[j], oa: prefix + i, nb: prefix + j }); j++; }
+    }
+    while (i < m) { ops.push({ type: '-', line: aMid[i], oa: prefix + i, nb: prefix + j }); i++; }
+    while (j < n) { ops.push({ type: '+', line: bMid[j], oa: prefix + i, nb: prefix + j }); j++; }
+  } else {
+    // Fallback when middle edit is too large for full LCS: show removed and added middle lines directly (bounded below).
+    for (let i = 0; i < aMid.length && ops.length < maxLines + 1; i++) ops.push({ type: '-', line: aMid[i], oa: prefix + i, nb: prefix });
+    for (let j = 0; j < bMid.length && ops.length < maxLines + 1; j++) ops.push({ type: '+', line: bMid[j], oa: prefix + aMid.length, nb: prefix + j });
+    if (aMid.length + bMid.length > maxLines) {
+      const hunks = [`@@ -${prefix + 1},${aMid.length} +${prefix + 1},${bMid.length} @@`];
+      let bytes = Buffer.byteLength(hunks[0], 'utf8');
+      for (const op of ops) {
+        const entry = op.type + op.line;
+        const size = Buffer.byteLength(entry, 'utf8') + 1;
+        if (hunks.length >= maxLines || bytes + size > maxBytes) break;
+        hunks.push(entry);
+        bytes += size;
+      }
+      return { hunks, complete: false, note: 'The change is too large to show completely.' };
+    }
+  }
+
+  // Group changed indices into unified hunks with context lines.
+  const changed = [];
+  for (let k = 0; k < ops.length; k++) if (ops[k].type !== ' ') changed.push(k);
+  const ranges = [];
+  for (const idx of changed) {
+    const start = Math.max(0, idx - context);
+    const end = Math.min(ops.length - 1, idx + context);
+    if (ranges.length && start <= ranges[ranges.length - 1][1] + 1) ranges[ranges.length - 1][1] = end;
+    else ranges.push([start, end]);
+  }
+
+  const hunks = [];
+  let bytes = 0;
+  let complete = true;
+  let note = null;
+  const pushLine = line => {
+    const size = Buffer.byteLength(line, 'utf8') + 1;
+    if (hunks.length >= maxLines || bytes + size > maxBytes) {
+      complete = false;
+      note = 'The change is too large to show completely.';
+      return false;
+    }
+    hunks.push(line);
+    bytes += size;
+    return true;
+  };
+
+  for (const [rStart, rEnd] of ranges) {
+    // Include outer file context before/after the middle region when adjacent.
+    const preStart = rStart === 0 ? Math.max(0, prefix - context) : prefix + rStart;
+    const preCount = rStart === 0 ? prefix - preStart : 0;
+    const postEnd = rEnd === ops.length - 1 ? Math.min(a.length, a.length - suffix + context) : a.length - suffix;
+    const postCount = rEnd === ops.length - 1 ? Math.max(0, postEnd - (a.length - suffix)) : 0;
+
+    let oldCount = preCount + postCount;
+    let newCount = preCount + postCount;
+    for (let k = rStart; k <= rEnd; k++) {
+      if (ops[k].type !== '+') oldCount++;
+      if (ops[k].type !== '-') newCount++;
+    }
+    const oldStart = oldCount === 0 ? 0 : (rStart === 0 ? preStart + 1 : ops[rStart].oa + 1);
+    const newStart = newCount === 0 ? 0 : (rStart === 0 ? preStart + 1 : ops[rStart].nb + 1);
+    if (!pushLine(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`)) break;
+    if (rStart === 0) {
+      for (let p = preStart; p < prefix; p++) if (!pushLine(' ' + a[p])) break;
+      if (!complete) break;
+    }
+    for (let k = rStart; k <= rEnd; k++) if (!pushLine(ops[k].type + ops[k].line)) break;
+    if (!complete) break;
+    if (rEnd === ops.length - 1) {
+      const tailStart = a.length - suffix;
+      for (let p = 0; p < postCount; p++) if (!pushLine(' ' + a[tailStart + p])) break;
+      if (!complete) break;
+    }
+  }
+  return { hunks, complete, note };
+}
+
+function boundPath(value) {
+  return clipText(String(value ?? ''), MAX_PATH);
 }
 
 function isMeaningfulInput(value, title) {
@@ -50,49 +181,160 @@ function isMeaningfulInput(value, title) {
     return !!trimmed && !(typeof title === 'string' && trimmed === title.trim());
   }
   if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === 'object') return Object.keys(value).length > 0;
-  return true;
+  return true; // plain object (including {}) or primitive
 }
 
-// Forward protocol locations and diff blocks into input for display, cutting with a visible note when oversized.
-function buildInput(toolCall = {}, shownInput) {
-  const base = toolCall.rawInput ?? shownInput;
+// Keeps protocol data (locations, diffs, truncated) strictly separate from model rawInput.
+// Never copies large diffs into draft input. Sets hasDetail: false with detailNote when incomplete or title/path-only.
+function buildInput(toolCall = {}, shownInput, diffOptions = {}) {
+  const raw = toolCall.rawInput !== undefined ? toolCall.rawInput : shownInput;
   const rawLocations = Array.isArray(toolCall.locations) ? toolCall.locations.filter(l => l?.path) : [];
   const rawDiffs = Array.isArray(toolCall.content) ? toolCall.content.filter(c => c?.type === 'diff') : [];
-  const hasBase = isMeaningfulInput(base, toolCall.title);
-  if (!rawLocations.length && !rawDiffs.length) {
-    return { input: hasBase ? (typeof base === 'string' ? clipText(base) : base) : undefined, hasDetail: hasBase };
-  }
-  const locations = rawLocations.slice(0, MAX_LOCATIONS).map(l => ({ path: String(l.path), ...(Number.isFinite(l.line) ? { line: l.line } : {}) }));
-  const diffs = rawDiffs.slice(0, MAX_DIFFS).map(d => ({
-    path: String(d.path || ''),
-    ...(d.oldText !== undefined ? { oldText: clipText(String(d.oldText)) } : {}),
-    ...(d.newText !== undefined ? { newText: clipText(String(d.newText)) } : {})
-  }));
+
   const notes = [];
-  if (rawLocations.length > MAX_LOCATIONS) notes.push(`${rawLocations.length - MAX_LOCATIONS} more locations not shown`);
-  if (rawDiffs.length > MAX_DIFFS) notes.push(`${rawDiffs.length - MAX_DIFFS} more diffs not shown`);
-  const out = hasBase && base && typeof base === 'object' && !Array.isArray(base)
-    ? { ...base }
-    : hasBase ? { value: typeof base === 'string' ? clipText(base) : base } : {};
-  if (locations.length) out.locations = locations;
-  if (diffs.length) out.diffs = diffs;
-  if (notes.length) out.truncated = `… (${notes.join('; ')})`;
-  return { input: out, hasDetail: true };
+  const detailNotes = [];
+  let incomplete = false;
+
+  // Bound model rawInput separately.
+  let input;
+  const hasRaw = isMeaningfulInput(raw, toolCall.title);
+  if (hasRaw) {
+    if (typeof raw === 'string') {
+      const clipped = clipText(raw, MAX_TEXT);
+      input = clipped.text;
+      if (clipped.cut) {
+        incomplete = true;
+        notes.push('arguments truncated');
+        detailNotes.push('The arguments were too large to show completely.');
+      }
+    } else if (raw && typeof raw === 'object') {
+      let serialized = '';
+      try { serialized = JSON.stringify(raw); } catch { serialized = ''; }
+      if (serialized && serialized.length > MAX_JSON) {
+        input = `${serialized.slice(0, MAX_JSON)}\n… (${serialized.length - MAX_JSON} more characters not shown)`;
+        incomplete = true;
+        notes.push('arguments truncated');
+        detailNotes.push('The arguments were too large to show completely.');
+      } else {
+        input = raw;
+      }
+    } else {
+      input = raw;
+    }
+  }
+
+  // Bound protocol locations separately.
+  let locations;
+  if (rawLocations.length) {
+    locations = rawLocations.slice(0, MAX_LOCATIONS).map(l => {
+      const p = boundPath(l.path);
+      if (p.cut) {
+        incomplete = true;
+        notes.push('path truncated');
+        detailNotes.push('A file path was too long to show completely.');
+      }
+      return { path: p.text, ...(Number.isFinite(l.line) ? { line: l.line } : {}) };
+    });
+    if (rawLocations.length > MAX_LOCATIONS) {
+      incomplete = true;
+      notes.push(`${rawLocations.length - MAX_LOCATIONS} more locations not shown`);
+      detailNotes.push('Not all file locations could be shown.');
+    }
+  }
+
+  // Compute bounded diff hunks separately.
+  let diffs;
+  let hasCompleteDiff = false;
+  if (rawDiffs.length) {
+    let budget = diffOptions.maxBytes ?? MAX_DIFF_BYTES;
+    diffs = rawDiffs.slice(0, MAX_DIFFS).map(d => {
+      const p = boundPath(d.path || '');
+      if (p.cut) {
+        incomplete = true;
+        notes.push('diff path truncated');
+        detailNotes.push('A diff file path was too long to show completely.');
+      }
+      const res = diffHunks(d.oldText, d.newText, { ...diffOptions, maxBytes: Math.max(0, budget) });
+      const used = res.hunks.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0);
+      budget = Math.max(0, budget - used);
+      if (!res.complete) {
+        incomplete = true;
+        notes.push('diff truncated');
+        if (res.note) detailNotes.push(res.note);
+      } else if (res.hunks.length > 0) {
+        hasCompleteDiff = true;
+      }
+      return { path: p.text, hunks: res.hunks, complete: res.complete, ...(res.note ? { note: res.note } : {}) };
+    });
+    if (rawDiffs.length > MAX_DIFFS) {
+      incomplete = true;
+      notes.push(`${rawDiffs.length - MAX_DIFFS} more diffs not shown`);
+      detailNotes.push('Not all file diffs could be shown.');
+    }
+  }
+
+  const truncated = notes.length ? `… (${[...new Set(notes)].join('; ')})` : undefined;
+  let hasDetail = !incomplete && (hasRaw || hasCompleteDiff);
+  if (!hasDetail && !detailNotes.length) {
+    if (locations?.length) detailNotes.push('Only a file path was provided; no command, arguments, or change.');
+    else if (rawDiffs.length) detailNotes.push('No changed lines were provided.');
+    else detailNotes.push('No command, arguments, or change was provided.');
+  }
+  const detailNote = !hasDetail ? [...new Set(detailNotes)].join(' ') : undefined;
+  return {
+    input,
+    ...(locations ? { locations } : {}),
+    ...(diffs ? { diffs } : {}),
+    ...(truncated ? { truncated } : {}),
+    hasDetail,
+    ...(detailNote ? { detailNote } : {})
+  };
 }
 
-// Which Orchestaff permission choices this request really supports. Without allow_once, only deny is valid.
+// Reject missing, empty, repeated optionIds, or repeated known option kinds so deny can never select allow.
+function inspectOptions(options = []) {
+  const list = Array.isArray(options) ? options : [];
+  const seenIds = new Set();
+  const byKind = new Map();
+  for (const o of list) {
+    if (!o || typeof o.optionId !== 'string' || !o.optionId) {
+      return { ambiguous: true, note: 'Permission options are invalid (missing option id).', list, byKind };
+    }
+    if (seenIds.has(o.optionId)) {
+      return { ambiguous: true, note: 'Permission options are ambiguous (repeated option id).', list, byKind };
+    }
+    seenIds.add(o.optionId);
+    if (o.kind) {
+      if (!byKind.has(o.kind)) byKind.set(o.kind, []);
+      byKind.get(o.kind).push(o);
+    }
+  }
+  for (const kind of KNOWN_OPTION_KINDS) {
+    if ((byKind.get(kind)?.length || 0) > 1) {
+      return { ambiguous: true, note: `Permission options are ambiguous (multiple ${kind} options).`, list, byKind };
+    }
+  }
+  return { ambiguous: false, note: null, list, byKind };
+}
+
+// Which Orchestaff permission choices this request really supports. Ambiguous options or missing allow_once -> deny only.
 function permissionChoices(options = []) {
-  const list = Array.isArray(options) ? options : [];
-  return list.some(o => o?.kind === 'allow_once') ? ['allow', 'always', 'deny'] : ['deny'];
+  const info = inspectOptions(options);
+  if (info.ambiguous || !info.byKind.has('allow_once')) return ['deny'];
+  return ['allow', 'always', 'deny'];
 }
 
-// The chosen option of a permission request. Never falls back to allow_always or reject_always:
-// missing once-options settle as the protocol's cancelled outcome.
-function choose(options = [], answer) {
-  const list = Array.isArray(options) ? options : [];
-  const kind = answer === 'deny' ? 'reject_once' : (answer === 'allow' || answer === 'always') ? 'allow_once' : null;
-  const option = kind ? list.find(o => o?.kind === kind) : null;
+// Chosen ACP outcome. Ambiguous options always cancel.
+// User 'allow' / 'deny' use only once-options. Automatic answers (Full access or pre-granted allowedTools)
+// keep the earlier allow_always fallback when allow_once is missing.
+function choose(options = [], answer, { automatic = false } = {}) {
+  const info = inspectOptions(options);
+  if (info.ambiguous) return { outcome: 'cancelled' };
+  let option = null;
+  if (answer === 'deny') option = info.byKind.get('reject_once')?.[0] || null;
+  else if (answer === 'allow' || answer === 'always') {
+    option = info.byKind.get('allow_once')?.[0] || (automatic ? info.byKind.get('allow_always')?.[0] : null) || null;
+  }
   return option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' };
 }
 
@@ -176,16 +418,35 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     const callId = toolCall.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
     const tool = shown?.name || toolName(toolCall);
-    const { input, hasDetail } = buildInput(toolCall, shown?.input);
+    const built = buildInput(toolCall, shown?.input);
+    const optInfo = inspectOptions(options);
     const choices = permissionChoices(options);
-    draft.tool({ id: callId, name: tool, input: input ?? toolCall.title });
+    const detailNote = [built.detailNote, optInfo.ambiguous ? optInfo.note : null].filter(Boolean).join(' ') || undefined;
+    const hasDetail = built.hasDetail && !optInfo.ambiguous;
+    // Keep large diffs out of draft/saved thread: only bounded rawInput (or title) enters draft.tool.
+    draft.tool({ id: callId, name: tool, input: built.input ?? toolCall.title });
     draft.setStatus(callId, 'pending');
     // trusted: a tool of a connector the user turned on in Orchestaff, which runs without asking in modes that do not ask.
-    const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title, choices, hasDetail }) : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), cancel() {} };
+    const req = approve
+      ? approve({
+          callId,
+          name: tool,
+          tool,
+          input: built.input,
+          ...(built.locations ? { locations: built.locations } : {}),
+          ...(built.diffs ? { diffs: built.diffs } : {}),
+          ...(built.truncated ? { truncated: built.truncated } : {}),
+          description: toolCall.title,
+          choices,
+          hasDetail,
+          ...(detailNote ? { detailNote } : {})
+        })
+      : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), auto: true, cancel() {} };
+    const { decision, cancel, auto = false } = req;
     asking.set(message.id, cancel);
     decision.then(choice => {
       asking.delete(message.id);
-      const outcome = choose(options, choice);
+      const outcome = choose(options, choice, { automatic: auto });
       draft.setStatus(callId, choice === 'deny' || outcome.outcome === 'cancelled' ? 'denied' : 'running');
       write({ id: message.id, result: { outcome } });
     });
@@ -233,4 +494,4 @@ async function copilotSetup(request, session, sessionId) {
   if (session?.configOptions?.some(o => o.id === 'allow_all' && o.currentValue === 'on')) await request('session/set_config_option', { sessionId, configId: 'allow_all', value: 'off' });
 }
 
-module.exports = { connect, open, acpMcp, effortArgs, apply, choose, permissionChoices, buildInput, run };
+module.exports = { connect, open, acpMcp, effortArgs, apply, choose, permissionChoices, inspectOptions, diffHunks, buildInput, run };

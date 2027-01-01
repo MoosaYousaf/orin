@@ -60,6 +60,13 @@ class Attention {
   unbadge(key) {
     if (this.pending.delete(key)) this.updateBadge();
   }
+  closeTag(tag) {
+    const note = this.notes.get(tag);
+    if (!note) return;
+    note._replaced = true;
+    this.notes.delete(tag);
+    note.close?.();
+  }
   notify({ threadId, key = threadId, tag = null, title, body, urgent = false, onClick = null, onClose = null }) {
     if (this.isFocused() || !this.enabled()) return false;
     if (key != null) {

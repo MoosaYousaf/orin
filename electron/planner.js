@@ -552,9 +552,16 @@ class Planner {
 
   // Runs the engineer to its end and saves the result in the task, whether or not a planner call still waits for it.
   async engineer(run, task, packet) {
-    const ms = run.limits.engineerMinutes * 60000;
-    this.deadlines.set(task.threadId, Date.now() + ms);
-    const timer = setTimeout(() => this.runner.stop(task.threadId), ms);
+    const endsAt = Date.now() + run.limits.engineerMinutes * 60000;
+    this.deadlines.set(task.threadId, endsAt);
+    let timer = null;
+    const arm = () => {
+      const left = endsAt - Date.now();
+      if (left <= 0) { this.runner.stop(task.threadId); return; }
+      timer = setTimeout(arm, Math.min(left, 30000));
+      timer.unref?.();
+    };
+    arm();
     let reply = null, error = '';
     try {
       this.runner.start(task.threadId, { text: packet });

@@ -128,7 +128,7 @@ function validAnswers(questions, answers) {
   }
   return out;
 }
-function hasInputDetail(input, description) {
+function hasInputDetail(input, description, { knownTool = false } = {}) {
   if (input == null) return false;
   if (typeof input === 'string') {
     const trimmed = input.trim();
@@ -137,8 +137,16 @@ function hasInputDetail(input, description) {
     return true;
   }
   if (Array.isArray(input)) return input.length > 0;
-  if (typeof input === 'object') return Object.keys(input).length > 0;
+  if (typeof input === 'object') return knownTool || Object.keys(input).length > 0;
   return true;
+}
+function realIfExists(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+function isOutsideFolder(target, root) {
+  if (!target || !root) return false;
+  const rel = path.relative(realIfExists(root), realIfExists(target));
+  return rel.startsWith('..') || path.isAbsolute(rel);
 }
 
 class Runner {
@@ -750,7 +758,7 @@ class Runner {
         draft.setStatus(callId, 'pending');
         const questions = normalizeQuestions(input?.questions);
         if (!questions.length) { const result = { output: 'Give 1 to 4 questions, each with 2 to 4 options.', isError: true }; draft.toolResult(callId, result); return result; }
-        const answers = await this.question(threadId, { callId, server: 'Orchestaff', questions }).decision;
+        const answers = await this.question(threadId, { callId, server: 'Orchestaff', questions, noCwd: true }).decision;
         const result = answers ? { output: JSON.stringify(Object.fromEntries(questions.map(q => [q.question, answers[q.id].join(', ')]))) } : { output: SKIPPED, isError: true };
         draft.toolResult(callId, result);
         return result;
@@ -782,16 +790,27 @@ class Runner {
       catch (error) { const result = { output: error.message, isError: true }; draft.toolResult(callId, result); return result; }
     };
   }
-  // Context derived strictly from main's own records (never model text) for pending decision cards and notices.
-  requestContext(threadId) {
+  // Context derived from main's own records (never model text) for pending decision cards and notices.
+  requestContext(threadId, { protocolCwd, protocolCwdLabel, omitCwd = false } = {}) {
     const thread = this.store.thread(threadId);
     let workspace = null;
     if (thread?.workspaceId) {
       if (Array.isArray(this.store.data?.workspaces)) workspace = this.store.data.workspaces.find(w => w.id === thread.workspaceId) || null;
       else try { workspace = this.store.workspace?.(thread.workspaceId) || null; } catch {}
     }
-    const rawCwd = thread?.worktree || workspace?.path;
-    const cwd = typeof rawCwd === 'string' && path.isAbsolute(rawCwd) ? rawCwd : undefined;
+    const rawRunCwd = thread?.worktree || workspace?.path;
+    const runCwd = typeof rawRunCwd === 'string' && path.isAbsolute(rawRunCwd) ? rawRunCwd : undefined;
+    let cwd, cwdLabel, cwdOutside = false;
+    if (!omitCwd) {
+      if (typeof protocolCwd === 'string' && path.isAbsolute(protocolCwd)) {
+        cwd = protocolCwd;
+        cwdLabel = 'command';
+        cwdOutside = isOutsideFolder(cwd, runCwd);
+      } else if (runCwd) {
+        cwd = runCwd;
+        cwdLabel = protocolCwdLabel === 'command' ? 'command' : 'start';
+      }
+    }
     const wsName = cleanName(workspace?.name);
     let owner;
     if (thread?.task != null && thread?.runId) {
@@ -815,25 +834,39 @@ class Runner {
     const engineerDeadline = this.planner?.deadline?.(threadId);
     const deadlines = [ctx.expiresAt, engineerDeadline].filter(Number.isFinite);
     const endsAt = deadlines.length ? Math.min(...deadlines) : undefined;
-    return { ctx, cwd, owner, endsAt };
+    return { ctx, cwd, cwdLabel, cwdOutside, owner, endsAt };
   }
   // One approval flow for MCP calls and CLI permission prompts. A tool the user always allowed in this thread passes at once.
-  // Returns { decision, cancel }; cancel denies and removes the request, for example when the CLI withdraws it.
+  // Returns { decision, cancel, auto? }; cancel denies and removes the request, for example when the CLI withdraws it.
   // An MCP tool is remembered by connector id and revision, not by its display name: two connectors with one name, or a
   // connector edited to run something else, ask again. CLI permission prompts have no connector id and keep the old key.
-  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, cwd: _cwd, owner: _owner, detail: _detail, endsAt: _endsAt, ...request }) {
+  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, detailNote, locations, diffs, truncated, cwd: protocolCwd, cwdLabel: protocolCwdLabel, noCwd = false, owner: _owner, detail: _detail, endsAt: _endsAt, cwdOutside: _cwdOutside, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve('deny'), cancel() {} };
     const connection = this.store.thread(threadId).connectionId;
     name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
     const isSignIn = request.kind === 'sign-in';
-    if (!isSignIn && (this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), cancel() {} };
+    if (!isSignIn && (this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), auto: true, cancel() {} };
     const baseChoices = isSignIn ? ['allow', 'deny'] : VALID_CHOICES;
     const choices = Array.isArray(requestedChoices) ? baseChoices.filter(c => requestedChoices.includes(c)) : baseChoices;
+    const knownTool = Boolean(serverId || (request.tool && !isSignIn));
     const detail = typeof reportedDetail === 'boolean'
-      ? reportedDetail && hasInputDetail(request.input, request.description)
-      : hasInputDetail(request.input, request.description);
-    const { ctx, cwd, owner, endsAt } = this.requestContext(threadId);
-    const payload = { ...request, ...(cwd ? { cwd } : {}), owner, choices, detail, ...(endsAt !== undefined ? { endsAt } : {}) };
+      ? reportedDetail
+      : hasInputDetail(request.input, request.description, { knownTool });
+    const omitCwd = isSignIn || Boolean(serverId) || noCwd === true;
+    const { ctx, cwd, cwdLabel, cwdOutside, owner, endsAt } = this.requestContext(threadId, { protocolCwd, protocolCwdLabel, omitCwd });
+    const payload = {
+      ...request,
+      ...(Array.isArray(locations) ? { locations } : {}),
+      ...(Array.isArray(diffs) ? { diffs } : {}),
+      ...(typeof truncated === 'string' && truncated ? { truncated } : {}),
+      ...(typeof detailNote === 'string' && detailNote ? { detailNote } : {}),
+      ...(cwd ? { cwd, cwdLabel } : {}),
+      ...(cwdOutside ? { cwdOutside: true } : {}),
+      owner,
+      choices,
+      detail,
+      ...(endsAt !== undefined ? { endsAt } : {})
+    };
     const pending = this.decisions.open({ kind: 'approval', threadId, request: payload, fallback: 'deny',
       settle: answer => (choices.includes(answer) ? answer : 'deny'), ...ctx });
     const decision = pending.decision.then(answer => {
@@ -847,11 +880,11 @@ class Runner {
   decisionContext(threadId) { return this.automation?.decisionContext?.(threadId) || {}; }
   // Questions from the model: Claude Code's AskUserQuestion, Codex user input requests, and the ask_user tool of API runs.
   // Resolves to { [question id]: [answer, …] }, or null when the user skips or the run ends.
-  question(threadId, { questions, cwd: _cwd, owner: _owner, endsAt: _endsAt, ...request }) {
+  question(threadId, { questions, cwd: _cwd, cwdLabel: _cwdLabel, cwdOutside: _cwdOutside, noCwd = false, owner: _owner, endsAt: _endsAt, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve(null), cancel() {} };
     const { questions: normalized, droppedQuestions } = normalizeQuestionBatch(questions);
-    const { ctx, cwd, owner, endsAt } = this.requestContext(threadId);
-    const payload = { questions: normalized, ...(droppedQuestions ? { droppedQuestions } : {}), ...request, ...(cwd ? { cwd } : {}), owner, ...(endsAt !== undefined ? { endsAt } : {}) };
+    const { ctx, cwd, cwdLabel, owner, endsAt } = this.requestContext(threadId, { omitCwd: noCwd === true });
+    const payload = { questions: normalized, ...(droppedQuestions ? { droppedQuestions } : {}), ...request, ...(cwd ? { cwd, cwdLabel } : {}), owner, ...(endsAt !== undefined ? { endsAt } : {}) };
     const { decision, cancel } = this.decisions.open({ kind: 'question', threadId, request: payload, fallback: null,
       settle: answers => {
         if (answers === null) return null;

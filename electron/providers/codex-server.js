@@ -80,7 +80,7 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     const shown = draft.parts.find(part => part.type === 'tool' && part.id === callId);
     draft.tool({ id: callId, name, input: p.command ?? shown?.input });
     draft.setStatus(callId, 'pending');
-    const { decision, cancel } = approve({ callId, name, tool: name, input: p.command ?? shown?.input, description: p.reason || undefined, cwd: p.cwd || undefined, blockedPath: p.grantRoot || undefined });
+    const { decision, cancel } = approve({ callId, name, tool: name, input: p.command ?? shown?.input, description: p.reason || undefined, cwd: p.cwd || undefined, ...(p.cwd ? { cwdLabel: 'command' } : {}), blockedPath: p.grantRoot || undefined });
     asking.set(message.id, cancel);
     decision.then(answer => {
       asking.delete(message.id);

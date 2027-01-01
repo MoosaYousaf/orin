@@ -60,9 +60,49 @@ function fakeEnv({ focused = false, enabled = true, quietHours = DEFAULT_QUIET_H
   };
 }
 
+test('REVIEW 3, 4, 12: onReply preserves quiet-end summary; engineer hides task title and strips bidi/ZW chars; onDone updates/closes notice and ended click opens inbox', () => {
+  // REVIEW 4: Engineer notice uses workspace, never model-written task title; strips bidi/zero-width/control chars.
+  const eng = noticeText('approval', { kind: 'engineer', title: 'SECRET TASK TITLE', workspace: 'My\u202e\u200b\nRepo\u0007' });
+  assert.equal(eng.body, 'An engineer in My Repo needs your approval');
+  assert.doesNotMatch(eng.body, /SECRET/);
+  const engNoWs = noticeText('question', { kind: 'engineer', title: 'Model Title' });
+  assert.equal(engNoWs.body, 'An engineer has a question');
+  const chatBidi = noticeText('approval', { kind: 'chat', title: 'A\u202e\u200c\u200d\ufeffB\tC' });
+  assert.equal(chatBidi.body, 'Chat "AB C" needs your approval');
+
+  // REVIEW 3: A reply finishing right after quiet hours still emits the waiting summary.
+  const overnight = { enabled: true, start: '22:00', end: '08:00' };
+  const env = fakeEnv({ quietHours: overnight, startTime: new Date(2026, 0, 15, 23, 0).getTime() });
+  env.notices.onRequest('approval', { id: 'q1', threadId: 't1', owner: { kind: 'chat', title: 'Waiting 1' } });
+  env.notices.onRequest('question', { id: 'q2', threadId: 't2', owner: { kind: 'engineer', title: 'Ignore', workspace: 'App' } });
+  assert.equal(env.notes.length, 0);
+  env.setTime(new Date(2026, 0, 16, 8, 5).getTime());
+  env.notices.onReply({ threadId: 't9', title: 'Finished' });
+  assert.ok(env.notes.some(n => n.options.body === '2 requests wait for you'), 'summary must not be lost when reply finishes first');
+
+  // REVIEW 12: Answering one of two updates the visible notice silently; answering the last closes it.
+  const groupNote = env.notes.find(n => n.options.body === '2 requests wait for you');
+  assert.ok(groupNote);
+  const bouncesBefore = env.bounces.length;
+  env.notices.onDone('q1');
+  assert.equal(groupNote.closed, true);
+  const singleNote = env.notes.at(-1);
+  assert.equal(singleNote.options.body, 'An engineer in App has a question');
+  assert.equal(singleNote.options.silent, true);
+  assert.equal(env.bounces.length, bouncesBefore);
+  env.notices.onDone('q2');
+  assert.equal(singleNote.closed, true);
+
+  // Clicking a stale notice for an ended request opens the Agents inbox, not the thread.
+  const opensBefore = env.openedRequests;
+  singleNote.handlers.click();
+  assert.equal(env.openedRequests, opensBefore + 1);
+  assert.deepEqual(env.openedThreads, []);
+});
+
 test('request notices: text uses only owner.kind, owner.title, and fixed phrase', () => {
   const approval = noticeText('approval', { kind: 'engineer', title: 'Fix\nauth\u0007bug', agent: 'Codex', workspace: 'Repo' });
-  assert.equal(approval.body, 'Engineer "Fix auth bug" needs your approval');
+  assert.equal(approval.body, 'An engineer in Repo needs your approval');
   const question = noticeText('question', { kind: 'routine', title: 'Daily check' });
   assert.equal(question.body, 'Routine "Daily check" has a question');
   const chat = noticeText('approval', { kind: 'chat', title: 'Refactor' });
