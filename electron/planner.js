@@ -119,6 +119,7 @@ class Planner {
     this.merges = new Map(); // run id -> its last merge in line
     this.merging = new Map(); // run id and task -> { commit, job }: a merge whose result no call returned yet
     this.checks = new Map(); // run id -> the AbortController of its check command
+    this.deadlines = new Map(); // engineer thread id -> wall-clock stop deadline (ms), in memory only
     this.waitMs = WAIT_MS;
     this.starting = new Map(); // run id -> its last start in line
     fs.mkdirSync(dir, { recursive: true });
@@ -545,15 +546,21 @@ class Planner {
     return task;
   }
 
+  deadline(threadId) {
+    return this.deadlines.get(threadId) ?? null;
+  }
+
   // Runs the engineer to its end and saves the result in the task, whether or not a planner call still waits for it.
   async engineer(run, task, packet) {
-    const timer = setTimeout(() => this.runner.stop(task.threadId), run.limits.engineerMinutes * 60000);
+    const ms = run.limits.engineerMinutes * 60000;
+    this.deadlines.set(task.threadId, Date.now() + ms);
+    const timer = setTimeout(() => this.runner.stop(task.threadId), ms);
     let reply = null, error = '';
     try {
       this.runner.start(task.threadId, { text: packet });
       reply = await this.runner.done(task.threadId);
       error = reply?.error || '';
-    } catch (e) { error = `The engineer could not start: ${e.message}`; } finally { clearTimeout(timer); }
+    } catch (e) { error = `The engineer could not start: ${e.message}`; } finally { clearTimeout(timer); this.deadlines.delete(task.threadId); }
     try {
       const commit = task.review ? null : await worktree.commitTask(task.worktree, `orin: task ${task.n} ${task.title}`);
       if (commit) task.commit = commit;

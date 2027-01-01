@@ -55,6 +55,7 @@ const usageLog = require('./usage-log');
 const shipping = require('./shipping');
 const { parseReply, shipChecks } = require('./ship.mjs');
 const { PendingDecisions } = require('./pending-decisions');
+const { RequestNotices, normalizeQuietHours, parseQuietHours, inQuietHours } = require('./request-notices');
 const { AutomationStore, FREE: FREE_LIMITS } = require('./automation/store');
 const { ExecutionLog } = require('./automation/executions');
 const { Coordinator, OPEN: OPEN_EXECUTIONS } = require('./automation/coordinator');
@@ -83,7 +84,7 @@ if (!process.env.ORIN_USER_DATA) try { migrateFromHanobi(app.getPath('appData'),
 if (!app.requestSingleInstanceLock()) app.quit();
 const windows = new Set();
 let extensions, decisions, automation, executions, coordinator;
-let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, fnKey, limits, attention, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
+let store, drafts, prompts, promptMarket, compare, secrets, mcp, runner, planner, market, files, speech, fnKey, limits, attention, requestNotices, library, downloads, engine, terminal, skillLibrary, skillDelivery, skillInstaller, skillCatalog, skillMarket, skillTrials, skillCommunity, update = null, shortcutError = '';
 
 function send(channel, value) {
   for (const win of windows) if (!win.isDestroyed()) win.webContents.send(channel, value);
@@ -114,14 +115,20 @@ function cliOf(connectionId) {
 }
 // A reply that ends, or a request that waits, while Orchestaff is in the background gets a notification.
 function noticeFor(channel, value) {
-  const thread = value?.threadId && store.data.threads.find(t => t.id === value.threadId);
-  if (!thread) return;
+  if (channel === 'approval-done') { requestNotices?.onDone(value?.id); return; }
+  if (!value?.threadId) return;
   // Fixed text, not the reply or the error: a notification can show on the lock screen and in Notification Center.
   if (channel === 'run-state' && !value.running) {
-    attention.notify({ threadId: thread.id, title: thread.title, body: value.error ? 'The reply failed. Open Orchestaff to see why.' : 'The reply is ready.' });
+    const thread = store.data.threads.find(t => t.id === value.threadId);
+    if (thread) requestNotices?.onReply({ threadId: thread.id, title: thread.title, error: value.error });
   } else if (channel === 'approval' || channel === 'question') {
-    attention.notify({ threadId: thread.id, title: thread.title, body: channel === 'approval' ? `${value.server || 'The agent'} asks to run ${value.tool || value.name || 'a tool'}.` : 'The model has a question for you.', urgent: true });
+    requestNotices?.onRequest(channel, value);
   }
+}
+function openRequests() {
+  const win = showWindow();
+  const open = () => win.webContents.send('open-requests');
+  win.webContents.isLoading() ? win.webContents.once('did-finish-load', open) : open();
 }
 // Shows a window (making one if none is open) and, with a thread id, opens that conversation.
 function showWindow(threadId) {
@@ -208,7 +215,7 @@ function state() {
       ...(p.agent ? { agent: { protocol: p.agent.protocol, command: [p.agent.command, ...p.agent.args].join(' '), login: p.agent.login } } : {}) }])),
     voice: { language: store.data.preferences.voice?.language || 'en', available: speech.available() },
     local: { engine: engine.status(), downloads: downloads.list(), models: library.list() },
-    desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, keepAwake: !!store.data.preferences.keepAwake, update, screenReader: app.accessibilitySupportEnabled },
+    desktop: { version: VERSION, packaged: app.isPackaged, openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, shortcut: store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT, shortcutError, notify: store.data.preferences.notify !== false, quietHours: normalizeQuietHours(store.data.preferences.quietHours), keepAwake: !!store.data.preferences.keepAwake, update, screenReader: app.accessibilitySupportEnabled },
     modes, mcpStatus: mcp.statuses(), running: Object.keys(runner.live()), background: runner.backgroundTasks(), warning: store.warning || secrets.warning || drafts.warning || prompts.warning, secretsAvailable: secrets.available()
   };
 }
@@ -727,6 +734,10 @@ const handlers = {
     if ('suggestReplies' in patch) store.data.preferences.suggestReplies = !!patch.suggestReplies;
     if ('keepAwake' in patch) { store.data.preferences.keepAwake = !!patch.keepAwake; keepAwake(); }
     if ('notify' in patch) store.data.preferences.notify = !!patch.notify;
+    if ('quietHours' in patch) {
+      store.data.preferences.quietHours = parseQuietHours(patch.quietHours, store.data.preferences.quietHours);
+      requestNotices?.checkQuiet();
+    }
     if ('autoConnect' in patch) { store.data.preferences.autoConnect = !!patch.autoConnect; if (patch.autoConnect) backgroundChecks.runAll(); }
     if ('overseer' in patch) {
       const o = { ...(store.data.preferences.overseer || {}), ...patch.overseer };
@@ -1380,7 +1391,7 @@ app.whenReady().then(() => {
         connections: runner.connections().map(({ id, name, kind }) => ({ id, name, kind })) }),
       activity: () => ({
         automation: automationView(), runs: planner.list(), directory: automationDir,
-        pending: decisions.snapshot().map(({ threadId, questions, expiresAt }) => ({ threadId, question: !!questions, expiresAt })),
+        pending: decisions.snapshot().map(({ id, threadId, questions, expiresAt }) => ({ id, threadId, question: !!questions, expiresAt })),
         threads: new Map(store.data.threads.map(t => [t.id, { id: t.id, title: t.title, model: t.model,
           workspaceId: t.workspaceId, mode: t.mode, running: runner.runs.has(t.id), updatedAt: t.updatedAt,
           last: t.messages.at(-1)?.id, reply: id => t.messages.find(m => m.id === id && m.role === 'assistant')?.parts }]))
@@ -1402,8 +1413,23 @@ app.whenReady().then(() => {
   ]));
   if (!app.isPackaged) app.dock?.setIcon(path.join(__dirname, '../build/icon.png'));
   app.dock?.setMenu(Menu.buildFromTemplate([{ label: 'New Conversation', click: () => { showWindow(); send('menu', 'new-thread'); } }, { label: 'New Window', click: () => createWindow() }]));
-  attention = new desktop.Attention({ app, Notification, isFocused: () => !!BrowserWindow.getFocusedWindow(), show: showWindow, enabled: () => store.data.preferences.notify !== false });
-  app.on('browser-window-focus', () => attention.clear());
+  attention = new desktop.Attention({
+    app, Notification,
+    isFocused: () => !!BrowserWindow.getFocusedWindow(),
+    show: showWindow,
+    openRequests,
+    enabled: () => store.data.preferences.notify !== false,
+    quiet: () => inQuietHours(store.data.preferences.quietHours)
+  });
+  requestNotices = new RequestNotices({
+    attention,
+    isFocused: () => !!BrowserWindow.getFocusedWindow(),
+    enabled: () => store.data.preferences.notify !== false,
+    quietHours: () => store.data.preferences.quietHours
+  });
+  setInterval(() => requestNotices.checkQuiet(), 30000).unref();
+  powerMonitor.on('resume', () => requestNotices.checkQuiet());
+  app.on('browser-window-focus', () => { attention.clear(); requestNotices.clear(); });
   app.on('second-instance', () => showWindow());
   app.on('accessibility-support-changed', changed);
   registerShortcut();

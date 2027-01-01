@@ -47,25 +47,53 @@ async function defaultFetch(url) {
 }
 
 // Background attention: a notification, a Dock badge with the count, and one Dock bounce for approvals.
-// Everything clears when a Orchestaff window gets focus.
+// Everything clears when an Orchestaff window gets focus. Quiet hours silence notices, sound, and bounce while keeping the badge.
 class Attention {
-  constructor({ app, Notification, isFocused, show, enabled }) {
-    Object.assign(this, { app, Notification, isFocused, show, enabled });
+  constructor({ app, Notification, isFocused, show, enabled, quiet = () => false, openRequests = () => {} }) {
+    Object.assign(this, { app, Notification, isFocused, show, enabled, quiet, openRequests });
     this.pending = new Set();
+    this.notes = new Map(); // tag -> active Notification
   }
-  notify({ threadId, title, body, urgent = false }) {
+  updateBadge() {
+    this.app.dock?.setBadge(this.pending.size ? String(this.pending.size) : '');
+  }
+  unbadge(key) {
+    if (this.pending.delete(key)) this.updateBadge();
+  }
+  notify({ threadId, key = threadId, tag = null, title, body, urgent = false, onClick = null, onClose = null }) {
     if (this.isFocused() || !this.enabled()) return false;
-    this.pending.add(threadId);
-    this.app.dock?.setBadge(String(this.pending.size));
+    if (key != null) {
+      this.pending.add(key);
+      this.updateBadge();
+    }
+    if (this.quiet?.()) return false;
     if (urgent) this.app.dock?.bounce('informational');
     if (this.Notification.isSupported()) {
+      if (tag && this.notes.has(tag)) {
+        const prev = this.notes.get(tag);
+        prev._replaced = true;
+        this.notes.delete(tag);
+        prev.close?.();
+      }
       const note = new this.Notification({ title, body: String(body || '').slice(0, 180), silent: !urgent });
-      note.on('click', () => this.show(threadId));
+      note.on('click', () => (onClick ? onClick() : this.show(threadId)));
+      if (onClose || tag) {
+        note.on('close', () => {
+          if (tag && this.notes.get(tag) === note) this.notes.delete(tag);
+          if (!note._replaced) onClose?.();
+        });
+      }
+      if (tag) this.notes.set(tag, note);
       note.show();
     }
     return true;
   }
-  clear() { this.pending.clear(); this.app.dock?.setBadge(''); }
+  clear() {
+    this.pending.clear();
+    this.app.dock?.setBadge('');
+    for (const note of this.notes.values()) { note._replaced = true; note.close?.(); }
+    this.notes.clear();
+  }
 }
 
 // Requests that Orchestaff makes on its own (updates, skills, model lists). Every timer goes through here, so one setting

@@ -343,6 +343,14 @@ function DesktopSection() {
     <>
       <h3>Desktop</h3>
       <label className="check"><input type="checkbox" checked={desk.notify} onChange={e => setPref({ notify: e.target.checked })} /> Notify me when a reply finishes or needs approval while Orchestaff is in the background</label>
+      <label className="check"><input type="checkbox" checked={!!desk.quietHours?.enabled} onChange={e => setPref({ quietHours: { ...desk.quietHours, enabled: e.target.checked } })} /> Quiet hours for notifications</label>
+      {desk.quietHours?.enabled ? (
+        <div className="shortcut-row">
+          <span>Silence notices, sound, and Dock bounce</span>
+          <label>From <input type="time" aria-label="Quiet hours start" value={desk.quietHours.start} onChange={e => e.target.value && setPref({ quietHours: { ...desk.quietHours, start: e.target.value } })} /></label>
+          <label>to <input type="time" aria-label="Quiet hours end" value={desk.quietHours.end} onChange={e => e.target.value && setPref({ quietHours: { ...desk.quietHours, end: e.target.value } })} /></label>
+        </div>
+      ) : null}
       <label className="check"><input type="checkbox" disabled={!desk.packaged} checked={desk.openAtLogin} onChange={e => setPref({ openAtLogin: e.target.checked })} /> Open Orchestaff at login</label>
       <label className="check"><input type="checkbox" checked={desk.keepAwake} onChange={e => setPref({ keepAwake: e.target.checked })} /> Keep this Mac awake while a routine is on or runs</label>
       {desk.keepAwake ? <p className="hint">Keep the Mac connected to power and its lid open. A closed lid still puts it to sleep.</p> : null}

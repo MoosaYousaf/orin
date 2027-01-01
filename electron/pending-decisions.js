@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 
 const KINDS = new Set(['approval', 'question']);
 const HISTORY = 200;
+const REJECT = Symbol('reject');
 
 class PendingDecisions {
   constructor({ send = () => {}, now = Date.now, historyLimit = HISTORY } = {}) {
@@ -55,7 +56,9 @@ class PendingDecisions {
       return false;
     }
     let result;
-    try { result = entry.settle(value); } catch { result = entry.fallback; }
+    try { result = entry.settle(value); }
+    catch (error) { if (error?.reject) throw error; result = entry.fallback; }
+    if (result === REJECT) return false;
     this.finish(entry, result, outcomeOf(entry, result));
     return true;
   }
@@ -92,8 +95,12 @@ class PendingDecisions {
   }
 
   view(entry) {
+    const deadlines = [entry.request.endsAt, entry.expiresAt].filter(Number.isFinite);
+    const endsAt = deadlines.length ? Math.min(...deadlines) : null;
     return { ...entry.request, id: entry.id, threadId: entry.threadId, createdAt: entry.createdAt,
-      ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}), ...(entry.executionId ? { executionId: entry.executionId } : {}) };
+      ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
+      ...(endsAt !== null ? { endsAt } : {}),
+      ...(entry.executionId ? { executionId: entry.executionId } : {}) };
   }
   // What a newly opened window needs. Oldest first, like the events that a window already open received.
   snapshot() { return [...this.entries.values()].filter(e => e.shown).map(e => this.view(e)); }
@@ -115,4 +122,4 @@ function outcomeOf(entry, result) {
   return result === 'allow' ? 'allowed' : result === 'always' ? 'always-allowed' : 'denied';
 }
 
-module.exports = { PendingDecisions };
+module.exports = { PendingDecisions, REJECT };

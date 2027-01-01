@@ -34,10 +34,65 @@ function apply(update, draft, state = {}) {
   }
 }
 
-// The chosen option of a permission request. Orchestaff keeps "always" itself, so only the once options are used.
-function choose(options, answer) {
-  const order = answer === 'deny' ? ['reject_once', 'reject_always'] : ['allow_once', 'allow_always'];
-  const option = order.map(kind => options.find(o => o.kind === kind)).find(Boolean);
+const MAX_TEXT = 8000;
+const MAX_LOCATIONS = 40;
+const MAX_DIFFS = 10;
+
+function clipText(value, max = MAX_TEXT) {
+  if (typeof value !== 'string' || value.length <= max) return value;
+  return `${value.slice(0, max)}\n… (${value.length - max} more characters not shown)`;
+}
+
+function isMeaningfulInput(value, title) {
+  if (value === undefined || value === null || value === '') return false;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return !!trimmed && !(typeof title === 'string' && trimmed === title.trim());
+  }
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === 'object') return Object.keys(value).length > 0;
+  return true;
+}
+
+// Forward protocol locations and diff blocks into input for display, cutting with a visible note when oversized.
+function buildInput(toolCall = {}, shownInput) {
+  const base = toolCall.rawInput ?? shownInput;
+  const rawLocations = Array.isArray(toolCall.locations) ? toolCall.locations.filter(l => l?.path) : [];
+  const rawDiffs = Array.isArray(toolCall.content) ? toolCall.content.filter(c => c?.type === 'diff') : [];
+  const hasBase = isMeaningfulInput(base, toolCall.title);
+  if (!rawLocations.length && !rawDiffs.length) {
+    return { input: hasBase ? (typeof base === 'string' ? clipText(base) : base) : undefined, hasDetail: hasBase };
+  }
+  const locations = rawLocations.slice(0, MAX_LOCATIONS).map(l => ({ path: String(l.path), ...(Number.isFinite(l.line) ? { line: l.line } : {}) }));
+  const diffs = rawDiffs.slice(0, MAX_DIFFS).map(d => ({
+    path: String(d.path || ''),
+    ...(d.oldText !== undefined ? { oldText: clipText(String(d.oldText)) } : {}),
+    ...(d.newText !== undefined ? { newText: clipText(String(d.newText)) } : {})
+  }));
+  const notes = [];
+  if (rawLocations.length > MAX_LOCATIONS) notes.push(`${rawLocations.length - MAX_LOCATIONS} more locations not shown`);
+  if (rawDiffs.length > MAX_DIFFS) notes.push(`${rawDiffs.length - MAX_DIFFS} more diffs not shown`);
+  const out = hasBase && base && typeof base === 'object' && !Array.isArray(base)
+    ? { ...base }
+    : hasBase ? { value: typeof base === 'string' ? clipText(base) : base } : {};
+  if (locations.length) out.locations = locations;
+  if (diffs.length) out.diffs = diffs;
+  if (notes.length) out.truncated = `… (${notes.join('; ')})`;
+  return { input: out, hasDetail: true };
+}
+
+// Which Orchestaff permission choices this request really supports. Without allow_once, only deny is valid.
+function permissionChoices(options = []) {
+  const list = Array.isArray(options) ? options : [];
+  return list.some(o => o?.kind === 'allow_once') ? ['allow', 'always', 'deny'] : ['deny'];
+}
+
+// The chosen option of a permission request. Never falls back to allow_always or reject_always:
+// missing once-options settle as the protocol's cancelled outcome.
+function choose(options = [], answer) {
+  const list = Array.isArray(options) ? options : [];
+  const kind = answer === 'deny' ? 'reject_once' : (answer === 'allow' || answer === 'always') ? 'allow_once' : null;
+  const option = kind ? list.find(o => o?.kind === kind) : null;
   return option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' };
 }
 
@@ -121,16 +176,18 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     const callId = toolCall.toolCallId;
     const shown = draft.parts.find(p => p.type === 'tool' && p.id === callId);
     const tool = shown?.name || toolName(toolCall);
-    const input = toolCall.rawInput ?? shown?.input ?? toolCall.title;
-    draft.tool({ id: callId, name: tool, input });
+    const { input, hasDetail } = buildInput(toolCall, shown?.input);
+    const choices = permissionChoices(options);
+    draft.tool({ id: callId, name: tool, input: input ?? toolCall.title });
     draft.setStatus(callId, 'pending');
     // trusted: a tool of a connector the user turned on in Orchestaff, which runs without asking in modes that do not ask.
-    const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title }) : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), cancel() {} };
+    const { decision, cancel } = approve ? approve({ callId, name: tool, tool, input, description: toolCall.title, choices, hasDetail }) : { decision: Promise.resolve(trusted(tool, toolCall) ? 'allow' : answer), cancel() {} };
     asking.set(message.id, cancel);
-    decision.then(answer => {
+    decision.then(choice => {
       asking.delete(message.id);
-      draft.setStatus(callId, answer === 'deny' ? 'denied' : 'running');
-      write({ id: message.id, result: { outcome: choose(options, answer) } });
+      const outcome = choose(options, choice);
+      draft.setStatus(callId, choice === 'deny' || outcome.outcome === 'cancelled' ? 'denied' : 'running');
+      write({ id: message.id, result: { outcome } });
     });
   };
   // session/load replays the earlier turns as updates; the thread already shows them.
@@ -176,4 +233,4 @@ async function copilotSetup(request, session, sessionId) {
   if (session?.configOptions?.some(o => o.id === 'allow_all' && o.currentValue === 'on')) await request('session/set_config_option', { sessionId, configId: 'allow_all', value: 'off' });
 }
 
-module.exports = { connect, open, acpMcp, effortArgs, apply, choose, run };
+module.exports = { connect, open, acpMcp, effortArgs, apply, choose, permissionChoices, buildInput, run };

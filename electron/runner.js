@@ -23,6 +23,7 @@ const { attachmentBlock, mediaType, IMAGE } = require('./files');
 const overseer = require('./overseer');
 const naming = require('./named');
 const { PendingDecisions } = require('./pending-decisions');
+const { cleanName } = require('./request-notices');
 const { replayLimit, COMPACT, compactPrompt, sinceCompact } = require('./providers/transcript');
 const { PLANNER_PROMPT, PLANNER_TOOLS, PLANNER_DISALLOWED, PLANNER_ALLOWED, CODEX_PLANNER_RULE } = require('./planner');
 const codexServer = require('./providers/codex-server');
@@ -82,15 +83,41 @@ const WRITE_TOOL = {
   inputSchema: { type: 'object', required: ['name', 'content'], properties: { name: { type: 'string', description: 'File name with extension, for example report.docx or data.csv.' }, content: { type: 'string' } } }
 };
 
+const MAX_QUESTIONS = 4;
+const MAX_OPTIONS = 8;
+const VALID_CHOICES = ['allow', 'always', 'deny'];
+const clipVisible = (value, max) => {
+  const text = String(value ?? '');
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+};
+
 // One question shape for every source: { id, question, header, options: [{ label, description }], multiSelect }.
-function normalizeQuestions(list) {
-  if (!Array.isArray(list)) return [];
-  return list.slice(0, 4).map((q, i) => ({
-    id: String(q?.id ?? i), question: String(q?.question || '').slice(0, 1000), header: String(q?.header || '').slice(0, 40), multiSelect: !!q?.multiSelect,
-    options: (Array.isArray(q?.options) ? q.options : []).slice(0, 8).map(o => ({ label: String(o?.label ?? o).slice(0, 200), description: String(o?.description || '').slice(0, 500) }))
-  })).filter(q => q.question);
+// Truncated text ends with a visible ellipsis, and dropped options/questions are counted explicitly.
+function normalizeQuestionBatch(list) {
+  if (!Array.isArray(list)) return { questions: [], droppedQuestions: 0 };
+  const withText = list.filter(q => String(q?.question || '').length > 0);
+  const droppedQuestions = Math.max(0, withText.length - MAX_QUESTIONS);
+  const questions = withText.slice(0, MAX_QUESTIONS).map((q, i) => {
+    const rawOptions = Array.isArray(q?.options) ? q.options : [];
+    const droppedOptions = Math.max(0, rawOptions.length - MAX_OPTIONS);
+    return {
+      id: String(q?.id ?? i),
+      question: clipVisible(q?.question || '', 1000),
+      header: clipVisible(q?.header || '', 40),
+      multiSelect: !!q?.multiSelect,
+      options: rawOptions.slice(0, MAX_OPTIONS).map(o => ({
+        label: clipVisible(o?.label ?? o, 200),
+        description: clipVisible(o?.description || '', 500)
+      })),
+      ...(droppedOptions ? { droppedOptions } : {})
+    };
+  });
+  return { questions, droppedQuestions };
 }
-// Every question needs at least one answer; anything else counts as skipped.
+function normalizeQuestions(list) {
+  return normalizeQuestionBatch(list).questions;
+}
+// Every question needs at least one answer; anything else returns null.
 function validAnswers(questions, answers) {
   if (!answers || typeof answers !== 'object') return null;
   const out = {};
@@ -100,6 +127,18 @@ function validAnswers(questions, answers) {
     out[q.id] = q.multiSelect ? list : list.slice(0, 1);
   }
   return out;
+}
+function hasInputDetail(input, description) {
+  if (input == null) return false;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return false;
+    if (typeof description === 'string' && trimmed === description.trim()) return false;
+    return true;
+  }
+  if (Array.isArray(input)) return input.length > 0;
+  if (typeof input === 'object') return Object.keys(input).length > 0;
+  return true;
 }
 
 class Runner {
@@ -696,7 +735,7 @@ class Runner {
   // Skip, a failed sign-in, or a connector that is down only leaves that connector out of this turn.
   connectorSignIn(threadId, draft) {
     return {
-      signIn: server => this.ask(threadId, { kind: 'sign-in', server: server.name, name: 'sign-in', tool: 'Sign in', input: server.url }).decision.then(answer => answer !== 'deny'),
+      signIn: server => this.ask(threadId, { kind: 'sign-in', server: server.name, name: 'sign-in', tool: 'Sign in', input: server.url, choices: ['allow', 'deny'] }).decision.then(answer => answer !== 'deny'),
       onSkip: (server, reason) => draft.write('thinking', `${server.name} is not connected (${reason}). This reply runs without it.\n`)
     };
   }
@@ -743,20 +782,63 @@ class Runner {
       catch (error) { const result = { output: error.message, isError: true }; draft.toolResult(callId, result); return result; }
     };
   }
+  // Context derived strictly from main's own records (never model text) for pending decision cards and notices.
+  requestContext(threadId) {
+    const thread = this.store.thread(threadId);
+    let workspace = null;
+    if (thread?.workspaceId) {
+      if (Array.isArray(this.store.data?.workspaces)) workspace = this.store.data.workspaces.find(w => w.id === thread.workspaceId) || null;
+      else try { workspace = this.store.workspace?.(thread.workspaceId) || null; } catch {}
+    }
+    const rawCwd = thread?.worktree || workspace?.path;
+    const cwd = typeof rawCwd === 'string' && path.isAbsolute(rawCwd) ? rawCwd : undefined;
+    const wsName = cleanName(workspace?.name);
+    let owner;
+    if (thread?.task != null && thread?.runId) {
+      const run = this.planner?.runs?.get?.(thread.runId);
+      const task = run?.tasks?.find(t => t.n === thread.task);
+      const title = cleanName(task?.title || thread.title || `Task ${thread.task}`);
+      const agent = cleanName(task?.name || task?.agent || task?.engineer?.label);
+      owner = { kind: 'engineer', title, ...(agent ? { agent } : {}), ...(wsName ? { workspace: wsName } : {}) };
+    } else if (thread?.automation?.routineId) {
+      const routine = this.automation?.automation?.get?.('routines', thread.automation.routineId);
+      const execution = thread.automation.executionId ? this.automation?.log?.get?.(thread.automation.executionId) : null;
+      const agentId = execution?.delegation?.agentId || execution?.agentId || routine?.agentId;
+      const agentRec = agentId ? this.automation?.automation?.get?.('agents', agentId) : null;
+      const title = cleanName(routine?.name || thread.title || 'Routine');
+      const agent = cleanName(agentRec?.name);
+      owner = { kind: 'routine', title, ...(agent ? { agent } : {}), ...(wsName ? { workspace: wsName } : {}) };
+    } else {
+      owner = { kind: 'chat', title: cleanName(thread?.title || 'Conversation'), ...(wsName ? { workspace: wsName } : {}) };
+    }
+    const ctx = this.decisionContext(threadId);
+    const engineerDeadline = this.planner?.deadline?.(threadId);
+    const deadlines = [ctx.expiresAt, engineerDeadline].filter(Number.isFinite);
+    const endsAt = deadlines.length ? Math.min(...deadlines) : undefined;
+    return { ctx, cwd, owner, endsAt };
+  }
   // One approval flow for MCP calls and CLI permission prompts. A tool the user always allowed in this thread passes at once.
   // Returns { decision, cancel }; cancel denies and removes the request, for example when the CLI withdraws it.
   // An MCP tool is remembered by connector id and revision, not by its display name: two connectors with one name, or a
   // connector edited to run something else, ask again. CLI permission prompts have no connector id and keep the old key.
-  ask(threadId, { name, serverId, revision, ...request }) {
+  ask(threadId, { name, serverId, revision, choices: requestedChoices, hasDetail: reportedDetail, cwd: _cwd, owner: _owner, detail: _detail, endsAt: _endsAt, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve('deny'), cancel() {} };
     const connection = this.store.thread(threadId).connectionId;
     name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
-    if ((this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), cancel() {} };
-    const pending = this.decisions.open({ kind: 'approval', threadId, request, fallback: 'deny',
-      settle: answer => (['allow', 'always', 'deny'].includes(answer) ? answer : 'deny'), ...this.decisionContext(threadId) });
+    const isSignIn = request.kind === 'sign-in';
+    if (!isSignIn && (this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), cancel() {} };
+    const baseChoices = isSignIn ? ['allow', 'deny'] : VALID_CHOICES;
+    const choices = Array.isArray(requestedChoices) ? baseChoices.filter(c => requestedChoices.includes(c)) : baseChoices;
+    const detail = typeof reportedDetail === 'boolean'
+      ? reportedDetail && hasInputDetail(request.input, request.description)
+      : hasInputDetail(request.input, request.description);
+    const { ctx, cwd, owner, endsAt } = this.requestContext(threadId);
+    const payload = { ...request, ...(cwd ? { cwd } : {}), owner, choices, detail, ...(endsAt !== undefined ? { endsAt } : {}) };
+    const pending = this.decisions.open({ kind: 'approval', threadId, request: payload, fallback: 'deny',
+      settle: answer => (choices.includes(answer) ? answer : 'deny'), ...ctx });
     const decision = pending.decision.then(answer => {
       const allowed = this.store.thread(threadId).allowedTools || [];
-      if (answer === 'always' && !allowed.includes(name)) { this.store.update(threadId, { allowedTools: [...allowed, name] }); this.audit('always-allowed', { thread: threadId, grant: name }); }
+      if (answer === 'always' && choices.includes('always') && !allowed.includes(name)) { this.store.update(threadId, { allowedTools: [...allowed, name] }); this.audit('always-allowed', { thread: threadId, grant: name }); }
       return answer;
     });
     return { decision, cancel: pending.cancel };
@@ -765,11 +847,18 @@ class Runner {
   decisionContext(threadId) { return this.automation?.decisionContext?.(threadId) || {}; }
   // Questions from the model: Claude Code's AskUserQuestion, Codex user input requests, and the ask_user tool of API runs.
   // Resolves to { [question id]: [answer, …] }, or null when the user skips or the run ends.
-  question(threadId, { questions, ...request }) {
+  question(threadId, { questions, cwd: _cwd, owner: _owner, endsAt: _endsAt, ...request }) {
     if (this.runs.get(threadId)?.controller.signal.aborted) return { decision: Promise.resolve(null), cancel() {} };
-    questions = normalizeQuestions(questions);
-    const { decision, cancel } = this.decisions.open({ kind: 'question', threadId, request: { questions, ...request }, fallback: null,
-      settle: answers => validAnswers(questions, answers), ...this.decisionContext(threadId) });
+    const { questions: normalized, droppedQuestions } = normalizeQuestionBatch(questions);
+    const { ctx, cwd, owner, endsAt } = this.requestContext(threadId);
+    const payload = { questions: normalized, ...(droppedQuestions ? { droppedQuestions } : {}), ...request, ...(cwd ? { cwd } : {}), owner, ...(endsAt !== undefined ? { endsAt } : {}) };
+    const { decision, cancel } = this.decisions.open({ kind: 'question', threadId, request: payload, fallback: null,
+      settle: answers => {
+        if (answers === null) return null;
+        const valid = validAnswers(normalized, answers);
+        if (!valid) throw Object.assign(new Error('Answer every question, or skip.'), { reject: true });
+        return valid;
+      }, ...ctx });
     return { decision, cancel };
   }
   // The user's answer to an approval or question. Returns false when the request was already settled.
@@ -800,4 +889,4 @@ function mapMode(mode, preset, previous = preset) {
   return available[0].id;
 }
 
-module.exports = { Runner, outputInstructions, mapMode, switchSessions, ASK_TOOL, WRITE_TOOL, normalizeQuestions, validAnswers };
+module.exports = { Runner, outputInstructions, mapMode, switchSessions, ASK_TOOL, WRITE_TOOL, normalizeQuestions, normalizeQuestionBatch, validAnswers };

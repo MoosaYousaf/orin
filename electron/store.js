@@ -4,9 +4,10 @@ const crypto = require('node:crypto');
 
 const { writeJson } = require('./atomic');
 const usageLog = require('./usage-log');
+const { DEFAULT_QUIET_HOURS, normalizeQuietHours } = require('./request-notices');
 
 const VERSION = 2;
-const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], clis: [], mcpServers: [], modelCache: {}, newModels: {}, spend: {}, usage: {}, preferences: { theme: 'dark', overseer: { allowUnknownUsage: false, exclude: [], include: [] }, suggestReplies: false, autoConnect: true, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
+const empty = () => ({ version: VERSION, workspaces: [], threads: [], connections: [], clis: [], mcpServers: [], modelCache: {}, newModels: {}, spend: {}, usage: {}, preferences: { theme: 'dark', overseer: { allowUnknownUsage: false, exclude: [], include: [] }, suggestReplies: false, autoConnect: true, quietHours: { ...DEFAULT_QUIET_HOURS }, systemPrompt: '', lastModel: null, voice: { model: '', language: 'en' } } });
 
 // Fills in fields added after a file was written. Workspaces from before Chat and Projects are code folders;
 // main marks the general Chats folder at startup.
@@ -20,7 +21,7 @@ function migrate(loaded) {
   const threads = (loaded.threads || []).map(({ overseer, route, ...t }) => t);
   const { router, ...overseerPrefs } = preferences.overseer || {};
   const usage = loaded.usage || usageLog.backfill(threads, loaded.connections || []);
-  return { ...empty(), ...loaded, usage, threads, workspaces: (loaded.workspaces || []).map(w => ({ kind: 'code', ...w })), preferences: { ...empty().preferences, ...preferences, overseer: { ...empty().preferences.overseer, ...overseerPrefs } } };
+  return { ...empty(), ...loaded, usage, threads, workspaces: (loaded.workspaces || []).map(w => ({ kind: 'code', ...w })), preferences: { ...empty().preferences, ...preferences, quietHours: normalizeQuietHours(preferences.quietHours), overseer: { ...empty().preferences.overseer, ...overseerPrefs } } };
 }
 
 class Store {
