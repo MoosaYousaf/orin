@@ -1,3 +1,21 @@
+const MAX_TOOL_INPUT = 12000;
+
+function clipInput(text, limit) {
+  return text.length <= limit ? text : `${text.slice(0, limit)}\n… (${text.length - limit} more characters not shown)`;
+}
+
+// Keep short fields such as a path readable when one argument is large.
+function draftInput(value) {
+  const serialize = v => typeof v === 'string' ? v : JSON.stringify(v);
+  const text = serialize(value);
+  if (!text || text.length <= MAX_TOOL_INPUT) return value;
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const short = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' ? clipInput(v, 1000) : v]));
+    if (serialize(short).length <= MAX_TOOL_INPUT) return short;
+  }
+  return clipInput(text, MAX_TOOL_INPUT);
+}
+
 // The one place where streamed output becomes message parts.
 // Parts: { type: 'text' | 'thinking', text }, { type: 'tool', id, name, input, output, status }, and { type: 'file', name, path, size, mediaType }.
 class Draft {
@@ -59,4 +77,4 @@ class Draft {
   }
 }
 
-module.exports = { Draft };
+module.exports = { Draft, draftInput };

@@ -156,7 +156,7 @@ function resolveReal(input, seen = new Set()) {
     }
     const next = path.join(current, part);
     if (!missing) {
-      try { current = fs.realpathSync(next); }
+      try { current = fs.realpathSync.native(next); }
       catch (err) {
         if (err && err.code === 'ENOENT') {
           let isLink = false;
@@ -165,7 +165,7 @@ function resolveReal(input, seen = new Set()) {
             if (seen.has(next) || seen.size >= 32) return { path: null, certain: false };
             try {
               const target = fs.readlinkSync(next);
-              const joined = path.isAbsolute(target) ? target : path.join(current, target);
+              const joined = path.isAbsolute(target) ? target : `${current}/${target}`;
               const rest = parts.slice(i + 1);
               const nextSeen = new Set(seen);
               nextSeen.add(next);
@@ -898,7 +898,6 @@ class Runner {
     const connection = this.store.thread(threadId).connectionId;
     name = serverId ? `${connection}:mcp:${serverId}@${revision || ''}:${name}` : `${connection}:${request.server || ''}:${name}`;
     const isSignIn = request.kind === 'sign-in';
-    if (!isSignIn && grant !== false && (this.store.thread(threadId).allowedTools || []).includes(name)) return { decision: Promise.resolve('allow'), auto: true, cancel() {} };
     const baseChoices = isSignIn ? ['allow', 'deny'] : VALID_CHOICES;
     const choices = Array.isArray(requestedChoices) ? baseChoices.filter(c => requestedChoices.includes(c)) : baseChoices;
     const knownTool = Boolean(serverId || (request.tool && !isSignIn));
@@ -907,6 +906,10 @@ class Runner {
       : hasInputDetail(request.input, request.description, { knownTool });
     const omitCwd = isSignIn || Boolean(serverId) || noCwd === true;
     const { ctx, cwd, cwdLabel, cwdOutside, owner, endsAt } = this.requestContext(threadId, { protocolCwd, protocolCwdLabel, omitCwd });
+    if (!isSignIn && grant !== false && (this.store.thread(threadId).allowedTools || []).includes(name)) {
+      const expired = endsAt !== undefined && this.decisions.now() >= endsAt;
+      return { decision: Promise.resolve(expired ? 'deny' : 'allow'), auto: true, cancel() {} };
+    }
     const payload = {
       ...request,
       ...(Array.isArray(locations) ? { locations } : {}),
