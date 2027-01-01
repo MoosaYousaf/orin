@@ -11,6 +11,7 @@ const git = require('./git');
 const overseer = require('./overseer');
 const { brief, least } = require('./named');
 const { limited } = require('./automation/check');
+const loops = require('./run-loop');
 const { textOf } = require('./providers/transcript');
 const { writeJson } = require('./atomic');
 
@@ -26,7 +27,9 @@ const PLANNER_ALLOWED = ['mcp__orin'];
 // jobs, and WebSearch all work outside Orchestaff's budgets and review. PLANNER_DISALLOWED stays as a second guard.
 const PLANNER_TOOLS = ['AskUserQuestion', 'ToolSearch'];
 const PLANNER_DISALLOWED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Read', 'Grep', 'Glob', 'LS', 'Task', 'WebFetch'];
-const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20, checkMinutes: 30 };
+const DEFAULTS = { week: 20, plannerRead: 200000, top: 2, dispatches: 25, engineerMinutes: 20, checkMinutes: 30, targetMinutes: 60 };
+// After its time limit an engineer gets this long to report, so its work is not lost without a word.
+const REPORT_MINUTES = 3;
 const RANK = { fast: 0, mid: 1, top: 2 };
 const SUMMARY_MAX = 6000, READ_MAX = 40000, SEARCH_MAX = 8000, BODY_MAX = 4 * 1024 * 1024;
 // Loopback responses: never cached, never sniffed as another content type.
@@ -41,8 +44,12 @@ const PLANNER_PROMPT = `You are the planner (Orchestaff's Overseer) of this codi
 - Give each task: what to do, allowed files, invariants, and acceptance criteria. Engineers do not see this conversation.
 - For an explicit user request for a Claude Code or Gemini engineer, set engineerCli to "claude" or "agy" (Antigravity Gemini), respectively. Follow-ups stay on the original engineer.
 - strength: "fast" for searches, mechanical edits, and small fixes; "mid" for normal features and debugging; "top" only for the hardest design or debugging, with a reason. Top tasks are rationed.
-- Review the actual diff and verification evidence before every merge. If it is wrong, dispatch a follow-up (followup_of) with your review notes. Require integrated verification before finish.
-Work: 1) write_plan with the goal, steps, and decisions. 2) dispatch, review, merge, task by task. 3) finish with a summary. The user then applies or discards the result.`;
+- Read the actual diff and the evidence before every merge. If it is wrong, dispatch one follow-up (followup_of) with all your notes in it.
+- Time: a request has a target of 60 minutes. The ledger shows the time and the round. Small tasks that share no files finish sooner than one large task: an engineer stops after 20 minutes.
+- Review limit: build every part first. Then one review round, one fix round, and one confirmation (review again). Put all findings of a round into one dispatch for each task. Fix what this request broke or needs. Do not fix older faults or rare cases: list them in open.
+- After the confirmation, or after the time target, only a serious fault that this run caused can start (lost data, a security hole, a broken main function). Give it in serious. The user sees your reason.
+- Engineers run only the tests of their change. Do not ask them for the full test suite. When all work is merged, dispatch one task with check: true that runs the full checks once. Skip it when merge already ran the check command of the user on the last merge.
+Work: 1) write_plan with the goal, steps, and decisions. 2) dispatch, read, merge, task by task. 3) review, fix, confirm. 4) the full check. 5) finish with a summary and the open items. Tell the user the open items and the time of the run. The user then applies or discards the result.`;
 
 // Codex has a shell even in its read-only sandbox, so a Codex planner gets this rule too.
 const CODEX_PLANNER_RULE = 'Your sandbox is read-only. Do not run shell commands, and do not read files with the shell: use read_file and search, or dispatch an engineer. Shell reads skip the reading budget and waste your plan.';
@@ -119,7 +126,9 @@ class Planner {
     this.merges = new Map(); // run id -> its last merge in line
     this.merging = new Map(); // run id and task -> { commit, job }: a merge whose result no call returned yet
     this.checks = new Map(); // run id -> the AbortController of its check command
-    this.deadlines = new Map(); // engineer thread id -> wall-clock stop deadline (ms), in memory only
+    this.clocks = new Set(); // { ms, limit, expire, threadId }: the engineers and checks whose time counts now
+    this.ticker = null;
+    this.lastBeat = 0;
     this.waitMs = WAIT_MS;
     this.starting = new Map(); // run id -> its last start in line
     fs.mkdirSync(dir, { recursive: true });
@@ -130,7 +139,7 @@ class Planner {
 
   view(run) {
     const { token, named, ...rest } = run;
-    return { ...rest, tasks: (rest.tasks || []).map(({ instructions, ...t }) => t) };
+    return { ...rest, timing: loops.timing(rest.rounds), tasks: (rest.tasks || []).map(({ instructions, ...t }) => t) };
   }
   // Merges and the end of a run use one integration worktree, so they go one after the other.
   integrate(run, job) {
@@ -149,11 +158,53 @@ class Planner {
   // keeps the last ones while the Overseer is on only for them (thread.plannerTurn).
   async ensure(threadId, { turn = null, named = [] } = {}) {
     const run = await this.openRun(threadId);
+    if (!run.loop || turn == null || run.loop.turn !== turn) run.loop = loops.newLoop(turn, (run.loop?.n || 0) + 1);
     run.turn = turn;
     if (named.length || !this.store.thread(threadId).plannerTurn) run.named = named;
     save(run);
+    this.tick();
     return run;
   }
+  // The clock of the runs. Sleep does not count: a step much longer than a tick is time that the Mac slept.
+  // Every reader of a time calls beat() first, so the limits do not depend on a timer that fires on time.
+  beat() {
+    const now = Date.now(), add = this.lastBeat ? loops.awakeMs(now - this.lastBeat) : 0;
+    this.lastBeat = now;
+    for (const run of this.runs.values()) {
+      if (!run.token || run.state !== 'running' || !run.loop) continue;
+      // A question of the Overseer to the user does not use the time of the run.
+      if (!this.working(run).length && this.runner?.decisions?.waits(run.threadId)) continue;
+      const before = loops.minutes(run.loop.ms);
+      run.loop.ms += add;
+      if (loops.minutes(run.loop.ms) !== before) this.changed(run);
+    }
+    for (const clock of [...this.clocks]) {
+      clock.ms += add;
+      if (clock.ms >= clock.limit) clock.expire();
+    }
+  }
+  tick() {
+    if (this.ticker) return;
+    this.lastBeat = Date.now();
+    const next = () => {
+      const left = [...this.clocks].map(c => c.limit - c.ms);
+      this.ticker = setTimeout(() => {
+        this.beat();
+        if (this.clocks.size || [...this.runs.values()].some(r => r.token && r.state === 'running')) next(); else this.ticker = null;
+      }, Math.max(1, Math.min(loops.TICK_MS, ...left)));
+      this.ticker.unref?.();
+    };
+    next();
+  }
+  // Counts the awake time of one job. stop() ends it and returns the time.
+  clock(limit = Infinity, expire = () => {}, threadId = null) {
+    this.tick();
+    this.beat();
+    const clock = { ms: 0, limit, threadId, expire: () => { clock.limit = Infinity; expire(); } };
+    this.clocks.add(clock);
+    return { stop: () => { this.beat(); this.clocks.delete(clock); return clock.ms; } };
+  }
+  target(run) { return run.limits.targetMinutes || DEFAULTS.targetMinutes; }
   async brief(named, cwd) {
     const dirty = !!(await git.git(cwd, ['status', '--porcelain']).catch(() => '')).trim();
     return brief(named, { dirty, parallel: !!this.policy() });
@@ -218,7 +269,7 @@ class Planner {
     this.ready = new Promise(resolve => this.server.listen(0, '127.0.0.1', () => { this.port = this.server.address().port; resolve(); }));
     return this.ready;
   }
-  close() { this.server?.close(); this.server = null; }
+  close() { this.server?.close(); this.server = null; clearTimeout(this.ticker); this.ticker = null; }
 
   async handle(req, res) {
     // Loopback only, a run token, and no browser origin: a web page cannot call these tools.
@@ -263,7 +314,13 @@ class Planner {
       return `${cli} week ${now}% (${start == null ? 'start unknown' : 'run +' + Math.max(0, now - start)})`;
     });
     const share = Math.round((run.used.plannerRead / run.limits.plannerRead) * 100);
-    return `Ledger: planner reading ${share}% of its budget; top tasks ${run.used.top}/${run.limits.top}; dispatches ${run.tasks.length}/${run.limits.dispatches}; ${plans.join(', ') || 'no plan readings'}.`;
+    return `Ledger: planner reading ${share}% of its budget; top tasks ${run.used.top}/${run.limits.top}; dispatches ${run.tasks.length}/${run.limits.dispatches}; ${this.time(run)}${plans.join(', ') || 'no plan readings'}.`;
+  }
+  time(run) {
+    if (!run.loop) return '';
+    this.beat();
+    const rounds = (run.rounds || []).filter(r => r.loop === run.loop.n);
+    return `time ${loops.minutes(run.loop.ms)} of ${this.target(run)} min, stage ${run.loop.stage}, ${rounds.length} rounds ended${rounds.length ? ` (${loops.timingText(rounds)})` : ''}; `;
   }
   runGrowth(run, readings = this.limits?.cache) {
     // Keep the largest observed increase across refresh failures, resets and pause/resume.
@@ -291,8 +348,8 @@ class Planner {
       guard(async ({ plan }) => { run.plan = plan.slice(0, 50000); fs.writeFileSync(path.join(run.dir, 'plan.md'), run.plan); this.changed(run); return this.text(run, 'Plan saved.'); }));
     server.registerTool('dispatch', {
       description: 'Send one task to one engineer and wait up to 4 minutes for it. If it still runs then, call wait. For an explicit Claude Code or Gemini engineer request set engineerCli to claude or agy (Antigravity Gemini); codex and copilot are also selectable. The requested route must be eligible; follow-ups keep their original engineer. Otherwise Orchestaff ranks eligible models by strength and plan room. Returns the summary, diff, and ledger.' + (policy ? ' Set parallel for an independent task: the call then returns at once, so you can dispatch the next one. List its files; tasks that share files cannot work at the same time.' : '')
-        + ' Set review for a task that only reads and answers; review_of names a task whose change it reviews.' + (names.length ? ' The user named the engineers of this request: set agent for each new task.' : ''),
-      inputSchema: { title: z.string(), task: z.string(), checks: z.string().optional(), files: z.array(z.string()).optional(), strength: z.enum(['fast', 'mid', 'top']), reason: z.string().optional(), engineerCli: z.enum(['claude', 'agy', 'codex', 'copilot']).optional(), followup_of: z.number().int().optional(), review: z.boolean().optional(), review_of: z.number().int().optional(), ...(names.length ? { agent: z.enum(names).optional() } : {}), ...(policy ? { parallel: z.boolean().optional() } : {}) }
+        + ' Set review for a task that only reads and answers; review_of names a task whose change it reviews. Set study with review for reading before the change; it is not the review round. Set check for the one task that runs the full checks on the merged work and changes nothing. serious: the serious fault that this run caused, only to go past the review limit or the time target.' + (names.length ? ' The user named the engineers of this request: set agent for each new task.' : ''),
+      inputSchema: { title: z.string(), task: z.string(), checks: z.string().optional(), files: z.array(z.string()).optional(), strength: z.enum(['fast', 'mid', 'top']), reason: z.string().optional(), engineerCli: z.enum(['claude', 'agy', 'codex', 'copilot']).optional(), followup_of: z.number().int().optional(), review: z.boolean().optional(), review_of: z.number().int().optional(), study: z.boolean().optional(), check: z.boolean().optional(), serious: z.string().optional(), ...(names.length ? { agent: z.enum(names).optional() } : {}), ...(policy ? { parallel: z.boolean().optional() } : {}) }
     }, guard(args => this.dispatch(run, args)));
     server.registerTool('wait', { description: 'Wait up to 4 minutes for a task and return its full result: summary, diff, and the check for files outside its list. Call it again while the task still runs. For a finished task it returns the saved result at once. Without a task number: ' + (policy ? 'the next result you have not read, from the first engineer to end.' : 'the latest task.'), inputSchema: { task: z.number().int().optional() } },
       guard(async ({ task }) => {
@@ -313,14 +370,15 @@ class Planner {
       }));
     server.registerTool('search', { description: 'git grep in the run branch. Costs planner budget.', inputSchema: { query: z.string() } },
       guard(async ({ query }) => this.spend(run, await searchRun(run.integration, query))));
-    server.registerTool('finish', { description: 'End the run with a summary. The user then applies or discards the result.', inputSchema: { summary: z.string() } },
-      guard(({ summary }) => this.checks.has(run.id) ? Promise.reject(new Error('A check still runs. Call merge for its task again before finish.')) : this.integrate(run, async () => {
+    server.registerTool('finish', { description: 'End the run with a summary. open: each finding or item that you did not fix, one short sentence each; the user sees the list. The user then applies or discards the result.', inputSchema: { summary: z.string(), open: z.array(z.string()).optional() } },
+      guard(({ summary, open = [] }) => this.checks.has(run.id) ? Promise.reject(new Error('A check still runs. Call merge for its task again before finish.')) : this.integrate(run, async () => {
         if (this.working(run).length || this.starting.has(run.id)) throw new Error('An engineer still works. Call wait before finish.');
         run.summary = summary.slice(0, 10000);
+        run.open = open.map(item => item.trim().slice(0, 500)).filter(Boolean).slice(0, 50);
         const head = (await git.git(run.integration, ['rev-parse', 'HEAD'])).trim();
         run.result = await worktree.diff(run.integration, run.base, head);
         run.state = 'finished'; this.changed(run);
-        return this.text(run, 'Run finished. The user decides whether to apply it.');
+        return this.text(run, `Run finished. The user decides whether to apply it.${run.rounds?.length ? ` Engineer time: ${loops.timingText(run.rounds)}.` : ''}`);
       })));
     return server;
   }
@@ -363,13 +421,16 @@ class Planner {
     this.checks.set(run.id, stop);
     t.check = { command, commit, running: true };
     this.changed(run);
+    const clock = this.clock();
     try {
       if (!run.token) stop.abort(); // the reply ended while this merge waited in line
       const result = stop.signal.aborted ? null : await limited(start, { dir, temp: path.join(run.dir, 'check-temp'), signal: stop.signal, minutes: run.limits.checkMinutes || DEFAULTS.checkMinutes });
       if (stop.signal.aborted) { delete t.check; throw new Error('The Overseer stopped, so the check was stopped too.'); }
       t.check = { command, commit, ...result };
-    } catch (error) { delete t.check; throw error; } finally { this.checks.delete(run.id); this.changed(run); }
+    } catch (error) { delete t.check; throw error; } finally { this.round(run, t, 'check', clock.stop()); this.checks.delete(run.id); this.changed(run); }
   }
+
+  round(run, task, kind, ms) { (run.rounds ||= []).push({ loop: run.loop?.n ?? null, n: task.n, kind, ms: Math.round(ms) }); }
 
   spend(run, text) {
     // The whole read must fit in what is left; a read never takes the budget past its limit.
@@ -484,6 +545,10 @@ class Planner {
     if (args.review_of != null && !follow && !reviewed) throw new Error(`Task ${args.review_of} does not exist.`);
     if (reviewed && this.live.has(reviewed.threadId)) throw new Error(`Task ${reviewed.n} still runs. Call wait, then ask for its review.`);
     const review = follow ? !!follow.review : !!(args.review || reviewed || target?.mode === 'read');
+    if (args.check && review) throw new Error('A check runs commands, so it cannot be a review. Omit one of them.');
+    this.beat();
+    run.loop ||= loops.newLoop(run.turn ?? null);
+    const step = loops.step({ loop: run.loop, target: this.target(run), follow, review, reviewOf: !!reviewed, study: args.study, check: args.check, serious: args.serious });
     this.admit(run, args, follow, review);
     if (!follow && run.tasks.length >= run.limits.dispatches) throw new Error('The run reached its dispatch limit. Finish, or ask the user to raise it.');
     if (this.runGrowth(run) >= run.limits.week) throw new Error(`The run used ${run.limits.week}% of a weekly plan. Finish now.`);
@@ -524,7 +589,7 @@ class Planner {
     if (ended()) { task.status = 'stopped'; this.changed(run); throw new Error('The Overseer stopped before the engineer started.'); }
     const packet = [
       task.review ? 'You review a project. The current folder is a copy of its files. You are read-only: change nothing. Read the code that the task needs, then answer with findings, each with its file and line. Say what you did not check.'
-        : `You are an engineer on a planned project. Work in the current git worktree. Inspect first, implement the narrow change, and verify the specified checks. Report exact commands and outcomes, skipped or blocked checks, and residual risks.`,
+        : `You are an engineer on a planned project. Work in the current git worktree. ${step.kind === 'check' ? 'Run the checks that the task names. Change no file: report a failure with its raw output, and do not fix it.' : 'Inspect first, implement the narrow change, and verify the specified checks.'} Report exact commands and outcomes, skipped or blocked checks, and residual risks.`,
       task.instructions ? `Your own instructions:\n${task.instructions}` : '',
       task.agentId && !follow ? this.notes(task.agentId, run.workspaceId) : '',
       follow ? `Review notes:\n${args.task}` : `Task: ${args.title}\n${args.task}`,
@@ -533,10 +598,14 @@ class Planner {
       task.files?.length ? `Files you may change: ${task.files.join(', ')}` : '',
       !follow && run.plan ? `Plan (context only):\n${run.plan.slice(0, 8000)}` : '',
       change?.stat ? `The change under review (${task.reviewOf ? `task ${task.reviewOf}` : 'not committed yet'}):\n${change.stat}\n\n${change.patch}` : '',
+      `You have ${run.limits.engineerMinutes} minutes from ${new Date().toTimeString().slice(0, 5)}, then you are stopped. Look at the clock before a long command. Finish and report before the end, also when a part is open.`,
+      task.review || step.kind === 'check' ? '' : 'Run only the tests of your change. Do not run the full test suite or a full app test, also when a project rule asks for it: the Overseer runs them once on the merged work.',
       task.review ? '' : `The main checkout, read-only, is at ${run.top}. Do not change files there. Do not commit; Orchestaff commits your work.`
     ].filter(Boolean).join('\n\n');
     Object.assign(task, { status: 'running', turn: run.turn ?? null, startedAt: Date.now(), endedAt: null });
     task.rounds++;
+    loops.enter(run.loop, task, step);
+    if (step.forced) (run.serious ||= []).push({ n: task.n, reason: args.serious.trim().slice(0, 500) });
     const work = { run: run.id, task: task.n, threadId: task.threadId, parallel: !!args.parallel && !!this.policy() };
     this.live.set(task.threadId, work);
     this.unread.delete(task.threadId);
@@ -546,42 +615,53 @@ class Planner {
     return task;
   }
 
+  // When the engineer of a thread must stop, if the Mac stays awake.
   deadline(threadId) {
-    return this.deadlines.get(threadId) ?? null;
+    this.beat();
+    const clock = [...this.clocks].find(c => c.threadId === threadId);
+    return clock ? Date.now() + Math.max(0, Number.isFinite(clock.limit) ? clock.limit - clock.ms : 0) : null;
   }
 
-  // Runs the engineer to its end and saves the result in the task, whether or not a planner call still waits for it.
-  async engineer(run, task, packet) {
-    const endsAt = Date.now() + run.limits.engineerMinutes * 60000;
-    this.deadlines.set(task.threadId, endsAt);
-    let timer = null;
-    const arm = () => {
-      const left = endsAt - Date.now();
-      if (left <= 0) { this.runner.stop(task.threadId); return; }
-      timer = setTimeout(arm, Math.min(left, 30000));
-      timer.unref?.();
-    };
-    arm();
-    let reply = null, error = '';
+  // One turn of an engineer under a time limit. late: the limit stopped it, not the user or the end of the reply.
+  async turn(run, task, text, limitMinutes) {
+    let late = false, reply = null, error = '';
+    const clock = this.clock(limitMinutes * 60000, () => { late = true; this.runner.stop(task.threadId); }, task.threadId);
     try {
-      this.runner.start(task.threadId, { text: packet });
+      this.runner.start(task.threadId, { text });
       reply = await this.runner.done(task.threadId);
       error = reply?.error || '';
-    } catch (e) { error = `The engineer could not start: ${e.message}`; } finally { clearTimeout(timer); this.deadlines.delete(task.threadId); }
+    } catch (e) { error = `The engineer could not start: ${e.message}`; }
+    return { reply, error, late: late && !!(reply?.stopped || !reply), ms: clock.stop() };
+  }
+  // Runs the engineer to its end and saves the result in the task, whether or not a planner call still waits for it.
+  async engineer(run, task, packet) {
+    const kind = task.kind;
+    let { reply, error, late, ms } = await this.turn(run, task, packet, run.limits.engineerMinutes);
+    const first = reply;
+    // The limit cut the work off. Its report is worth a short extra turn; the files stay as they are.
+    if (late && run.token) {
+      const report = await this.turn(run, task, 'Your time is over. Run no more commands and change no more files. Report in 200 words or less: what is done, what is not done, and which checks passed or failed.', REPORT_MINUTES);
+      ms += report.ms;
+      if (report.reply?.parts?.length && !report.error) reply = report.reply;
+    }
+    this.round(run, task, kind, ms);
     try {
       const commit = task.review ? null : await worktree.commitTask(task.worktree, `orin: task ${task.n} ${task.title}`);
       if (commit) task.commit = commit;
       const head = task.commit || task.from;
       // The file list is checked here, not only asked for: a task that changed other files cannot be merged as it is.
-      task.outside = task.files?.length ? (await worktree.changedFiles(task.worktree, task.from, head)).filter(f => !allowed(task.files, f)) : [];
+      // A check must not change anything, so each file that it changed is outside.
+      task.outside = kind === 'check' || task.files?.length ? (await worktree.changedFiles(task.worktree, task.from, head)).filter(f => kind === 'check' || !allowed(task.files, f)) : [];
       task.stat = (await worktree.diff(task.worktree, task.from, head)).stat;
     } catch (e) { error = [error, `Orchestaff could not save the engineer's changes: ${e.message.split('\n')[0]}`].filter(Boolean).join(' '); }
-    task.status = error ? 'failed' : reply?.stopped || !reply ? 'stopped' : 'done';
+    task.status = error ? 'failed' : late || reply?.stopped || !reply ? 'stopped' : 'done';
+    task.late = late;
     task.endedAt = Date.now();
     task.replyId = reply?.id || null;
     task.error = error;
     task.summary = reply ? textOf(reply.parts || []).slice(0, SUMMARY_MAX) : '';
-    if (reply?.usage?.turn) task.tokens = reply.usage.turn;
+    const turns = [...new Set([first, reply])].map(x => x?.usage?.turn).filter(Boolean);
+    if (turns.length) task.tokens = Object.fromEntries(['input', 'cached', 'output'].map(k => [k, turns.reduce((sum, x) => sum + (x[k] || 0), 0)]));
     task.merged = false;
     this.changed(run);
   }
@@ -618,7 +698,7 @@ class Planner {
     const change = await worktree.diff(task.worktree, task.from, task.commit || task.from);
     const thread = this.store.data.threads?.find(t => t.id === task.threadId);
     return [
-      `Task ${task.n} (${task.engineer.label}): ${task.status}${task.merged ? ', merged' : ''}${task.error ? ` — ${task.error}` : ''}`,
+      `Task ${task.n} (${task.engineer.label}): ${task.status}${task.merged ? ', merged' : ''}${task.error ? ` — ${task.error}` : ''}${task.late ? ' — its time limit ended. Its changes are saved. A follow-up can finish the rest and does not count as the follow-up of this round' : ''}`,
       `Engineer summary:\n${task.summary || '(none)'}`,
       task.review ? 'A review: nothing to merge.' : change.stat ? `Diff stat:\n${change.stat}\n\nDiff:\n${change.patch}` : 'No file changes.',
       task.outside?.length ? `Outside the allowed files: ${task.outside.join(', ')}. This task cannot be merged until a follow-up undoes those changes.` : '',

@@ -5,6 +5,7 @@ const unchanged = run => run.state === 'finished' && !run.result?.stat;
 const stateOf = run => (unchanged(run) ? 'Finished: no file changes' : STATE[run.state] || run.state);
 const STATE = { running: 'Running', paused: 'Paused', finished: 'Finished: apply or discard', applied: 'Applied to your branch', discarded: 'Discarded' };
 const checkText = check => (!check ? '' : check.running ? ' · checking' : check.passed ? ' · check passed' : ' · check failed');
+const min = ms => Math.floor(ms / 60000);
 const TASK = { queued: 'Queued', running: 'Working', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 
 // The planner runs of a conversation: the latest in full, and every earlier finished run that still waits for Apply or Discard.
@@ -57,6 +58,10 @@ function RunActions({ run }) {
   </>;
 }
 
+function Items({ title, items }) {
+  return <details className="run-plan" open><summary>{title} ({items.length})</summary><ul className="run-items">{items.map((text, i) => <li key={i}>{text}</li>)}</ul></details>;
+}
+
 function Run({ run, earlier = false }) {
   const approvals = useStore(s => s.approvals);
   const waitingThreads = useMemo(() => new Set(approvals.map(a => a.threadId)), [approvals]);
@@ -80,6 +85,8 @@ function Run({ run, earlier = false }) {
         <dt>Overseer reading</dt><dd>{read}% of its budget</dd>
         <dt>Top tasks</dt><dd>{run.used.top} of {run.limits.top}</dd>
         <dt>Tasks</dt><dd>{run.tasks.length} of {run.limits.dispatches}</dd>
+        {run.loop ? <><dt>Time</dt><dd>{min(run.loop.ms)} of {run.limits.targetMinutes || 60} min</dd></> : null}
+        {run.timing?.length ? <><dt>Engineer time</dt><dd>{run.timing.map(x => `${x.label} ${Math.round(x.ms / 60000)} min (${x.rounds})`).join(' · ')}</dd></> : null}
         {run.tasks.some(t => t.tokens) ? <><dt>Engineer tokens</dt><dd>{run.tasks.reduce((n, t) => n + (t.tokens ? t.tokens.input + t.tokens.cached + t.tokens.output : 0), 0).toLocaleString()}</dd></> : null}
       </dl>
       {run.plan ? <details className="run-plan" open={!run.tasks.length}><summary>Plan</summary><pre>{run.plan}</pre></details> : null}
@@ -88,7 +95,7 @@ function Run({ run, earlier = false }) {
           <li key={t.n} className={`run-task ${waitingThreads.has(t.threadId) ? 'waiting' : t.status}`}>
             {(() => {
               const waiting = waitingThreads.has(t.threadId);
-              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{waiting ? 'Waiting for you' : TASK[t.status] || t.status}{t.merged ? ' · merged' : ''}{checkText(t.check)} · {t.name ? `${t.name} · ` : ''}{t.engineer.label} · {t.review ? 'review' : t.strength}</span></>;
+              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{waiting ? 'Waiting for you' : TASK[t.status] || t.status}{t.merged ? ' · merged' : ''}{checkText(t.check)} · {t.name ? `${t.name} · ` : ''}{t.engineer.label} · {t.kind && t.kind !== 'build' ? t.kind : t.review ? 'review' : t.strength}</span></>;
               // After Apply or Discard the engineer conversations are gone; the summary stays here.
               return closed ? <div className="run-task-head">{body}</div> : <button className="run-task-head" onClick={guard(() => openThread(t.threadId))} title="Open the engineer's conversation">{body}</button>;
             })()}
@@ -98,6 +105,8 @@ function Run({ run, earlier = false }) {
           </li>
         ))}
       </ol>
+      {run.serious?.length ? <Items title="Work past the limit" items={run.serious.map(x => `Task ${x.n}: ${x.reason}`)} /> : null}
+      {run.open?.length ? <Items title="Open items" items={run.open} /> : null}
       {run.state === 'finished' ? <>
         {run.summary ? <p className="run-summary">{run.summary}</p> : null}
         {run.result?.stat ? <pre className="run-stat">{run.result.stat}</pre> : null}

@@ -517,6 +517,81 @@ test('planner: the end of the reply stops the engineer, saves its work, and refu
   assert.equal(new Planner({ dir }).runs.get('held').tasks[0].status, 'stopped');
 });
 
+test('planner: dispatch keeps the review limit, and finish gives the open items and the time of each kind', async t => {
+  const { run, engineer, planner, call } = await heldEngineer(t);
+  const work = async args => {
+    await call('dispatch', { ...TASK, ...args });
+    engineer.end({ parts: [{ type: 'text', text: 'ok' }] });
+    await Promise.all(planner.working(run).map(w => w.ended));
+  };
+  planner.waitMs = 20;
+  await work({});
+  await work({ review_of: 1 });
+  await work({ followup_of: 1 });
+  await work({ followup_of: 2 });
+  assert.match((await call('status')).text, /stage confirm, 4 rounds ended \(build 0 min in 1 round, reviews 0 min in 2 rounds, fixes 0 min in 1 round\)/);
+  const refused = await call('dispatch', { ...TASK, followup_of: 1 });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /confirmation are done[\s\S]*open/);
+  assert.equal(engineer.starts, 4);
+  await work({ followup_of: 1, serious: 'Save loses the file' });
+  assert.deepEqual(run.serious, [{ n: 1, reason: 'Save loses the file' }]);
+  assert.match((await call('finish', { summary: 's', open: [' An old fault ', ''] })).text, /Engineer time: build/);
+  assert.deepEqual(run.open, ['An old fault']);
+  assert.deepEqual(planner.view(run).timing.map(x => [x.kind, x.rounds]), [['build', 1], ['review', 2], ['fix', 2]]);
+});
+
+test('planner: an engineer at its time limit is stopped, reports in a short extra turn, and can go on', async t => {
+  const { run, engineer, runner, planner, call } = await heldEngineer(t);
+  const packets = [], start = runner.start;
+  runner.start = (id, message) => { packets.push(message.text); start(id, message); };
+  run.limits.engineerMinutes = 0.02;
+  await call('dispatch', TASK);
+  await until(() => engineer.starts === 2);
+  assert.equal(engineer.stops, 1);
+  assert.match(packets[0], /minutes from \d\d:\d\d, then you are stopped[\s\S]*Do not run the full test suite/);
+  assert.match(packets[1], /Your time is over/);
+  planner.waitMs = 60000;
+  engineer.end({ parts: [{ type: 'text', text: 'half is done' }] });
+  const result = await call('wait', { task: 1 });
+  assert.match(result.text, /stopped — its time limit ended[\s\S]*half is done/);
+  assert.equal(run.rounds.length, 1, 'the report belongs to the same round');
+});
+
+test('planner: a full check changes nothing, so its changes cannot be merged', async t => {
+  const { run, engineer, planner, call } = await heldEngineer(t);
+  assert.match((await call('dispatch', { ...TASK, check: true, review: true })).text, /cannot be a review/);
+  await call('dispatch', { ...TASK, check: true });
+  fs.mkdirSync(path.join(run.tasks[0].worktree, 'src'));
+  fs.writeFileSync(path.join(run.tasks[0].worktree, 'src/a.txt'), 'x\n');
+  planner.waitMs = 60000;
+  engineer.end({ parts: [] });
+  assert.match((await call('wait', { task: 1 })).text, /Outside the allowed files: src\/a\.txt/);
+});
+
+test('planner: the time of a run leaves out sleep and questions to the user, and a new message starts again', async t => {
+  const { run, runner, planner, call } = await heldEngineer(t);
+  const real = Date.now; let now = real();
+  Date.now = () => now; t.after(() => { Date.now = real; });
+  const awake = minutes => { for (let i = 0; i < minutes * 3; i++) { now += 20000; planner.beat(); } };
+  planner.store.data.threads[0].runId = run.id;
+  await planner.ensure('planner', { turn: 'm1' });
+  awake(10);
+  now += 34 * 60000; planner.beat();
+  assert.match(planner.ledger(run), /time 10 of 60 min/);
+  let asks = true;
+  runner.decisions = { waits: id => asks && id === 'planner' };
+  awake(30);
+  assert.match(planner.ledger(run), /time 10 of 60 min/);
+  asks = false;
+  awake(51);
+  assert.match((await call('dispatch', TASK)).text, /60-minute target/);
+  await planner.ensure('planner', { turn: 'm1' });
+  assert.match(planner.ledger(run), /time 61 of 60 min/, 'the same message keeps its time');
+  await planner.ensure('planner', { turn: 'm2' });
+  assert.match(planner.ledger(run), /time 0 of 60 min, stage build/);
+});
+
 // A bundled policy decides what may run side by side; Orchestaff's own limits and guards stay in the planner.
 const lanes = max => () => ({ prompt: 'Independent tasks can run at the same time.', admit: ({ working }) => (working.length >= max ? `All ${max} lanes are busy.` : '') });
 const PARALLEL = n => ({ title: `Part ${n}`, task: 'x', strength: 'fast', files: [`part${n}/`], parallel: true });

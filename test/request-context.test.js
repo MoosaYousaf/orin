@@ -476,7 +476,7 @@ test('REVIEW 5 & 6: ACP rejects ambiguous option ids; automatic answers allow al
   assert.deepEqual(acp.choose(onlyAlways, 'deny', { automatic: true }), { outcome: 'cancelled' });
 });
 
-test('REVIEW 11: planner engineer uses the same wall-clock deadline after sleep', async () => {
+test('REVIEW 11: the limit of a planner engineer leaves out the sleep of the Mac, and its deadline moves with it', async () => {
   const { Planner } = require('../electron/planner');
   const os2 = require('node:os');
   const dir = fs.mkdtempSync(path.join(os2.tmpdir(), 'orin-plan-'));
@@ -502,10 +502,14 @@ test('REVIEW 11: planner engineer uses the same wall-clock deadline after sleep'
     const job = planner.engineer(run, task, 'go');
     const deadline = planner.deadline('eth1');
     assert.equal(deadline, 1_000_000 + 20 * 60000);
-    // Simulate Mac sleep past deadline before the full 20 min timer elapsed.
-    assert.ok(intervals[0].ms <= 30000, 'timer must recheck wall clock instead of one long sleep-sensitive timeout');
+    // The Mac sleeps past the deadline: the engineer keeps the time that it did not use.
+    assert.ok(intervals[0].ms <= 30000, 'timer must recheck the clock instead of one long sleep-sensitive timeout');
     fakeNow = deadline + 1000;
-    intervals[0].fn();
+    intervals.at(-1).fn();
+    assert.deepEqual(stopped, []);
+    assert.ok(planner.deadline('eth1') > fakeNow + 19 * 60000);
+    // Awake time stops it at the limit.
+    for (let i = 0; i < 20 * 12 && !stopped.length; i++) { fakeNow += 5000; intervals.at(-1).fn(); }
     assert.deepEqual(stopped, ['eth1']);
     resolveDone({ stopped: true });
     await job.catch(() => {});

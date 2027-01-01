@@ -1424,9 +1424,10 @@ app.whenReady().then(async () => {
     await until(win, `/The run starts with your first message/.test(document.querySelector('.panel')?.textContent || '')`, 'the run panel explains an empty run');
     const plannerThread = await win.webContents.executeJavaScript(`window.orin.invoke('state').then(s => s.threads.find(t => t.planner)?.id)`);
     win.webContents.send('planner', { id: 'smoke-run', threadId: plannerThread, state: 'finished', createdAt: Date.now(), plan: '# Goal', summary: 'Added the file.', result: { stat: ' a.txt | 1 +' },
-      used: { plannerRead: 50000, top: 1 }, limits: { plannerRead: 200000, top: 2, dispatches: 25 },
+      loop: { ms: 47 * 60000 }, timing: [{ kind: 'build', label: 'build', rounds: 2, ms: 25 * 60000 }, { kind: 'review', label: 'reviews', rounds: 1, ms: 6 * 60000 }], open: ['An old fault in the import'],
+      used: { plannerRead: 50000, top: 1 }, limits: { plannerRead: 200000, top: 2, dispatches: 25, targetMinutes: 60 },
       tasks: [{ n: 1, title: 'Write the file', status: 'done', merged: true, strength: 'fast', engineer: { label: 'GPT-6 Luna · Codex' }, threadId: plannerThread, stat: ' 1 file changed, 1 insertion(+)' }] });
-    await until(win, `(() => { const p = document.querySelector('.panel'); return /Finished: apply or discard/.test(p.textContent) && /25% of its budget/.test(p.textContent) && /GPT-6 Luna · Codex · fast/.test(p.textContent) && [...p.querySelectorAll('.btn')].some(b => b.textContent === 'Apply to my branch'); })()`, 'a finished run shows its tasks, budget use, and Apply');
+    await until(win, `(() => { const p = document.querySelector('.panel'); return /Finished: apply or discard/.test(p.textContent) && /25% of its budget/.test(p.textContent) && /47 of 60 min/.test(p.textContent) && /build 25 min \\(2\\) · reviews 6 min \\(1\\)/.test(p.textContent) && p.querySelector('.run-items li')?.textContent === 'An old fault in the import' && /GPT-6 Luna · Codex · fast/.test(p.textContent) && [...p.querySelectorAll('.btn')].some(b => b.textContent === 'Apply to my branch'); })()`, 'a finished run shows its tasks, budget use, time, open items, and Apply');
     await shot(win, '2b-planner');
     // A new run must not hide a finished run that still waits for Apply, and a refused Apply stays in the panel as text.
     win.webContents.send('planner', { id: 'smoke-run-2', threadId: plannerThread, state: 'running', createdAt: Date.now() + 1000, plan: '# Next', used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 200000, top: 2, dispatches: 25 }, tasks: [] });

@@ -100,7 +100,7 @@ Selector rules: use an `aria-label`, a `title`, or `data-picker` before a class.
 | Focus mode | ⇧⌘F, Esc leaves | `.app.focus`, `.focus-exit` | `renderer/App.jsx` | `electron/main.js` | `scripts/smoke.cjs`, `test/styles.test.js` |
 | Changes and pull requests | Top bar → Changes | `[title="Changes"]`, `.panel .git-files`, `.pr-list` | `renderer/components/SidePanel.jsx` | `electron/git.js`, `electron/github.js` | `test/github.test.js` |
 | Artifacts | Top bar → Artifacts | `[title="Artifacts"]`, `.artifact-panel` | `renderer/components/Artifacts.jsx` | `electron/artifacts.mjs` | `test/artifacts.test.js` |
-| Overseer run | Top bar → Overseer run | `[title="Overseer run"]`, `.run-tasks` | `renderer/components/RunPanel.jsx` | `electron/planner.js`, `electron/worktree.js` | `test/planner.test.js` |
+| Overseer run | Top bar → Overseer run | `[title="Overseer run"]`, `.run-tasks` | `renderer/components/RunPanel.jsx` | `electron/planner.js`, `electron/run-loop.js`, `electron/worktree.js` | `test/planner.test.js`, `test/run-loop.test.js` |
 | Find in the window | ⌘F, ⌘G, ⇧⌘G | `.find-bar`, `[aria-label="Find in window"]` | `renderer/components/FindBar.jsx` | none | `scripts/smoke.cjs` |
 
 ## Settings

@@ -71,6 +71,8 @@ class PendingDecisions {
     return true;
   }
 
+  waits(threadId) { return [...this.entries.values()].some(entry => entry.threadId === threadId); }
+
   // Ends a request without a user answer: the default answer, with the reason in the history.
   end(id, reason) {
     const entry = this.entries.get(id);
