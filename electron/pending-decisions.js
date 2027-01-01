@@ -33,10 +33,12 @@ class PendingDecisions {
     if (this.closed) return { id, decision: Promise.resolve(fallback), cancel() {} };
     let finish;
     const decision = new Promise(resolve => { finish = resolve; });
-    const entry = { id, kind, threadId, executionId, request, fallback, settle, finish, createdAt: this.now(), expiresAt, unattended, timer: null };
+    const deadlines = [request.endsAt, expiresAt].filter(Number.isFinite);
+    const endsAt = deadlines.length ? Math.min(...deadlines) : null;
+    const entry = { id, kind, threadId, executionId, request, fallback, settle, finish, createdAt: this.now(), expiresAt, endsAt, unattended, timer: null };
     this.entries.set(id, entry);
-    if (Number.isFinite(expiresAt)) {
-      entry.timer = setTimeout(() => this.end(id, 'expired'), Math.max(0, expiresAt - this.now()));
+    if (endsAt !== null) {
+      entry.timer = setTimeout(() => this.end(id, 'expired'), Math.max(0, endsAt - this.now()));
       entry.timer.unref?.();
     }
     this.emit('open', entry);
@@ -51,7 +53,7 @@ class PendingDecisions {
     const entry = this.entries.get(id);
     if (!entry) return false;
     // A sleeping Mac or a busy event loop can delay the expiry timer.
-    if (Number.isFinite(entry.expiresAt) && this.now() >= entry.expiresAt) {
+    if (entry.endsAt !== null && this.now() >= entry.endsAt) {
       this.end(id, 'expired');
       return false;
     }
@@ -95,8 +97,7 @@ class PendingDecisions {
   }
 
   view(entry) {
-    const deadlines = [entry.request.endsAt, entry.expiresAt].filter(Number.isFinite);
-    const endsAt = deadlines.length ? Math.min(...deadlines) : null;
+    const { endsAt } = entry;
     return { ...entry.request, id: entry.id, threadId: entry.threadId, createdAt: entry.createdAt,
       ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
       ...(endsAt !== null ? { endsAt } : {}),

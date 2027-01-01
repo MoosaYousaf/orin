@@ -258,3 +258,19 @@ test('request notices: quiet hours validation, midnight span, badge only, summar
   assert.equal(env.notices.checkQuiet(), false);
   assert.equal(env.notes.length, 1);
 });
+
+test('Quiet-hour requests survive focus and get one summary if still waiting', () => {
+  const morning = new Date(2026, 0, 16, 8, 0).getTime();
+  for (const answered of [false, true]) {
+    const { notices, notes, setFocused, setTime } = fakeEnv({ quietHours: { enabled: true, start: '22:00', end: '08:00' }, startTime: morning - 60_000 });
+    notices.onRequest('approval', { id: 'a', threadId: 't' });
+    assert.equal(notes.length, 0);
+    setFocused(true);
+    if (answered) notices.onDone('a');
+    setFocused(false);
+    setTime(morning);
+    notices.checkQuiet();
+    notices.checkQuiet();
+    assert.equal(notes.length, answered ? 0 : 1);
+  }
+});

@@ -6,7 +6,7 @@ const path = require('node:path');
 const EventEmitter = require('node:events');
 const { PassThrough } = require('node:stream');
 const acp = require('../electron/providers/copilot-acp');
-const { Runner, normalizeQuestions } = require('../electron/runner');
+const { Runner, ASK_TOOL, normalizeQuestions } = require('../electron/runner');
 const { PendingDecisions } = require('../electron/pending-decisions');
 const { Draft } = require('../electron/draft');
 
@@ -54,13 +54,13 @@ test('THIRD REVIEW: property test on buildInput (random parts with unique marker
   assert.ok(mixed.note && /line endings/i.test(mixed.note), 'mixed line-ending swap must produce a visible note');
   assert.ok(mixed.hunks.length > 0);
 
-  // 7. Property test: 250 deterministic random combinations of parts with unique markers.
+  // 7. Property test: 300 deterministic random combinations of parts with unique markers.
   // If detail is true, EVERY marker from every part MUST be present in the forwarded display data.
   let seed = 0x12345678;
   const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
   const pick = arr => arr[Math.floor(rand() * arr.length)];
   const kinds = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'fetch', 'think', 'other', undefined, 'mystery'];
-  const GENERATED_CASES = 250;
+  const GENERATED_CASES = 300;
   for (let i = 0; i < GENERATED_CASES; i++) {
     const markers = [];
     const mk = label => { const m = `MK_${i}_${label}_${markers.length}`; markers.push(m); return m; };
@@ -109,10 +109,28 @@ test('THIRD REVIEW: property test on buildInput (random parts with unique marker
     else if (argChoice === 3) call.rawInput = { path: mk('epath'), newText: completeDiffText && rand() < 0.5 ? completeDiffText : mk('new') };
     else if (argChoice === 4) call.rawInput = { query: mk('q'), extra: rand() < 0.25 ? `${mk('big')}${'b'.repeat(13000)}` : mk('ex') };
     else if (argChoice === 5) call.rawInput = { from: mk('from'), to: mk('to') };
-    // argChoice === 6 -> no rawInput
+    // Exercise title-only input as well as absent input.
+    if (argChoice === 6 && i >= 250) call.rawInput = call.title;
 
     const built = acp.buildInput(call);
     if (built.hasDetail) {
+      const { input, locations, diffs } = built;
+      const present = value => typeof value === 'string' && !!value.trim();
+      const command = present(input?.command);
+      const path = present(input?.path) || locations?.some(l => present(l.path));
+      const target = path || present(input?.query) || present(input);
+      const change = diffs?.some(d => d.complete && d.hunks.length);
+      const action = {
+        read: target,
+        search: target,
+        fetch: target,
+        think: target,
+        edit: change || input?.newText,
+        delete: path || diffs?.some(d => present(d.path)),
+        move: (input?.from && input?.to) || locations?.length >= 2,
+        execute: command
+      };
+      assert.ok(Object.hasOwn(action, k) ? action[k] : command || change, `case ${i} (kind=${k}): no forwarded action`);
       const serialized = JSON.stringify({
         input: built.input,
         locations: built.locations,
@@ -554,7 +572,7 @@ test('FIX 2: runner refuses always and unsupported choices; sign-in never allows
   assert.equal(await denyOnly.decision, 'deny');
 });
 
-test('FIX 3: codex-server keeps reason in description and passes cwd separately', async () => {
+async function codexApprovals({ approve, question } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-codex-'));
   const script = path.join(dir, 'fake-codex.cjs');
   fs.writeFileSync(script, `#!/usr/bin/env node
@@ -567,8 +585,26 @@ rl.on('line', line => {
   else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 'thr-1' } } });
   else if (m.method === 'turn/start') {
     send({ id: m.id, result: { turn: { id: 'turn-1' } } });
+    if (process.env.ORIN_TEST_ORIGINS) {
+      send({ id: 102, method: 'item/commandExecution/requestApproval', params: { itemId: 'relative', command: 'ls', cwd: 'sub', origin: 'api' } });
+      return;
+    }
     send({ id: 99, method: 'item/commandExecution/requestApproval', params: { itemId: 'c1', command: 'ls', cwd: '/work/sub', reason: 'Need directory listing' } });
   } else if (m.id === 99) {
+    send({ method: 'item/started', params: { turnId: 'turn-1', item: { type: 'commandExecution', id: 'c2', command: 'x'.repeat(1000000), cwd: '/work/sub' } } });
+    send({ id: 100, method: 'item/commandExecution/requestApproval', params: { turnId: 'turn-1', itemId: 'c2' } });
+  } else if (m.id === 100) {
+    send({ method: 'item/completed', params: { turnId: 'turn-1', item: { type: 'commandExecution', id: 'c2', command: 'x'.repeat(1000000), exitCode: 0 } } });
+    send({ id: 101, method: 'item/commandExecution/requestApproval', params: { turnId: 'turn-1', itemId: 'c2' } });
+  } else if (m.id === 102) {
+    send({ method: 'item/started', params: { turnId: 'turn-1', item: { type: 'mcpToolCall', id: 'lookup', server: 'docs', tool: 'lookup' } } });
+    send({ id: 103, method: 'item/tool/requestUserInput', params: { turnId: 'turn-1', itemId: 'lookup', questions: [], origin: 'cli' } });
+  } else if (m.id === 103) {
+    send({ method: 'item/completed', params: { turnId: 'turn-1', item: { type: 'mcpToolCall', id: 'lookup', server: 'docs', tool: 'lookup' } } });
+    send({ id: 104, method: 'item/tool/requestUserInput', params: { turnId: 'turn-1', itemId: 'lookup', questions: [], origin: 'mcp' } });
+  } else if (m.id === 104) {
+    send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+  } else if (m.id === 101) {
     send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
   }
 });
@@ -576,24 +612,74 @@ rl.on('line', line => {
   fs.chmodSync(script, 0o755);
   try {
     const codex = require('../electron/providers/codex-server');
-    const seen = [];
+    const seen = [], draft = new Draft();
     const controller = new AbortController();
     await codex.run({
       executable: script,
-      env: process.env,
+      env: { ...process.env, ORIN_TEST_ORIGINS: question ? '1' : '' },
       cwd: dir,
       input: 'hi',
-      draft: new Draft(),
+      draft,
       signal: controller.signal,
       onSession: () => {},
-      approve: req => { seen.push(req); return { decision: Promise.resolve('deny'), cancel() {} }; }
+      approve: approve || (req => { seen.push(req); return { decision: Promise.resolve('deny'), cancel() {} }; }),
+      question
     });
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0].description, 'Need directory listing');
-    assert.equal(seen[0].cwd, '/work/sub');
+    return { seen, draft };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test('Codex approvals use the live item and forget it on completion', async () => {
+  const { seen } = await codexApprovals();
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0].description, 'Need directory listing');
+  assert.equal(seen[0].cwd, '/work/sub');
+  assert.equal(seen[1].input.length, 1000000);
+  assert.equal(seen[2].input, undefined);
+  assert.equal(seen[2].hasDetail, false);
+  assert.ok(seen[2].detailNote);
+});
+
+test('Codex bounds saved command input while preserving approval input', async () => {
+  const { seen, draft } = await codexApprovals();
+  assert.equal(seen[1].input, 'x'.repeat(1000000));
+  const input = draft.final().find(p => p.id === 'c2').input;
+  assert.ok(input.length < 13000, `draft retained ${input.length} characters`);
+  assert.match(input, /characters not shown/);
+});
+
+test('Pending origins come from main for approvals and questions, including Codex MCP items', async () => {
+  const thread = { id: 't1', connectionId: 'demo', worktree: '/work', mode: 'ask' };
+  const seen = [];
+  const store = { data: { workspaces: [] }, thread: () => thread };
+  const runner = new Runner({ store, send: (channel, value) => {
+    if (channel !== 'approval' && channel !== 'question') return;
+    const pending = runner.decisions.snapshot().find(request => request.id === value.id);
+    seen.push({ pending, live: value });
+    runner.answer(value.id, channel === 'approval' ? 'deny' : null);
+  } });
+  const draft = new Draft();
+  const connector = { qualified: 'docs_lookup', name: 'lookup', server: 'Docs', serverId: 'docs-1' };
+  const call = runner.toolCaller(thread.id, [ASK_TOOL, connector], draft);
+  await runner.ask(thread.id, { name: 'Read', origin: 'sign-in' }).decision;
+  await runner.question(thread.id, { questions: [], origin: 'mcp' }).decision;
+  await call('connector', connector.qualified, { origin: 'api' });
+  await call('api', ASK_TOOL.qualified, { origin: 'cli', questions: [{ question: 'Color?', options: ['Blue', 'Red'] }] });
+  await runner.connectorSignIn(thread.id, draft).signIn({ name: 'Docs', url: 'https://example.test' });
+  await codexApprovals({
+    approve: (request, source) => runner.ask(thread.id, request, source),
+    question: (request, source) => runner.question(thread.id, request, source)
+  });
+
+  const expected = ['cli', 'cli', 'mcp', 'api', 'sign-in', 'cli', 'mcp', 'cli'];
+  assert.deepEqual(seen.map(({ live }) => live.origin), expected);
+  assert.deepEqual(seen.map(({ pending }) => pending.origin), expected);
+  assert.equal(seen[5].live.callId, 'relative');
+  assert.equal(seen[5].live.cwd, undefined);
+  assert.equal(seen[5].live.cwdLabel, undefined);
+  assert.equal(seen[6].live.cwd, undefined);
 });
 
 test('FIX 4: normalizeQuestions adds visible ellipsis and dropped counts', () => {
@@ -717,12 +803,13 @@ async function acpTurn(steps, { grants = [], answer = 'deny', script: kinds, tru
   fs.writeFileSync(script, `#!/usr/bin/env node
 const readline = require('node:readline');
 const steps = require('./steps.json');
+const fs = require('node:fs');
 const out = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
 let prompt, n = 0;
 const next = () => {
   while (steps.length) {
     const step = steps.shift();
-    if (step.ask) return out({ id: 'p' + ++n, method: 'session/request_permission', params: { sessionId: 's', toolCall: step.ask, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'ever', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }] } });
+    if (step && Object.hasOwn(step, 'ask')) return out({ id: 'p' + ++n, method: 'session/request_permission', params: { sessionId: 's', toolCall: step.ask, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'ever', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }] } });
     out({ method: 'session/update', params: { sessionId: 's', update: step } });
   }
   out({ id: prompt, result: { stopReason: 'end_turn' } });
@@ -732,7 +819,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (m.method === 'initialize') out({ id: m.id, result: {} });
   else if (m.method === 'session/new') out({ id: m.id, result: { sessionId: 's' } });
   else if (m.method === 'session/prompt') { prompt = m.id; next(); }
-  else if (m.result?.outcome) next();
+  else if (m.result?.outcome) { fs.appendFileSync('outcomes.jsonl', JSON.stringify(m.result.outcome) + '\\n'); next(); }
 });
 `);
   fs.chmodSync(script, 0o755);
@@ -750,7 +837,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   try {
     await acp.run({ executable: script, env: process.env, cwd: dir, input: 'hi', draft, signal: new AbortController().signal, onSession: () => {},
       ...(kinds === 'auto' ? { answer: 'deny', trusted } : { approve }) });
-    return { asked, draft };
+    const outcomesFile = path.join(dir, 'outcomes.jsonl');
+    const outcomes = fs.existsSync(outcomesFile) ? fs.readFileSync(outcomesFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    return { asked, draft, outcomes };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -871,4 +960,94 @@ test('HIDDEN ACTION 3: non-string oldText or newText gives detail false and a no
   acp.apply(call({ kind: 'edit' }), draft, state);
   acp.apply({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed', content: [{ type: 'diff', path: 'a.js', newText: { a: 1 } }, { type: 'content', content: { text: { b: 2 } } }] }, draft, state);
   assert.ok(!draft.parts[0].output.includes('[object Object]'));
+});
+
+test('ACP detail requires valid forwarded command, path and target values', () => {
+  for (const fields of [
+    { kind: 'read', title: 'secret', rawInput: 'secret' },
+    { kind: 'execute', rawInput: { command: [null] } },
+    { kind: 'execute', rawInput: { cmd: ['ls', null] } },
+    { kind: 'execute', rawInput: { command: [' ', ''] } },
+    { kind: 'delete', rawInput: { paths: ['a', null] } },
+    { kind: 'move', locations: [{ path: 'a' }, { path: ' ' }] },
+    { kind: 'fetch', rawInput: { target: null } },
+    { kind: 'move', content: [{ type: 'diff', path: 'one', oldText: 'a', newText: 'b' }] },
+    { kind: 'delete', content: [{ type: 'diff', oldText: 'a', newText: '' }] },
+    { kind: 'execute', rawInput: { command: 'ls' }, rawOutput: 'unshown output' }
+  ]) {
+    const built = acp.buildInput(fields);
+    assert.equal(built.hasDetail, false, JSON.stringify(fields));
+    assert.ok(built.detailNote);
+  }
+  assert.equal(acp.buildInput({ kind: 'execute', rawInput: { command: ['ls', ''] } }).hasDetail, true);
+});
+
+test('Engineer deadlines settle late approvals and questions and refuse late grants', async () => {
+  let now = 99;
+  const thread = { id: 't1', connectionId: 'demo', allowedTools: ['demo::Granted'] };
+  const store = { data: { workspaces: [] }, thread: () => thread };
+  const decisions = new PendingDecisions({ now: () => now });
+  const runner = new Runner({ store, send: () => {}, decisions });
+  runner.planner = { deadline: () => 100 };
+  runner.automation = { decisionContext: () => ({ expiresAt: 200 }) };
+  const approval = runner.ask('t1', { name: 'Manual' });
+  const question = runner.question('t1', { questions: [{ id: 'q', question: 'Continue?' }] });
+  const [a, q] = decisions.snapshot();
+  assert.equal(a.endsAt, 100);
+  assert.equal(q.endsAt, 100);
+  now = 101;
+  assert.equal(runner.answer(a.id, 'allow'), false);
+  assert.equal(runner.answer(q.id, { q: ['yes'] }), false);
+  assert.equal(await approval.decision, 'deny');
+  assert.equal(await question.decision, null);
+  assert.equal(await runner.ask('t1', { name: 'Granted' }).decision, 'deny');
+  assert.deepEqual(decisions.history().map(r => r.outcome), ['expired', 'expired']);
+});
+
+test('A dangling relative symlink resolves its own subdirectory before dot-dot', async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-link-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, 'w');
+  const sub = path.join(base, 'outside', 'sub');
+  fs.mkdirSync(root);
+  fs.mkdirSync(sub, { recursive: true });
+  fs.symlinkSync(sub, path.join(root, 'sub'));
+  fs.symlinkSync('sub/../missing', path.join(root, 'link'));
+  fs.mkdirSync(path.join(root, 'missing'));
+  const thread = { id: 't1', workspaceId: 'w1', connectionId: 'demo' };
+  const store = { data: { workspaces: [{ id: 'w1', path: root }] }, thread: () => thread };
+  const runner = new Runner({ store, send: () => {} });
+  const request = runner.ask('t1', { name: 'Command', cwd: path.join(root, 'link') });
+  assert.equal(runner.decisions.snapshot()[0].cwdOutside, true);
+  request.cancel();
+  await request.decision;
+});
+
+test('ACP ignores null updates and denies null permission calls', async () => {
+  assert.doesNotThrow(() => acp.apply(null, new Draft()));
+  const { asked, draft, outcomes } = await acpTurn([null, { ask: null }, { ask: { toolCallId: 'valid', kind: 'read', rawInput: { path: 'a' } } }]);
+  assert.deepEqual(asked.map(({ request }) => request.callId), ['valid']);
+  assert.equal(draft.parts.length, 1);
+  assert.deepEqual(outcomes[0], { outcome: 'selected', optionId: 'no' });
+});
+
+test('ACP caps tool calls and reports overflow once', async () => {
+  const steps = Array.from({ length: 2002 }, (_, i) => call({ kind: 'read' }, `call-${i}`));
+  const { asked, draft, outcomes } = await acpTurn([...steps, { ask: { toolCallId: 'overflow-a' } },
+    { ask: { toolCallId: 'overflow-b' } }, { ask: { toolCallId: 'call-0' } }]);
+  assert.equal(draft.parts.filter(p => p.type === 'tool' && p.status !== 'error').length, 2000);
+  assert.equal(draft.parts.filter(p => p.status === 'error' && /tool call limit/i.test(p.name)).length, 1);
+  assert.deepEqual(asked.map(({ request }) => request.callId), ['call-0']);
+  assert.deepEqual(outcomes.slice(0, 2), Array(2).fill({ outcome: 'selected', optionId: 'no' }));
+});
+
+test('ACP diff rejects oversized input and counts time spent before alignment', () => {
+  const text = 'line\n'.repeat(150000);
+  const oversized = acp.diffHunks(text, text);
+  assert.equal(oversized.complete, false);
+  assert.match(oversized.note, /too large/);
+  let calls = 0;
+  const delayed = acp.diffHunks('same', 'same', { now: () => calls++ ? 51 : 0 });
+  assert.equal(delayed.complete, false);
+  assert.match(delayed.note, /time limit/);
 });

@@ -1,4 +1,5 @@
 const { spawn } = require('node:child_process');
+const { draftInput } = require('../draft');
 
 // Copilot "Ask first" runs `copilot --acp`: Agent Client Protocol, JSON-RPC lines on stdio. With allow_all off,
 // Copilot asks before tools, paths, and URLs with session/request_permission. Session ids are the same as `--session-id`.
@@ -26,28 +27,42 @@ function nameIsCertain(entry = {}, request = {}) {
   return !differ('title') && typeof title === 'string' && !!title && title.length <= MAX_PATH && title !== 'Tool' && !Object.values(KINDS).includes(title);
 }
 
-// The draft and the saved thread hold a bounded copy of the arguments. Short fields such as a path stay readable.
-function draftInput(value) {
-  const size = v => (typeof v === 'string' ? v.length : JSON.stringify(v)?.length ?? 0);
-  if (size(value) <= MAX_JSON) return value;
-  if (typeof value === 'object' && !Array.isArray(value)) {
-    const short = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' ? clipText(v, 1000).text : v]));
-    if (size(short) <= MAX_JSON) return short;
+const MAX_CALLS = 2000;
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const validCallId = id => id === undefined || (typeof id === 'string' && id.length > 0);
+
+// An agent can reuse a toolCallId. Keep a per-turn counter and reserve every generated id.
+function newPartId(state, id) {
+  state.partIds ||= new Map();
+  const used = state.partIds;
+  let partId = id;
+  if (used.has(id)) {
+    let n = used.get(id);
+    do { partId = `${id}#${n++}`; } while (used.has(partId));
+    used.set(id, n);
   }
-  return clipText(typeof value === 'string' ? value : JSON.stringify(value), MAX_JSON).text;
+  used.set(partId, 2);
+  return partId;
 }
 
-// An agent can use a toolCallId again. Each call gets its own draft part, so an earlier call stays in the thread.
-function newPartId(draft, id) {
-  const used = new Set(draft.parts.filter(p => p.type === 'tool').map(p => p.id));
-  let partId = id;
-  for (let n = 2; used.has(partId); n++) partId = `${id}#${n}`;
-  return partId;
+function newCard(state, draft, id) {
+  if (state.callCount === MAX_CALLS) {
+    if (!state.limitReported) {
+      state.limitReported = true;
+      const partId = newPartId(state, 'acp-tool-call-limit');
+      draft.tool({ id: partId, name: 'ACP tool call limit reached' });
+      draft.toolResult(partId, { isError: true, output: `Only ${MAX_CALLS} tool calls can be kept per turn. New calls are denied.` });
+    }
+    return null;
+  }
+  state.callCount = (state.callCount || 0) + 1;
+  return { partId: newPartId(state, id ?? 'acp-tool'), open: true };
 }
 
 // Applies one session/update to the draft. Copilot sends notices ("Info: …") as whole message chunks with no
 // marker, so each notice gets its own paragraph; state.notice is true while the last text was a notice.
 function apply(update, draft, state = {}) {
+  if (!isRecord(update)) return;
   const kind = update.sessionUpdate;
   if (kind === 'agent_message_chunk' && update.content?.type === 'text') {
     const text = update.content.text, notice = /^Info: /.test(text), gap = draft.last('text')?.text && (notice || state.notice) ? '\n\n' : '';
@@ -58,51 +73,66 @@ function apply(update, draft, state = {}) {
   else if (kind === 'usage_update' && update.used > 0) draft.usage = { used: update.used, window: update.size || null };
   else if (kind === 'tool_call' || kind === 'tool_call_update') {
     const id = update.toolCallId, starts = kind === 'tool_call';
+    if (!validCallId(id) || (!starts && id === undefined)) return;
     const done = update.status === 'completed' || update.status === 'failed';
     // toolCalls holds the fields of a call that still runs; cards maps a toolCallId to its latest draft part.
     state.toolCalls ||= new Map();
     state.cards ||= new Map();
     let card = state.cards.get(id);
     const { sessionUpdate: _su, ...fields } = update;
-    if (id === undefined) {
-      if (starts) draft.tool({ id, name: toolName(update), input: draftInput(update.rawInput ?? update.title) });
-    } else if (starts) {
-      // A permission request can arrive before its tool_call. Both are one card.
-      const asked = card?.open && card.askedOnly ? draft.parts.find(p => p.type === 'tool' && p.id === card.partId) : null;
-      card = { partId: asked ? card.partId : newPartId(draft, id), open: true };
-      if (asked) asked.name = toolName(update);
+    if (starts) {
+      const asked = card?.open && card.askedOnly;
+      if (!asked) {
+        const next = newCard(state, draft, id);
+        if (!next) {
+          if (card) card.overflow = true;
+          return;
+        }
+        card = next;
+      }
+      card.askedOnly = false;
       draft.tool({ id: card.partId, name: toolName(update), input: draftInput(update.rawInput ?? update.title) });
-      state.cards.set(id, card);
-      state.toolCalls.set(id, fields);
-    } else if (!card || card.open) {
+      if (asked) {
+        const part = draft.parts.find(p => p.type === 'tool' && p.id === card.partId);
+        part.name = toolName(update);
+      }
+      if (id !== undefined) {
+        state.cards.set(id, card);
+        state.toolCalls.set(id, fields);
+      }
+    } else {
+      if (card && (!card.open || card.overflow)) return;
+      if (!card) {
+        card = newCard(state, draft, id);
+        if (!card) return;
+        state.cards.set(id, card);
+      }
       state.toolCalls.set(id, mergeToolCall(state.toolCalls.get(id), fields));
-      const partId = card?.partId ?? id;
-      if (update.rawInput !== undefined && draft.parts.some(p => p.type === 'tool' && p.id === partId)) draft.tool({ id: partId, input: draftInput(update.rawInput) });
+      if (update.rawInput !== undefined && draft.parts.some(p => p.type === 'tool' && p.id === card.partId)) {
+        draft.tool({ id: card.partId, input: draftInput(update.rawInput) });
+      }
     }
     if (done) {
-      const partId = card?.partId ?? id;
-      if (id !== undefined) {
-        state.toolCalls.delete(id);
-        state.cards.set(id, { partId, open: false });
-      }
-      if (draft.parts.find(p => p.type === 'tool' && p.id === partId)?.status === 'denied') return;
-      draft.toolResult(partId, { output: contentText(update.content) || asText(update.rawOutput), isError: update.status === 'failed' });
+      state.toolCalls.delete(id);
+      card.open = false;
+      if (draft.parts.find(p => p.type === 'tool' && p.id === card.partId)?.status === 'denied') return;
+      draft.toolResult(card.partId, { output: contentText(update.content) || asText(update.rawOutput), isError: update.status === 'failed' });
     }
   }
 }
 
 const MAX_TEXT = 8000;
-const MAX_JSON = 12000;
 const MAX_ARGS = 200000;
 const MAX_PATH = 500;
 const MAX_LOCATIONS = 40;
 const MAX_DIFFS = 10;
 const MAX_DIFF_BYTES = 16000;
+const MAX_DIFF_INPUT = 64000;
 const MAX_DIFF_LINES = 400;
 const MAX_DIFF_MS = 50;
 const MAX_DIFF_CELLS = 250000;
 const KNOWN_OPTION_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'reject_always']);
-const KNOWN_TOOL_CALL_KEYS = new Set(['toolCallId', 'title', 'kind', 'status', 'rawInput', 'content', 'locations', 'rawOutput']);
+const KNOWN_TOOL_CALL_KEYS = new Set(['toolCallId', 'title', 'kind', 'status', 'rawInput', 'content', 'locations']);
 const READ_TARGET_KINDS = new Set(['read', 'search', 'think', 'fetch']);
 const NEW_CONTENT_KEYS = ['newText', 'new_string', 'content', 'patch', 'diff', 'text', 'replacement', 'edits', 'changes'];
 const BINARY_NOTE = 'Binary file, content not shown';
@@ -183,21 +213,29 @@ function splitLines(text) {
 }
 
 // Computes unified diff hunks with context lines and 1-based line numbers under strict time and size bounds.
-function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, maxLines = MAX_DIFF_LINES, maxMs = MAX_DIFF_MS, maxCells = MAX_DIFF_CELLS, now = Date.now } = {}) {
+function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, maxLines = MAX_DIFF_LINES, maxMs = MAX_DIFF_MS, maxCells = MAX_DIFF_CELLS, now = () => performance.now() } = {}) {
+  const started = now();
+  const tooSlow = () => now() - started >= maxMs;
+  const timedOut = { hunks: [], complete: false, note: 'Diff calculation exceeded the time limit.' };
+  if ((oldText?.length || 0) + (newText?.length || 0) > MAX_DIFF_INPUT) {
+    return { hunks: [], complete: false, note: 'The change is too large to show completely.' };
+  }
   if (isBinaryText(oldText) || isBinaryText(newText)) {
     return { hunks: [], complete: false, note: BINARY_NOTE };
   }
-  const started = now();
+  if (oldText === newText) return tooSlow() ? timedOut : { hunks: [], complete: true, note: null };
   const metaNotes = lineEndingNotes(oldText, newText);
   const metaNote = metaNotes.length ? metaNotes.join('; ') : null;
   const a = oldText === undefined ? [] : splitLines(oldText);
   const b = newText === undefined ? [] : splitLines(newText);
+  if (tooSlow()) return timedOut;
   let prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
   let suffix = 0;
   while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
   const aMid = a.slice(prefix, a.length - suffix);
   const bMid = b.slice(prefix, b.length - suffix);
+  if (tooSlow()) return timedOut;
   if (!aMid.length && !bMid.length) {
     if (metaNote) return { hunks: [`\\ ${metaNote}`], complete: true, note: metaNote };
     return { hunks: [], complete: true, note: null };
@@ -210,9 +248,7 @@ function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, m
     const width = n + 1;
     const dp = new Int32Array((m + 1) * width);
     for (let i = m - 1; i >= 0; i--) {
-      if ((i & 31) === 0 && now() - started > maxMs) {
-        return { hunks: [], complete: false, note: 'Diff calculation exceeded the time limit.' };
-      }
+      if ((i & 31) === 0 && tooSlow()) return timedOut;
       const row = i * width;
       const next = (i + 1) * width;
       for (let j = n - 1; j >= 0; j--) {
@@ -241,9 +277,11 @@ function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, m
         hunks.push(entry);
         bytes += size;
       }
-      return { hunks, complete: false, note: 'The change is too large to show completely.' };
+      return tooSlow() ? timedOut : { hunks, complete: false, note: 'The change is too large to show completely.' };
     }
   }
+
+  if (tooSlow()) return timedOut;
 
   // Group changed indices into unified hunks with context lines.
   const changed = [];
@@ -273,6 +311,7 @@ function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, m
   };
 
   for (const [rStart, rEnd] of ranges) {
+    if (tooSlow()) return timedOut;
     // Include outer file context before/after the middle region when adjacent.
     const preStart = rStart === 0 ? Math.max(0, prefix - context) : prefix + rStart;
     const preCount = rStart === 0 ? prefix - preStart : 0;
@@ -301,25 +340,19 @@ function diffHunks(oldText, newText, { context = 3, maxBytes = MAX_DIFF_BYTES, m
     }
   }
   if (metaNote && complete) pushLine(`\\ ${metaNote}`);
-  return { hunks, complete, note: note || metaNote };
+  return tooSlow() ? timedOut : { hunks, complete, note: note || metaNote };
 }
 
 function boundPath(value) {
   return clipText(String(value ?? ''), MAX_PATH);
 }
 
-function hasCommand(raw, title) {
-  if (typeof raw === 'string') {
-    const t = raw.trim();
-    return !!t && !(typeof title === 'string' && t === title.trim());
-  }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  for (const key of ['command', 'cmd']) {
-    const v = raw[key];
-    if (typeof v === 'string' && v.trim()) return true;
-    if (Array.isArray(v) && v.length > 0) return true;
-  }
-  return false;
+const nonEmptyText = value => typeof value === 'string' && !!value.trim();
+const textList = value => Array.isArray(value) && value.every(item => typeof item === 'string') && value.some(nonEmptyText);
+
+function hasCommand(input) {
+  if (nonEmptyText(input)) return true;
+  return isRecord(input) && ['command', 'cmd'].some(key => nonEmptyText(input[key]) || textList(input[key]));
 }
 
 function hasNewContent(raw) {
@@ -345,13 +378,13 @@ function isMeaningfulInput(value, title) {
 
 function hasNonEmptyString(obj, keys) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-  return keys.some(k => typeof obj[k] === 'string' && obj[k].trim().length > 0);
+  return keys.some(k => nonEmptyText(obj[k]));
 }
 
 function hasPathArg(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   if (hasNonEmptyString(raw, ['path', 'file_path', 'file', 'filePath', 'target'])) return true;
-  return Array.isArray(raw.paths) && raw.paths.some(p => typeof p === 'string' && p.trim().length > 0);
+  return textList(raw.paths);
 }
 
 function hasMovePaths(raw, locations) {
@@ -415,7 +448,7 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
       fail('locations invalid', 'Unrecognized locations format.');
     } else if (toolCall.locations.length) {
       locations = toolCall.locations.slice(0, MAX_LOCATIONS).map(l => {
-        if (!l || typeof l !== 'object' || typeof l.path !== 'string' || !l.path) {
+        if (!l || typeof l !== 'object' || !nonEmptyText(l.path)) {
           fail('location invalid', 'A file location was missing its path.');
           return { path: '' };
         }
@@ -504,6 +537,9 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
   // 3. rawInput: forwarded whole up to MAX_ARGS characters. The card hides long content behind Review.
   let input;
   const hasRaw = isMeaningfulInput(raw, toolCall.title);
+  if (!hasRaw && raw != null && raw !== toolCall.title) {
+    fail(null, 'The arguments could not be shown completely.');
+  }
   if (hasRaw) {
     if (typeof raw === 'string' && isBinaryText(raw)) {
       fail('binary file', BINARY_NOTE);
@@ -524,18 +560,18 @@ function buildInput(toolCall = {}, shownRawInput, diffOptions = {}) {
   // (b) What is forwarded states an action for this kind. Default false.
   let statesAction = false;
   if (kind === 'edit') {
-    statesAction = hasCompleteDiff || hasNewContent(raw, kind);
+    statesAction = hasCompleteDiff || hasNewContent(input);
   } else if (kind === 'delete') {
-    statesAction = hasCompleteDiff || hasPathArg(raw) || (Array.isArray(locations) && locations.length > 0);
+    statesAction = hasPathArg(input) || !!locations?.length || !!diffs?.some(d => nonEmptyText(d.path));
   } else if (kind === 'move') {
-    statesAction = hasCompleteDiff || hasMovePaths(raw, locations);
+    statesAction = hasMovePaths(input, locations);
   } else if (kind === 'execute') {
-    statesAction = hasCommand(raw, toolCall.title);
+    statesAction = hasCommand(input);
   } else if (READ_TARGET_KINDS.has(kind)) {
-    statesAction = hasTarget(raw, locations);
+    statesAction = hasTarget(input, locations);
   } else {
     // Missing or unknown kind: only a command or a complete diff states an action.
-    statesAction = hasCommand(raw, toolCall.title) || hasCompleteDiff;
+    statesAction = hasCommand(input) || hasCompleteDiff;
   }
 
   const truncated = notes.length ? `… (${[...new Set(notes)].join('; ')})` : undefined;
@@ -635,8 +671,9 @@ function connect(child, { name, onRequest, onUpdate, detail = () => '' } = {}) {
     if (!line.trim()) return;
     let message;
     try { message = JSON.parse(line); } catch { return; }
+    if (!isRecord(message)) return;
     if (message.method && message.id !== undefined) onRequest?.(message);
-    else if (message.method === 'session/update') onUpdate?.(message.params?.update || {});
+    else if (message.method === 'session/update') onUpdate?.(message.params?.update);
     else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
@@ -683,18 +720,23 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
   // A permission request waits for the user; anything else gets an error so the turn does not hang.
   const serve = message => {
     if (message.method !== 'session/request_permission' || !(approve || answer)) { write({ id: message.id, error: { code: -32601, message: `Orchestaff does not handle ${message.method}.` } }); return; }
-    const { toolCall = {}, options = [] } = message.params || {};
+    const { toolCall, options = [] } = message.params || {};
+    const deny = () => write({ id: message.id, result: { outcome: choose(options, 'deny') } });
+    if (!isRecord(toolCall) || !validCallId(toolCall.toolCallId)) return deny();
     const id = toolCall.toolCallId;
-    const entry = id === undefined ? undefined : state.toolCalls?.get(id);
+    state.cards ||= new Map();
+    let card = state.cards.get(id);
+    if (card?.overflow || card?.pending) return deny();
+    if (!card?.open) {
+      card = newCard(state, draft, id);
+      if (!card) return deny();
+      card.askedOnly = true;
+      if (id !== undefined) state.cards.set(id, card);
+    }
+    const entry = state.toolCalls?.get(id);
     const mergedCall = mergeToolCall(entry, toolCall);
     const tool = toolName(mergedCall);
     const certain = nameIsCertain(entry, toolCall);
-    state.cards ||= new Map();
-    let card = state.cards.get(id);
-    if (!card?.open) {
-      card = { partId: id === undefined ? id : newPartId(draft, id), open: true, askedOnly: true };
-      if (id !== undefined) state.cards.set(id, card);
-    }
     const callId = card.partId;
     const built = buildInput(mergedCall);
     const optInfo = inspectOptions(options);
@@ -723,8 +765,10 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
         })
       : { decision: Promise.resolve(certain && trusted(tool, toolCall) ? 'allow' : answer), auto: true, cancel() {} };
     const { decision, cancel, auto = false } = req;
+    card.pending = true;
     asking.set(message.id, cancel);
     decision.then(choice => {
+      card.pending = false;
       asking.delete(message.id);
       const outcome = choose(options, choice, { automatic: auto });
       draft.setStatus(callId, choice === 'deny' || outcome.outcome === 'cancelled' ? 'denied' : 'running');
@@ -763,6 +807,7 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     signal.removeEventListener('abort', stop);
     state.toolCalls?.clear();
     state.cards?.clear();
+    state.partIds?.clear();
     child.kill('SIGTERM');
     await exited;
     if (signal.aborted) return { stopped: true };

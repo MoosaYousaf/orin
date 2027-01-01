@@ -87,8 +87,7 @@ class RequestNotices {
     Object.assign(this, { attention, isFocused, enabled, quietHours, now, groupMs });
     this.waiting = new Map(); // requestId -> { id, kind, threadId, owner, at }
     this.group = null; // { ids: Set<string>, firstAt: number, visible: boolean }
-    this.wasQuiet = this.isQuiet();
-    this.quietPending = false;
+    this.quietPending = new Set();
   }
 
   isQuiet(at = this.now()) {
@@ -101,17 +100,13 @@ class RequestNotices {
 
   clear() {
     this.group = null;
-    this.quietPending = false;
-    this.wasQuiet = this.isQuiet();
   }
 
   onRequest(kind, request) {
     if (!request?.id || !request?.threadId) return false;
     const at = this.now();
     const quiet = this.isQuiet(at);
-    const wasQuiet = this.wasQuiet;
-    this.wasQuiet = quiet;
-    if (this.isFocused() || !this.enabled()) return false;
+    if (!this.enabled() || (!quiet && this.isFocused())) return false;
     const entry = {
       id: request.id,
       kind: kind === 'question' ? 'question' : 'approval',
@@ -122,12 +117,12 @@ class RequestNotices {
     this.waiting.set(entry.id, entry);
     const badgeKey = `req:${entry.id}`;
     if (quiet) {
-      this.quietPending = true;
+      this.quietPending.add(entry.id);
       this.attention.notify({ threadId: entry.threadId, key: badgeKey, title: 'Orchestaff', body: '', urgent: true });
       return false;
     }
-    const carryQuiet = this.quietPending || (wasQuiet && this.waiting.size > 1);
-    this.quietPending = false;
+    const carryQuiet = this.quietPending.size > 0;
+    this.quietPending.clear();
     const canJoin = this.group && ((at - this.group.firstAt) < this.groupMs || this.group.visible);
     if (canJoin) {
       if (carryQuiet) for (const id of this.waiting.keys()) this.group.ids.add(id);
@@ -142,6 +137,7 @@ class RequestNotices {
   onDone(id) {
     if (!id) return;
     this.waiting.delete(id);
+    this.quietPending.delete(id);
     this.attention.unbadge?.(`req:${id}`);
     if (!this.group || !this.group.ids.delete(id)) return;
     if (this.group.ids.size === 0) {
@@ -161,19 +157,9 @@ class RequestNotices {
 
   checkQuiet() {
     const at = this.now();
-    const quiet = this.isQuiet(at);
-    const ended = this.wasQuiet && !quiet;
-    this.wasQuiet = quiet;
-    if (!ended) return false;
-    if (!this.quietPending || this.waiting.size === 0) {
-      this.quietPending = false;
-      return false;
-    }
-    if (this.isFocused() || !this.enabled()) {
-      this.quietPending = false;
-      return false;
-    }
-    this.quietPending = false;
+    if (this.isQuiet(at) || !this.quietPending.size || this.isFocused()) return false;
+    this.quietPending.clear();
+    if (!this.enabled()) return false;
     const ids = new Set(this.waiting.keys());
     const first = this.waiting.get([...ids][0]);
     this.group = { ids, firstAt: at, visible: true };
