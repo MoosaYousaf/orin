@@ -194,14 +194,13 @@ export function scanRequestMetadata(request, owner = null) {
 // Render objects as readable key/value lines without escaped \n sequences.
 function formatValueLines(value, indent = '') {
   if (typeof value === 'string') {
-    const lines = value.replace(/\r\n/g, '\n').split('\n');
-    return lines.length > 1 ? `\n${lines.map(l => `${indent}  ${l}`).join('\n')}` : value;
+    return value.includes('\n') ? `\n${indent}  ${value}` : value;
   }
   if (value === null || value === undefined) return String(value);
   if (typeof value !== 'object') return String(value);
   if (Array.isArray(value)) {
     if (!value.length) return '[]';
-    return '\n' + value.map(item => `${indent}  - ${formatValueLines(item, indent + '  ').trimStart()}`).join('\n');
+    return '\n' + value.map(item => `${indent}  - ${typeof item === 'string' ? formatValueLines(item, indent + '  ') : formatValueLines(item, indent + '  ').trimStart()}`).join('\n');
   }
   const entries = Object.entries(value);
   if (!entries.length) return '{}';
@@ -227,8 +226,9 @@ export function extractContent(request) {
     const keys = Object.keys(input);
     if (!keys.length) return { text: '', label: '', reason: baseReason };
     if (typeof input.command === 'string') {
-      const restKeys = keys.filter(k => k !== 'command' && k !== 'description');
-      const inputReason = typeof input.description === 'string' ? input.description : '';
+      const hasTextReason = typeof input.description === 'string';
+      const restKeys = keys.filter(k => k !== 'command' && (k !== 'description' || !hasTextReason));
+      const inputReason = hasTextReason ? input.description : '';
       const combinedReason = baseReason && inputReason && baseReason !== inputReason
         ? `${baseReason}\n${inputReason}`
         : baseReason || inputReason;

@@ -572,17 +572,19 @@ test('FIX 2: runner refuses always and unsupported choices; sign-in never allows
   assert.equal(await denyOnly.decision, 'deny');
 });
 
-async function codexApprovals({ approve, question } = {}) {
+async function codexApprovals({ approve, question, scenario } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-codex-'));
   const script = path.join(dir, 'fake-codex.cjs');
   fs.writeFileSync(script, `#!/usr/bin/env node
 const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin });
-const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+if (${!!scenario}) setTimeout(() => process.exit(1), 5000).unref();
+const send = (...messages) => process.stdout.write(messages.map(msg => JSON.stringify(msg) + '\\n').join(''));
 rl.on('line', line => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') send({ id: m.id, result: {} });
   else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 'thr-1' } } });
+  else if (${scenario ? 'true' : 'false'}) (${scenario || '() => {}'})(m, send);
   else if (m.method === 'turn/start') {
     send({ id: m.id, result: { turn: { id: 'turn-1' } } });
     if (process.env.ORIN_TEST_ORIGINS) {
@@ -1050,4 +1052,135 @@ test('ACP diff rejects oversized input and counts time spent before alignment', 
   const delayed = acp.diffHunks('same', 'same', { now: () => calls++ ? 51 : 0 });
   assert.equal(delayed.complete, false);
   assert.match(delayed.note, /time limit/);
+});
+
+test('ACP edits require content in every element', () => {
+  for (const edits of [[null], [{}], [{ bogus: 'value' }], [' '], ['apply', null], [{ newText: null }]]) {
+    assert.equal(acp.buildInput({ kind: 'edit', rawInput: { edits } }).hasDetail, false, JSON.stringify(edits));
+  }
+  for (const edits of [['apply'], [{ newText: 'next', oldText: 'before' }], ['apply', { diff: '+next' }]]) {
+    assert.equal(acp.buildInput({ kind: 'edit', rawInput: { edits } }).hasDetail, true, JSON.stringify(edits));
+  }
+});
+
+test('ACP admits new calls after completion and reuses evicted ids on fresh cards', async () => {
+  const state = {}, draft = new Draft();
+  const steps = [];
+  for (let i = 0; i <= 2000; i++) {
+    const id = `long-${i}`;
+    steps.push(call({ kind: 'read' }, id), { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' });
+  }
+  for (const step of steps) acp.apply(step, draft, state);
+  assert.equal(draft.parts.find(p => p.id === 'long-2000')?.status, 'done');
+  assert.equal(state.cards.size, 2000);
+  assert.equal(state.cards.has('long-0'), false);
+  assert.equal(state.toolCalls.size, 0);
+  const late = { sessionUpdate: 'tool_call_update', toolCallId: 'long-0', kind: 'execute', rawInput: { command: 'old' } };
+  acp.apply(late, draft, state);
+  assert.equal(state.toolCalls.has('long-0'), false);
+  const { asked, outcomes, draft: saved } = await acpTurn([...steps, late, call({ kind: 'execute', rawInput: { command: 'ls' } }, 'long-0'),
+    { ask: { toolCallId: 'long-0' } }], { answer: 'allow' });
+  assert.deepEqual(asked.map(({ request }) => request.callId), ['long-0#2']);
+  assert.deepEqual(outcomes, [{ outcome: 'selected', optionId: 'yes' }]);
+  assert.equal(saved.parts.find(p => p.id === 'long-0').status, 'done');
+});
+
+test('pending decisions rearm a far deadline and expire exactly once', async t => {
+  let now = 1000;
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    timers.push({ callback, delay });
+    return {};
+  });
+  const decisions = new PendingDecisions({ now: () => now });
+  const expiresAt = now + 30 * 24 * 60 * 60 * 1000;
+  const approval = decisions.open({ kind: 'approval', fallback: 'deny', expiresAt });
+  const first = timers.shift();
+  assert.ok(first.delay > 0 && first.delay <= 2147483647, `timer requested ${first.delay} ms`);
+  now += first.delay;
+  first.callback();
+  assert.equal(decisions.snapshot().length, 1);
+  const next = timers.shift();
+  assert.ok(next.delay > 0 && next.delay <= 2147483647);
+  now = expiresAt;
+  next.callback();
+  assert.equal(await approval.decision, 'deny');
+  assert.equal(decisions.resolve(approval.id, 'allow'), false);
+});
+
+test('Codex approval evidence must belong to the running turn', async () => {
+  const { seen } = await codexApprovals({ scenario: (message, send) => {
+    const current = 'turn-1';
+    const started = (id, turnId) => send({ method: 'item/started', params: { turnId, item: { id, type: 'commandExecution', command: id } } });
+    const ask = (id, itemId, turnId) => send({ id, method: 'item/commandExecution/requestApproval', params: { itemId, turnId } });
+    if (message.method === 'turn/start') {
+      send({ id: message.id, result: { turn: { id: current } } });
+      started('old', 'turn-0');
+      started('current-without-turn');
+      started('current-with-turn', current);
+      send({ method: 'item/completed', params: { turnId: 'turn-0', item: { id: 'current-with-turn', type: 'commandExecution' } } });
+      ask(101, 'old', 'turn-0');
+    } else if (message.id === 101) ask(102, 'current-without-turn', current);
+    else if (message.id === 102) ask(103, 'current-with-turn');
+    else if (message.id === 103) {
+      send({ method: 'turn/completed', params: { turn: { id: current, status: 'completed' } } },
+        { id: 104, method: 'item/commandExecution/requestApproval', params: { itemId: 'current-with-turn', turnId: current } });
+    }
+  } });
+  assert.deepEqual(seen.map(({ input }) => input), [undefined, 'current-without-turn', 'current-with-turn', undefined]);
+});
+
+test('Codex skips malformed questions with the default answer', async () => {
+  let asked = 0;
+  await codexApprovals({
+    question: () => { asked++; return { decision: Promise.resolve(null), cancel() {} }; },
+    scenario: (message, send) => {
+      if (message.method === 'turn/start') {
+        send({ id: message.id, result: { turn: { id: 'turn-1' } } });
+        send({ id: 101, method: 'item/tool/requestUserInput', params: { itemId: 'q', questions: [null] } });
+      } else if (message.id === 101) {
+        const skipped = JSON.stringify(message.result) === '{"answers":{}}';
+        send({ method: 'turn/completed', params: { turn: { status: skipped ? 'completed' : 'failed' } } });
+      }
+    }
+  });
+  assert.equal(asked, 0);
+});
+
+test('Codex bounds unfinished evidence and frees a slot on completion', async () => {
+  const { seen } = await codexApprovals({ scenario: (message, send) => {
+    const turnId = 'turn-1';
+    const item = i => ({ id: `c-${i}`, type: 'commandExecution', command: `command ${i}` });
+    const notify = (method, i) => send({ method, params: { turnId, item: item(i) } });
+    const ask = (id, i) => send({ id, method: 'item/commandExecution/requestApproval', params: { itemId: item(i).id, turnId } });
+    if (message.method === 'turn/start') {
+      send({ id: message.id, result: { turn: { id: turnId } } });
+      for (let i = 0; i <= 2000; i++) notify('item/started', i);
+      ask(101, 2000);
+    } else if (message.id === 101) {
+      notify('item/completed', 0);
+      notify('item/started', 2001);
+      ask(102, 2001);
+    } else if (message.id === 102) send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+  } });
+  assert.deepEqual(seen.map(({ input }) => input), [undefined, 'command 2001']);
+});
+
+test('Codex forwards the full file change to the approval card', async () => {
+  const { seen, draft } = await codexApprovals({ scenario: (message, send) => {
+    const item = { id: 'edit', type: 'fileChange', changes: [{ path: 'report.md', kind: 'update', diff: 'x'.repeat(13000) }] };
+    if (message.method === 'turn/start') {
+      send({ id: message.id, result: { turn: { id: 'turn-1' } } });
+      send({ method: 'item/started', params: { item } });
+      send({ id: 101, method: 'item/fileChange/requestApproval', params: { itemId: item.id } });
+    } else if (message.id === 101) {
+      send({ method: 'item/completed', params: { item: { ...item, status: 'completed' } } });
+      send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+    }
+  } });
+  assert.equal(seen[0].hasDetail, true);
+  assert.equal(seen[0].input[0].diff, 'x'.repeat(13000));
+  const [change] = draft.final()[0].input;
+  assert.equal(change.path, 'report.md');
+  assert.match(change.diff, /…/);
 });

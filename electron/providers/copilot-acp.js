@@ -1,5 +1,4 @@
 const { spawn } = require('node:child_process');
-const { draftInput } = require('../draft');
 
 // Copilot "Ask first" runs `copilot --acp`: Agent Client Protocol, JSON-RPC lines on stdio. With allow_all off,
 // Copilot asks before tools, paths, and URLs with session/request_permission. Session ids are the same as `--session-id`.
@@ -31,32 +30,31 @@ const MAX_CALLS = 2000;
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validCallId = id => id === undefined || (typeof id === 'string' && id.length > 0);
 
-// An agent can reuse a toolCallId. Keep a per-turn counter and reserve every generated id.
-function newPartId(state, id) {
-  state.partIds ||= new Map();
-  const used = state.partIds;
+// Reserve IDs for running calls, including updates that have not created a draft part yet.
+function newPartId(state, draft, id) {
+  state.partIds ||= new Set();
   let partId = id;
-  if (used.has(id)) {
-    let n = used.get(id);
-    do { partId = `${id}#${n++}`; } while (used.has(partId));
-    used.set(id, n);
-  }
-  used.set(partId, 2);
+  for (let n = 2; state.partIds.has(partId) || draft.toolPart(partId); n++) partId = `${id}#${n}`;
+  state.partIds.add(partId);
   return partId;
 }
 
-function newCard(state, draft, id) {
-  if (state.callCount === MAX_CALLS) {
+function newCard(state, draft, id, replaces) {
+  if (state.callCount === MAX_CALLS && !replaces?.open) {
     if (!state.limitReported) {
       state.limitReported = true;
-      const partId = newPartId(state, 'acp-tool-call-limit');
+      const partId = newPartId(state, draft, 'acp-tool-call-limit');
       draft.tool({ id: partId, name: 'ACP tool call limit reached' });
-      draft.toolResult(partId, { isError: true, output: `Only ${MAX_CALLS} tool calls can be kept per turn. New calls are denied.` });
+      draft.toolResult(partId, { isError: true, output: `Only ${MAX_CALLS} unfinished tool calls can be kept. New calls are denied.` });
+      state.partIds.delete(partId);
     }
     return null;
   }
-  state.callCount = (state.callCount || 0) + 1;
-  return { partId: newPartId(state, id ?? 'acp-tool'), open: true };
+  if (!replaces?.open) state.callCount = (state.callCount || 0) + 1;
+  const partId = newPartId(state, draft, id ?? 'acp-tool');
+  if (replaces?.open) state.partIds.delete(replaces.partId);
+  state.completed?.delete(id);
+  return { partId, open: true };
 }
 
 // Applies one session/update to the draft. Copilot sends notices ("Info: …") as whole message chunks with no
@@ -83,17 +81,13 @@ function apply(update, draft, state = {}) {
     if (starts) {
       const asked = card?.open && card.askedOnly;
       if (!asked) {
-        const next = newCard(state, draft, id);
-        if (!next) {
-          if (card) card.overflow = true;
-          return;
-        }
-        card = next;
+        card = newCard(state, draft, id, card);
+        if (!card) return;
       }
       card.askedOnly = false;
-      draft.tool({ id: card.partId, name: toolName(update), input: draftInput(update.rawInput ?? update.title) });
+      draft.tool({ id: card.partId, name: toolName(update), input: update.rawInput ?? update.title });
       if (asked) {
-        const part = draft.parts.find(p => p.type === 'tool' && p.id === card.partId);
+        const part = draft.toolPart(card.partId);
         part.name = toolName(update);
       }
       if (id !== undefined) {
@@ -101,21 +95,33 @@ function apply(update, draft, state = {}) {
         state.toolCalls.set(id, fields);
       }
     } else {
-      if (card && (!card.open || card.overflow)) return;
+      if (card && !card.open) return;
       if (!card) {
+        if (draft.toolPart(id)) return;
         card = newCard(state, draft, id);
         if (!card) return;
         state.cards.set(id, card);
       }
       state.toolCalls.set(id, mergeToolCall(state.toolCalls.get(id), fields));
-      if (update.rawInput !== undefined && draft.parts.some(p => p.type === 'tool' && p.id === card.partId)) {
-        draft.tool({ id: card.partId, input: draftInput(update.rawInput) });
+      if (update.rawInput !== undefined && draft.toolPart(card.partId)) {
+        draft.tool({ id: card.partId, input: update.rawInput });
       }
     }
     if (done) {
       state.toolCalls.delete(id);
       card.open = false;
-      if (draft.parts.find(p => p.type === 'tool' && p.id === card.partId)?.status === 'denied') return;
+      state.callCount--;
+      state.partIds.delete(card.partId);
+      if (id !== undefined) {
+        state.completed ||= new Set();
+        state.completed.add(id);
+        if (state.completed.size > MAX_CALLS) {
+          const oldest = state.completed.values().next().value;
+          state.completed.delete(oldest);
+          state.cards.delete(oldest);
+        }
+      }
+      if (draft.toolPart(card.partId)?.status === 'denied') return;
       draft.toolResult(card.partId, { output: contentText(update.content) || asText(update.rawOutput), isError: update.status === 'failed' });
     }
   }
@@ -356,12 +362,13 @@ function hasCommand(input) {
 }
 
 function hasNewContent(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (!isRecord(raw)) return false;
+  const hasContentField = entry => isRecord(entry) && NEW_CONTENT_KEYS.some(field => nonEmptyText(entry[field]));
   for (const key of NEW_CONTENT_KEYS) {
     const v = raw[key];
     if (typeof v === 'string' && v.length > 0) return true;
-    if (Array.isArray(v) && v.length > 0) return true;
-    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0) return true;
+    if (Array.isArray(v) && v.length > 0 && v.every(entry => nonEmptyText(entry) || hasContentField(entry))) return true;
+    if (hasContentField(v)) return true;
   }
   return false;
 }
@@ -726,7 +733,7 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     const id = toolCall.toolCallId;
     state.cards ||= new Map();
     let card = state.cards.get(id);
-    if (card?.overflow || card?.pending) return deny();
+    if (card?.pending) return deny();
     if (!card?.open) {
       card = newCard(state, draft, id);
       if (!card) return deny();
@@ -744,7 +751,7 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     const detailNote = [built.detailNote, optInfo.ambiguous ? optInfo.note : null].filter(Boolean).join(' ') || undefined;
     const hasDetail = built.hasDetail && !optInfo.ambiguous;
     // Large data stays out of the draft and the saved thread: diffs never enter it, and arguments enter bounded.
-    draft.tool({ id: callId, name: tool, input: draftInput(built.input ?? toolCall.title) });
+    draft.tool({ id: callId, name: tool, input: built.input ?? toolCall.title });
     draft.setStatus(callId, 'pending');
     // trusted: a tool of a connector the user turned on in Orchestaff, which runs without asking in modes that do not ask.
     const req = approve
@@ -808,6 +815,7 @@ function run({ executable, env, cwd, input, freshInput = input, images = [], ima
     state.toolCalls?.clear();
     state.cards?.clear();
     state.partIds?.clear();
+    state.completed?.clear();
     child.kill('SIGTERM');
     await exited;
     if (signal.aborted) return { stopped: true };

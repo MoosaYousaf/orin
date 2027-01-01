@@ -1,19 +1,84 @@
+const { createHash } = require('node:crypto');
+
 const MAX_TOOL_INPUT = 12000;
+const MAX_TOOL_FIELD = 4096;
+const MAX_TOOL_OUTPUT = 20000;
 
 function clipInput(text, limit) {
-  return text.length <= limit ? text : `${text.slice(0, limit)}\n… (${text.length - limit} more characters not shown)`;
+  if (text.length <= limit) return text;
+  const mark = `\n… (${text.length - limit} or more characters not shown)`;
+  return limit <= mark.length ? '…' : text.slice(0, limit - mark.length) + mark;
 }
 
-// Keep short fields such as a path readable when one argument is large.
-function draftInput(value) {
-  const serialize = v => typeof v === 'string' ? v : JSON.stringify(v);
-  const text = serialize(value);
-  if (!text || text.length <= MAX_TOOL_INPUT) return value;
-  if (typeof value === 'object' && !Array.isArray(value)) {
-    const short = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' ? clipInput(v, 1000) : v]));
-    if (serialize(short).length <= MAX_TOOL_INPUT) return short;
+const size = value => JSON.stringify(value)?.length ?? 0;
+
+// Keep container types. When the shape alone exceeds the budget, mark omitted entries in the same container.
+function boundedValue(value, limit) {
+  if (size(value) <= limit) return value;
+  if (typeof value === 'string') {
+    const clipped = clipInput(value, Math.min(limit - 2, value.length - 1));
+    if (size(clipped) <= limit) return clipped;
+    return '…';
   }
-  return clipInput(text, MAX_TOOL_INPUT);
+  if (!value || typeof value !== 'object') return value;
+  const array = Array.isArray(value);
+  const result = [];
+  const mark = '…';
+  let marker = mark;
+  while (!array && Object.hasOwn(value, marker)) marker += mark;
+  let left = limit - 2 - (array ? 4 : size(marker) + 5);
+  for (const [key, child] of Object.entries(value)) {
+    const overhead = array ? 1 : size(key) + 2;
+    if (left - overhead < 3) break;
+    const short = boundedValue(child, typeof child === 'string' ? Math.min(left - overhead, 1002) : left - overhead);
+    const used = overhead + size(short);
+    if (used > left) break;
+    result.push(array ? short : [key, short]);
+    left -= used;
+  }
+  if (result.length < (array ? value.length : Object.keys(value).length)) result.push(array ? mark : [marker, mark]);
+  return array ? result : Object.fromEntries(result);
+}
+
+// A file list is still useful when its paths and kinds alone exceed the soft limit.
+function fileChangesInput(changes) {
+  const withTextLimit = limit => changes.map(change => {
+    if (!change || typeof change !== 'object' || Array.isArray(change)) return change;
+    return Object.fromEntries(Object.entries(change).map(([key, value]) => [
+      key, key !== 'path' && key !== 'kind' && typeof value === 'string' ? clipInput(value, limit) : value
+    ]));
+  });
+  let best = withTextLimit(0);
+  if (size(best) >= MAX_TOOL_INPUT) return best;
+  let low = 1, high = MAX_TOOL_INPUT;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = withTextLimit(mid);
+    if (size(candidate) <= MAX_TOOL_INPUT) {
+      best = candidate;
+      low = mid + 1;
+    } else high = mid - 1;
+  }
+  return best;
+}
+
+function draftInput(value, name) {
+  if (typeof value === 'string') return clipInput(value, MAX_TOOL_INPUT);
+  if (Array.isArray(value) && size(value) > MAX_TOOL_INPUT &&
+      (name === 'File change' || (name == null && value.every(change => typeof change?.path === 'string' && Object.hasOwn(change, 'kind'))))) {
+    return fileChangesInput(value);
+  }
+  return boundedValue(value, MAX_TOOL_INPUT);
+}
+
+const boundField = value => typeof value === 'string' ? clipInput(value, MAX_TOOL_FIELD) : value;
+
+function toolId(id) {
+  if (typeof id !== 'string') return id;
+  // Escape the prefix reserved for hashed IDs so a short protocol ID cannot alias one.
+  const escaped = id.startsWith('…') ? `…${id}` : id;
+  if (escaped.length <= MAX_TOOL_FIELD) return escaped;
+  return `…${createHash('sha256').update(id, 'utf16le').digest('hex')}`;
 }
 
 // The one place where streamed output becomes message parts.
@@ -43,11 +108,16 @@ class Draft {
     else this.parts.push({ type, text });
     this.version++;
   }
+  toolPart(id) {
+    const key = toolId(id);
+    return this.parts.find(p => p.type === 'tool' && p.id === key);
+  }
   tool({ id, name, server, input, cwd }) {
-    const existing = id && this.parts.find(p => p.type === 'tool' && p.id === id);
-    const location = typeof cwd === 'string' ? { cwd } : {};
-    if (existing) Object.assign(existing, { input: input ?? existing.input, ...location });
-    else this.parts.push({ type: 'tool', id, name, server, input, ...location, status: 'running' });
+    const existing = id && this.toolPart(id);
+    const saved = draftInput(input, existing?.name ?? name);
+    const location = typeof cwd === 'string' ? { cwd: boundField(cwd) } : {};
+    if (existing) Object.assign(existing, { input: saved ?? existing.input, ...location });
+    else this.parts.push({ type: 'tool', id: toolId(id), name: boundField(name), server: boundField(server), input: saved, ...location, status: 'running' });
     this.version++;
   }
   // Both Codex transports can complete a command without an exit code.
@@ -58,16 +128,16 @@ class Draft {
     this.toolResult(item.id, { output: output || '', status, isError: failed, unconfirmed: !failed && exitCode !== 0 });
   }
   toolResult(id, { output, isError = false, status, unconfirmed = false }) {
-    const part = this.parts.find(p => p.type === 'tool' && p.id === id) || (!id && this.parts.findLast(p => p.type === 'tool' && p.status === 'running'));
+    const part = this.toolPart(id) || (!id && this.parts.findLast(p => p.type === 'tool' && p.status === 'running'));
     if (!part) return;
-    part.output = typeof output === 'string' ? output.slice(0, 20000) : output;
+    part.output = typeof output === 'string' ? clipInput(output, MAX_TOOL_OUTPUT) : boundedValue(output, MAX_TOOL_OUTPUT);
     // A declined call stays declined when the CLI later reports it as an error result.
     part.status = part.status === 'denied' ? 'denied' : status || (isError ? 'error' : 'done');
     if (unconfirmed && part.status === 'done') part.unconfirmed = true;
     else delete part.unconfirmed;
     this.version++;
   }
-  setStatus(id, status) { const part = this.parts.find(p => p.type === 'tool' && p.id === id); if (part) { part.status = status; this.version++; } }
+  setStatus(id, status) { const part = this.toolPart(id); if (part) { part.status = status; this.version++; } }
   file(part) { this.parts.push(part); this.version++; }
   hasText() { return this.parts.some(p => p.type === 'text' && p.text.trim()); }
   // Finished tools that never reported a result are marked done, not left spinning. unconfirmed keeps the fact

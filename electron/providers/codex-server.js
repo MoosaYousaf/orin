@@ -1,5 +1,4 @@
 const { spawn } = require('node:child_process');
-const { draftInput } = require('../draft');
 
 // Each chat turn gets its own app-server. Session ids also resume threads started with codex exec.
 const POLICY = { approvalPolicy: 'untrusted', sandbox: 'workspace-write' };
@@ -13,6 +12,7 @@ const policies = {
 function args(mode, config = []) {
   return [...(mode === 'ask' ? [] : ['-c', 'web_search="live"']), ...config, 'app-server'];
 }
+const MAX_ACTIVE_ITEMS = 2000;
 const NAMES = { 'item/commandExecution/requestApproval': 'Command', 'item/fileChange/requestApproval': 'File change' };
 
 const asText = value => (typeof value === 'string' ? value : Array.isArray(value) ? value.map(v => v.text ?? JSON.stringify(v)).join('\n') : JSON.stringify(value ?? ''));
@@ -31,15 +31,15 @@ function apply(method, params, draft) {
   else if (method === 'item/reasoning/summaryTextDelta') draft.write('thinking', params.delta);
   else if (method === 'item/started') {
     if (item.type === 'agentMessage' && draft.last('text')?.text) draft.write('text', '\n\n');
-    else if (item.type === 'commandExecution') draft.tool({ id: item.id, name: 'Command', input: draftInput(item.command), cwd: item.cwd });
-    else if (item.type === 'fileChange') draft.tool({ id: item.id, name: 'File change', input: draftInput(item.changes) });
-    else if (item.type === 'mcpToolCall') draft.tool({ id: item.id, name: `${item.server}.${item.tool}`, input: draftInput(item.arguments) });
+    else if (item.type === 'commandExecution') draft.tool({ id: item.id, name: 'Command', input: item.command, cwd: item.cwd });
+    else if (item.type === 'fileChange') draft.tool({ id: item.id, name: 'File change', input: item.changes });
+    else if (item.type === 'mcpToolCall') draft.tool({ id: item.id, name: `${item.server}.${item.tool}`, input: item.arguments });
   } else if (method === 'item/completed') {
     const failed = item.status === 'failed';
     if (item.type === 'agentMessage' && !draft.streamed.has(item.id)) draft.write('text', (draft.last('text')?.text ? '\n\n' : '') + (item.text || ''));
-    else if (item.type === 'commandExecution') draft.commandResult({ ...item, command: draftInput(item.command) }, item.aggregatedOutput, item.exitCode);
-    else if (item.type === 'fileChange') { draft.tool({ id: item.id, name: 'File change', input: draftInput(item.changes) }); draft.toolResult(item.id, { output: item.status, isError: failed }); }
-    else if (item.type === 'mcpToolCall') { draft.tool({ id: item.id, name: `${item.server}.${item.tool}`, input: draftInput(item.arguments) }); draft.toolResult(item.id, { output: item.error?.message ?? asText(item.result?.content), isError: failed }); }
+    else if (item.type === 'commandExecution') draft.commandResult(item, item.aggregatedOutput, item.exitCode);
+    else if (item.type === 'fileChange') { draft.tool({ id: item.id, name: 'File change', input: item.changes }); draft.toolResult(item.id, { output: item.status, isError: failed }); }
+    else if (item.type === 'mcpToolCall') { draft.tool({ id: item.id, name: `${item.server}.${item.tool}`, input: item.arguments }); draft.toolResult(item.id, { output: item.error?.message ?? asText(item.result?.content), isError: failed }); }
   } else if (method === 'error' && !params.willRetry) throw new Error(params.error?.message || 'Codex error.');
   else if (method === 'turn/completed' && params.turn?.status === 'failed') throw new Error(params.turn.error?.message || 'Codex turn failed.');
 }
@@ -51,7 +51,9 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   const calls = new Map(); // request id -> { resolve, reject }
   const asking = new Map(); // server request id -> cancel
   const activeItems = new Map();
-  let nextId = 1, turnId;
+  let nextId = 1, turnId, turnOpen = false;
+  const currentTurn = id => turnOpen && (id == null || id === turnId);
+  const currentItem = p => currentTurn(p.turnId) ? activeItems.get(p.itemId) : undefined;
   const request = (method, params) => new Promise((resolve, reject) => { const id = nextId++; calls.set(id, { method, resolve, reject }); write({ id, method, params }); });
 
   let finished, failure = null, stderr = '';
@@ -61,13 +63,20 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   // A server request waits for the user; anything Orchestaff does not handle gets an error so the turn does not hang.
   const serve = message => {
     // A user input request: answers are keyed by question id. An empty answer set means the user skipped.
-    if (message.method === 'item/tool/requestUserInput' && question) {
+    if (message.method === 'item/tool/requestUserInput') {
       const p = message.params || {};
-      draft.tool({ id: p.itemId, name: 'Question', input: draftInput(p.questions?.map(q => q.question).join('\n')) });
+      if (!question || typeof p.itemId !== 'string' || !p.itemId || !Array.isArray(p.questions) ||
+          !p.questions.every(q => typeof q?.id === 'string' && typeof q.question === 'string' &&
+            (q.header == null || typeof q.header === 'string') &&
+            (q.options == null || Array.isArray(q.options) && q.options.every(o => typeof o?.label === 'string' &&
+              (o.description == null || typeof o.description === 'string'))))) {
+        write({ id: message.id, result: { answers: {} } });
+        return;
+      }
+      draft.tool({ id: p.itemId, name: 'Question', input: p.questions.map(q => q.question).join('\n') });
       draft.setStatus(p.itemId, 'pending');
-      const active = activeItems.get(p.itemId);
-      const fromMcp = active?.item.type === 'mcpToolCall' && !!turnId && p.turnId === turnId && active.turnId === turnId;
-      const { decision, cancel } = question({ callId: p.itemId, questions: p.questions || [] }, fromMcp ? 'mcp' : 'cli');
+      const fromMcp = currentItem(p)?.type === 'mcpToolCall';
+      const { decision, cancel } = question({ callId: p.itemId, questions: p.questions }, fromMcp ? 'mcp' : 'cli');
       asking.set(message.id, cancel);
       decision.then(answers => {
         asking.delete(message.id);
@@ -81,14 +90,13 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     if (!name || !approve) { write({ id: message.id, error: { code: -32601, message: `Orchestaff does not handle ${message.method}.` } }); return; }
     const p = message.params || {};
     const callId = p.itemId;
-    const active = activeItems.get(callId);
-    const item = active && active.turnId === p.turnId ? active.item : undefined;
+    const item = currentItem(p);
     const { input, cwd: commandCwd } = name === 'Command'
       ? { input: p.command ?? (item?.type === 'commandExecution' ? item.command : undefined),
           cwd: p.cwd ?? (item?.type === 'commandExecution' ? item.cwd : undefined) }
       : { input: item?.type === 'fileChange' ? item.changes : undefined, cwd: p.cwd };
     const hasDetail = name === 'Command' ? typeof input === 'string' && !!input.trim() : Array.isArray(input) && input.length > 0;
-    draft.tool({ id: callId, name, input: draftInput(input) });
+    draft.tool({ id: callId, name, input });
     draft.setStatus(callId, 'pending');
     const { decision, cancel } = approve({ callId, name, tool: name, input, description: p.reason || undefined,
       cwd: commandCwd || undefined, ...(commandCwd ? { cwdLabel: 'command' } : {}), blockedPath: p.grantRoot || undefined,
@@ -107,20 +115,25 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     if (message.method && message.id !== undefined) serve(message);
     else if (message.method) {
       // On resume Codex replays the preceding turn's usage before acknowledging turn/start.
-      if (message.method === 'turn/started') {
-        turnId = message.params?.turn?.id;
-        activeItems.clear();
-      }
-      const { item, turnId: itemTurn } = message.params || {};
-      if (item?.id !== undefined) {
-        if (message.method === 'item/started') {
+      if (message.method === 'turn/started' && turnOpen && !turnId) turnId = message.params?.turn?.id;
+      const { item, turnId: itemTurn, turn } = message.params || {};
+      if (message.method === 'item/started' || message.method === 'item/completed') {
+        if (!currentTurn(itemTurn)) return;
+        if (typeof item?.id === 'string') {
           activeItems.delete(item.id);
-          if (item.type === 'mcpToolCall') activeItems.set(item.id, { item: { type: item.type }, turnId: itemTurn });
-          else if (item.type === 'commandExecution' || item.type === 'fileChange') activeItems.set(item.id, { item, turnId: itemTurn });
+          if (message.method === 'item/started' && activeItems.size < MAX_ACTIVE_ITEMS) {
+            if (item.type === 'mcpToolCall') activeItems.set(item.id, { type: item.type });
+            else if (item.type === 'commandExecution' || item.type === 'fileChange') activeItems.set(item.id, item);
+          }
         }
-        if (message.method === 'item/completed' && activeItems.get(item.id)?.turnId === itemTurn) activeItems.delete(item.id);
       }
-      if (message.method === 'thread/tokenUsage/updated' && (!turnId || message.params?.turnId !== turnId)) return;
+      if (message.method === 'turn/completed') {
+        if (!currentTurn(turn?.id ?? itemTurn)) return;
+        activeItems.clear();
+        turnId = undefined;
+        turnOpen = false;
+      }
+      if (message.method === 'thread/tokenUsage/updated' && (!turnId || itemTurn !== turnId)) return;
       try { apply(message.method, message.params || {}, draft); } catch (error) { fail(error); }
       // The server withdrew a request, for example because the turn ended.
       if (message.method === 'serverRequest/resolved') { asking.get(message.params?.requestId)?.(); asking.delete(message.params?.requestId); }
@@ -128,7 +141,13 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     } else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
-      if (call.method === 'turn/start') turnId = message.result?.turn?.id;
+      if (call.method === 'turn/start' && turnOpen) {
+        const acknowledged = message.result?.turn?.id;
+        if (acknowledged && acknowledged !== turnId) {
+          activeItems.clear();
+          turnId = acknowledged;
+        }
+      }
       if (message.error) call.reject(new Error(message.error.message || 'Codex app-server error.'));
       else call.resolve(message.result);
     }
@@ -167,6 +186,7 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     }
     const started = resume ? await request('thread/resume', { threadId: resume, ...settings, excludeTurns: true }) : await request('thread/start', settings);
     onSession(started.thread.id);
+    turnOpen = true;
     await request('turn/start', { threadId: started.thread.id, input: [
       { type: 'text', text: input, text_elements: [] },
       ...images.map(({ mediaType, data }) => ({ type: 'image', url: `data:${mediaType};base64,${data}` }))
