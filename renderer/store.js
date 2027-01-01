@@ -215,6 +215,9 @@ export function openRequests() {
     });
   });
 }
+export function ackFocusRequests(token) {
+  if (token && state.ui.focusRequests === token) applyUi({ focusRequests: 0 });
+}
 export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, workspaceId: id, ...emptyPanes() });
 export const openTerminal = () => setUi({ skillsPage: null, agentsPage: null, terminal: true, threadId: null, projectId: null, market: false, ...emptyPanes() });
 export const openMarket = tab => setUi({ skillsPage: null, agentsPage: null, market: true, terminal: false, threadId: null, projectId: null, ...emptyPanes(), ...(typeof tab === 'string' ? { marketTab: tab } : {}) });
