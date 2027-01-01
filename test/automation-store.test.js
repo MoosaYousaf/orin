@@ -332,3 +332,12 @@ test('agents report to one manager, without a loop, also after an import', () =>
   assert.ok(!('managerId' in store.update('agents', lead.id, { managerId: null })));
   store.remove('agents', worker.id);
 });
+
+test('executions: records of the same millisecond keep their order after a restart', () => {
+  const dir = temp(), options = { now: () => 1_000_000 }, log = new ExecutionLog(dir, options);
+  for (let i = 0; i < 12; i++) log.create({ key: `k${i}`, source: { kind: 'routine', id: 'r' }, workspaceId: 'w', trigger: { kind: 'manual' } });
+  const order = log.list().map(r => r.key);
+  assert.deepEqual(order, Array.from({ length: 12 }, (_, i) => `k${i}`));
+  // The files load in the order of their random names.
+  assert.deepEqual(new ExecutionLog(dir, options).list().map(r => r.key), order);
+});

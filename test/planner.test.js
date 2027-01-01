@@ -698,18 +698,22 @@ test('planner: losing the policy keeps running engineers and refuses another one
 });
 
 // A policy with a check: Orchestaff runs it on the merged work in a separate worktree, before the run branch moves.
+// waitMs is the time limit of the merge call only. It also covers the git commands before the check, which take seconds on
+// a busy Mac, so it grows with the load. The engineer before it gets the normal limit.
 async function checkedRun(t, run, waitMs = 20000) {
+  const slow = Math.min(6, Math.max(1, os.loadavg()[0] / os.cpus().length));
   const seen = [], policy = () => ({ prompt: '', admit: () => '', check: id => (id === 'w' ? { command: 'npm test', run: async job => { seen.push(job); return run(job, seen.length); } } : null) });
   const held = await heldEngineer(t, { cli: 'codex', policy });
   const work = async (n, file, text, args = {}) => {
+    held.planner.waitMs = 20000;
     await held.call('dispatch', { ...TASK, files: [], parallel: true, ...args });
     const task = held.run.tasks[n - 1];
     fs.writeFileSync(path.join(task.worktree, file), text);
     held.engineer.end({ parts: [] });
     await held.call('wait', { task: n });
+    held.planner.waitMs = waitMs * slow;
     return task;
   };
-  held.planner.waitMs = waitMs;
   const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: held.run.integration, encoding: 'utf8' }).trim();
   return { ...held, seen, work, head };
 }

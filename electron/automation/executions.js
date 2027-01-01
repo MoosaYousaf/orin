@@ -65,12 +65,14 @@ class ExecutionLog {
     const existing = this.keys.get(key);
     if (existing) return { record: this.get(existing), duplicate: true };
     const at = this.now();
+    // Places a record among those of the same millisecond, because a restart loads the files in the order of their random names.
+    const order = [...this.records.values()].reduce((next, r) => (r.createdAt === at ? Math.max(next, (r.order || 0) + 1) : next), 0);
     const record = { format: FORMAT, version: VERSION, id: crypto.randomUUID(), key, source, workspaceId, connectionId, model, threadId,
       trigger: { kind: trigger?.kind === 'schedule' ? 'schedule' : 'manual', scheduledFor: Number.isSafeInteger(trigger?.scheduledFor) ? trigger.scheduledFor : null,
         ...(trigger?.recovery ? { recovery: copy(trigger.recovery) } : {}), ...(trigger?.advanced ? { advanced: true } : {}), ...(trigger?.event ? { event: copy(trigger.event) } : {}) },
       // A task that a manager assigned, or the manager's turn with the results (coordinator.js).
       ...(delegation ? { delegation: copy(delegation) } : {}),
-      state: 'queued', reason: '', attempts: 0, decisions: [], createdAt: at, updatedAt: at, startedAt: null, endedAt: null };
+      state: 'queued', reason: '', attempts: 0, decisions: [], createdAt: at, ...(order ? { order } : {}), updatedAt: at, startedAt: null, endedAt: null };
     this.write(record);
     this.records.set(record.id, record);
     this.keys.set(key, record.id);
@@ -81,7 +83,7 @@ class ExecutionLog {
   byKey(key) { const id = this.keys.get(key); return id ? this.get(id) : null; }
   list({ states = null, source = null } = {}) {
     return [...this.records.values()].filter(r => (!states || states.includes(r.state)) && (!source || r.source?.id === source))
-      .sort((a, b) => a.createdAt - b.createdAt).map(copy);
+      .sort((a, b) => a.createdAt - b.createdAt || (a.order || 0) - (b.order || 0)).map(copy);
   }
 
   // A state change must follow NEXT. Other fields (threadId, reason, attempts) can change with it.
