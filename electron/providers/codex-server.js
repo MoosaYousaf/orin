@@ -53,7 +53,8 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   const calls = new Map(); // request id -> { resolve, reject }
   const asking = new Map(); // server request id -> cancel
   const activeItems = new Map();
-  let nextId = 1, threadId, turnId, usageTurnId, turnOpen = false, beforeAck;
+  let nextId = 1, threadId, turnId, usageTurnId, turnOpen = false, acked = false;
+  const held = []; // turn/completed before the turn/start response: only that response says whose turn ended
   const findItem = origin => {
     if (origin.threadId != null && origin.turnId != null) {
       const exact = activeItems.get(itemKey(origin));
@@ -122,7 +123,8 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
       write({ id: message.id, result: { decision: answer === 'deny' ? 'decline' : 'accept' } });
     });
   };
-  const notify = ({ method, params: payload }) => {
+  const notify = message => {
+    const { method, params: payload } = message;
     const params = payload || {};
     const { item, turn, threadId: originThread } = params;
     const originTurn = turn?.id ?? params.turnId;
@@ -132,11 +134,13 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     // On resume Codex replays the preceding turn's usage before acknowledging turn/start.
     if (method === 'thread/tokenUsage/updated' && (!usageTurnId || params.turnId !== usageTurnId)) return;
     if (method === 'turn/started' && turnOpen && mainTurn) {
-      turnId ??= originTurn;
+      // Before the response, this can be a replayed old turn.
+      if (acked) turnId ??= originTurn;
       usageTurnId = originTurn;
     }
     if (method === 'turn/completed') {
       if (!turnOpen) return;
+      if (!acked) { held.push(message); return; }
       if (!mainTurn) {
         for (const [key, entry] of activeItems) {
           const sameThread = originThread != null && entry.threadId === originThread;
@@ -167,24 +171,22 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     if (method === 'serverRequest/resolved') { asking.get(params.requestId)?.(); asking.delete(params.requestId); }
     if (method === 'turn/completed') finished();
   };
-  const dispatch = message => message.id === undefined ? notify(message) : serve(message);
   const handle = line => {
     if (!line.trim()) return;
     let message;
     try { message = JSON.parse(line); } catch { return; }
-    if (message.method) {
-      if (beforeAck) beforeAck.push(message);
-      else dispatch(message);
-    } else if (calls.has(message.id)) {
+    if (message.method && message.id !== undefined) serve(message);
+    else if (message.method) notify(message);
+    else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
       if (call.method === 'turn/start') {
-        // Use the acknowledged ID to classify queued events. Usage starts at turn/started or this response.
-        turnId = message.result?.turn?.id;
-        const queued = beforeAck;
-        beforeAck = undefined;
-        queued.forEach(dispatch);
-        if (turnOpen) usageTurnId = turnId;
+        if (!message.error) {
+          acked = true;
+          turnId = message.result?.turn?.id;
+          usageTurnId = turnId ?? usageTurnId;
+          held.splice(0).forEach(notify);
+        }
       }
       if (message.error) call.reject(new Error(message.error.message || 'Codex app-server error.'));
       else call.resolve(message.result);
@@ -201,6 +203,10 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });
   child.on('error', fail);
   child.on('close', code => {
+    // With no response, a held failure is still the best reason, unless turn/started named another turn.
+    const lost = !acked && held.map(m => m.params).find(p => p?.turn?.status === 'failed' &&
+      agrees(threadId, p.threadId) && agrees(usageTurnId, p.turn.id));
+    if (lost) fail(new Error(lost.turn.error?.message || 'Codex turn failed.'));
     for (const call of calls.values()) call.reject(new Error(stderr.trim() || `Codex app-server exited with code ${code}.`));
     calls.clear();
     fail(new Error(stderr.trim() || `Codex app-server exited with code ${code}.`));
@@ -226,7 +232,6 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     threadId = started.thread.id;
     onSession(threadId);
     turnOpen = true;
-    beforeAck = [];
     await request('turn/start', { threadId, input: [
       { type: 'text', text: input, text_elements: [] },
       ...images.map(({ mediaType, data }) => ({ type: 'image', url: `data:${mediaType};base64,${data}` }))
