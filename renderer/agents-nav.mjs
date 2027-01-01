@@ -48,14 +48,26 @@ export function nextRoutine(routines) {
 }
 
 export function runCounts(runs) {
-  return { waiting: runs.filter(needsYou).length, working: runs.filter(working).length };
+  const paused = runs.filter(r => r.state === 'paused' && !r.resumeAt).length;
+  const failed = runs.filter(r => r.state === 'failed' || r.state === 'interrupted').length;
+  return { waiting: runs.filter(needsYou).length, paused, failed, working: runs.filter(working).length };
 }
 
 export const needsLabel = waiting => waiting ? `${waiting} ${waiting === 1 ? 'needs' : 'need'} you` : '';
+export const waitingRequestsLabel = count => count ? `${count} waiting` : '';
 
-export function summaryLine({ executions, routines }, format = when) {
+export function summaryLine({ executions, routines }, format = when, requestCount = null) {
   const counts = runCounts(executions);
   const next = nextRoutine(routines);
+  if (requestCount !== null) {
+    return [
+      needsLabel(requestCount),
+      counts.paused && `${counts.paused} paused`,
+      counts.failed && `${counts.failed} failed`,
+      counts.working && `${counts.working} working`,
+      next && `Next: ${next.name}, ${format(next.nextAt)}`
+    ].filter(Boolean).join(' · ');
+  }
   return [
     needsLabel(counts.waiting),
     counts.working && `${counts.working} working`,

@@ -31,6 +31,8 @@ test('overview summary counts actual work and uses the earliest scheduled routin
   ];
   const routines = [{ name: 'Later', nextAt: 30 }, { name: 'Manual', nextAt: null }, { name: 'Nightly tests', nextAt: 20 }];
   assert.equal(summaryLine({ executions, routines }, at => `today at ${at}`), '2 need you · 1 working · Next: Nightly tests, today at 20');
+  assert.equal(summaryLine({ executions, routines }, at => `today at ${at}`, 3), '3 need you · 1 paused · 1 failed · 1 working · Next: Nightly tests, today at 20');
+  assert.equal(summaryLine({ executions, routines }, at => `today at ${at}`, 0), '1 paused · 1 failed · 1 working · Next: Nightly tests, today at 20');
   assert.equal(summaryLine({ executions: [{ state: 'waiting' }], routines: [] }), '1 needs you');
   assert.equal(summaryLine({ executions: [{ state: 'starting' }], routines: [] }), '1 working');
   assert.equal(summaryLine({ executions: [], routines: [{ name: 'Manual', nextAt: null }] }), '');

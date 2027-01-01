@@ -2273,6 +2273,149 @@ app.whenReady().then(async () => {
       })()`);
       process.stdout.write('Team smoke passed: manager in the form, task to the report, result back to the chief.\n');
     } finally { manyAgents = false; }
+    // Request inbox (answer in place): mixed requests, long content Review, bidi warning, detail:false,
+    // 2-part question persistence across page changes, held-Enter guard, equal counts, stale settlement,
+    // and conversation card scope label.
+    await (async () => {
+      const prevSize = win.getSize();
+      const tNow = Date.now();
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await until(win, `document.querySelector('.ag-head h1')?.textContent === 'Overview'`, 'Agents Overview opens for request inbox');
+      const longCmd = Array.from({ length: 42 }, (_, i) => `echo step ${i + 1}`).join('\n');
+      win.webContents.send('approval', {
+        id: 'inbox-bidi', threadId: 't1', server: 'CLI', tool: 'Bash',
+        input: { command: 'echo ok\nrm -rf \u202E/tmp/demo\u200B' },
+        cwd: '/tmp/orin-inbox',
+        owner: { kind: 'routine', title: 'Nightly check', agent: 'Tester' },
+        description: 'Checks staging directory before cleanup.',
+        choices: ['allow', 'always', 'deny'],
+        endsAt: tNow + 6 * 60_000,
+        createdAt: tNow - 30_000
+      });
+      win.webContents.send('approval', {
+        id: 'inbox-nodetail', threadId: 't1', server: 'GitHub', tool: 'create_issue',
+        detail: false,
+        input: {},
+        owner: { kind: 'chat', title: 'Release notes' },
+        choices: ['allow', 'always', 'deny'],
+        endsAt: tNow + 15 * 60_000,
+        createdAt: tNow - 20_000
+      });
+      win.webContents.send('question', {
+        id: 'inbox-q', threadId: 't1', server: 'Claude Code',
+        owner: { kind: 'chat', title: 'Migration choices' },
+        endsAt: tNow + 20 * 60_000,
+        createdAt: tNow - 10_000,
+        questions: [
+          { id: 'q1', header: 'Scope', question: 'Which environment?', multiSelect: false, options: [{ label: 'Staging', description: 'Safe test cluster' }, { label: 'Production', description: 'Live users' }] },
+          { id: 'q2', header: 'Extras', question: 'Include checks?', multiSelect: true, options: [{ label: 'Lint', description: 'Style scan' }, { label: 'Smoke', description: 'End-to-end run' }] }
+        ]
+      });
+      await until(win, `document.querySelectorAll('.req-inbox .req-row').length === 3`, 'three mixed requests show in the inbox');
+      const countsAgree = await win.webContents.executeJavaScript(`(() => {
+        const inbox = document.querySelector('.req-inbox-count')?.textContent?.trim();
+        const nav = [...document.querySelectorAll('.ag-nav .ag-entry')].find(b => b.textContent.includes('Overview'))?.querySelector('.ag-nav-status')?.textContent?.trim();
+        const summary = document.querySelector('.ag-facts')?.textContent || '';
+        return inbox === '3' && nav === '3 need you' && summary.includes('3 need you');
+      })()`);
+      if (!countsAgree) throw new Error('Overview sidebar, summary line, and inbox request counts do not agree');
+      const safetyOk = await win.webContents.executeJavaScript(`(() => {
+        const bidi = document.querySelector('[data-request-id="inbox-bidi"]');
+        const nodetail = document.querySelector('[data-request-id="inbox-nodetail"]');
+        const hasAlways = [...document.querySelectorAll('.req-inbox button')].some(b => /Allow every|Always allow/i.test(b.textContent));
+        const noDetailHasAllow = [...nodetail.querySelectorAll('button')].some(b => /Allow/i.test(b.textContent));
+        const noDetailHasOpen = [...nodetail.querySelectorAll('button')].some(b => b.textContent === 'Open conversation');
+        const bidiShown = bidi.textContent.includes('‹U+202E›') && bidi.textContent.includes('‹U+200B›') && !!bidi.querySelector('.req-warning');
+        const reasonShown = bidi.textContent.includes('Reason from the model');
+        const endsShown = bidi.textContent.includes('Ends in ') && bidi.textContent.includes('then it is denied');
+        return !hasAlways && !noDetailHasAllow && noDetailHasOpen && bidiShown && reasonShown && endsShown;
+      })()`);
+      if (!safetyOk) throw new Error('Inbox safety checks failed (always hidden, detail:false, bidi markers, reason, ends)');
+      // Screenshot: 3 mixed requests (dark and light).
+      await shot(win, 'inbox-mixed');
+      // Question persistence across page change.
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.click()`);
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.getAttribute('aria-pressed') === 'true'`, 'first question choice is selected');
+      const sendDisabledBefore = await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="inbox-q"] button')].find(b => b.textContent === 'Send answers')?.disabled === true`);
+      if (!sendDisabledBefore) throw new Error('Send answers must stay disabled until every question has an answer');
+      await click(win, '.view-switch [aria-label="Code"]');
+      await until(win, `!document.querySelector('.agents-page')`, 'leave Agents page');
+      await click(win, '.view-switch [aria-label="Agents"]');
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.getAttribute('aria-pressed') === 'true'`, 'question selection survives page change');
+      // Held-Enter guard: press A to focus Allow once without allowing, then send repeated Enter.
+      const heldEnterResult = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-bidi"]');
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }));
+        const allow = document.activeElement;
+        if (!allow || allow.textContent !== 'Allow once') return { ok: false, reason: 'A did not focus Allow once: ' + allow?.textContent };
+        const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+        allow.dispatchEvent(repeat);
+        return { ok: repeat.defaultPrevented && !row.dataset.settled, reason: 'defaultPrevented=' + repeat.defaultPrevented + ' settled=' + row.dataset.settled };
+      })()`);
+      if (!heldEnterResult.ok) throw new Error('Held-Enter guard failed: ' + heldEnterResult.reason);
+      // Narrow 620px screenshot of the inbox.
+      win.setSize(620, 760);
+      await sleep(250);
+      await shot(win, 'inbox-narrow');
+      win.setSize(prevSize[0], prevSize[1]);
+      await sleep(250);
+      // Add long command requiring Review, screenshot it, then click Review -> Allow once.
+      win.webContents.send('approval', {
+        id: 'inbox-long', threadId: 't1', server: 'CLI', tool: 'Bash',
+        input: { command: longCmd },
+        cwd: '/tmp/orin-inbox',
+        owner: { kind: 'engineer', title: 'Task 2: Update parser' },
+        description: 'Runs full sequence of parser checks.',
+        endsAt: tNow + 8 * 60_000,
+        createdAt: tNow - 5_000
+      });
+      await until(win, `!!document.querySelector('[data-request-id="inbox-long"]')`, 'long command appears at end');
+      const longNeedsReview = await win.webContents.executeJavaScript(`(() => {
+        const row = document.querySelector('[data-request-id="inbox-long"]');
+        const hasShowAll = [...row.querySelectorAll('button')].some(b => b.textContent === 'Show all 42 lines');
+        const hasReview = [...row.querySelectorAll('button')].some(b => b.textContent === 'Review');
+        const hasAllow = [...row.querySelectorAll('button')].some(b => b.textContent === 'Allow once');
+        return hasShowAll && hasReview && !hasAllow;
+      })()`);
+      if (!longNeedsReview) throw new Error('Long command must require Review before Allow once');
+      await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-long"]').scrollIntoView({ block: 'center' })`);
+      await shot(win, 'inbox-long');
+      await clickText(win, '[data-request-id="inbox-long"] button', 'Review');
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-long"] button')].some(b => b.textContent === 'Allow once') && document.querySelector('[data-request-id="inbox-long"]').textContent.includes('echo step 42')`, 'Review reveals all 42 lines and switches to Allow once');
+      // Second answer / already settled shows "Already answered or ended" and stays while focused.
+      await clickText(win, '[data-request-id="inbox-bidi"] button', 'Deny');
+      await until(win, `document.querySelector('[data-request-id="inbox-bidi"]')?.textContent.includes('Already answered or ended')`, 'settled synthetic request shows Already answered or ended');
+      // Real pending question answered in the inbox.
+      const inboxAskId = await win.webContents.executeJavaScript(`(async () => {
+        const thread = await window.orin.invoke('thread:new', 'w1');
+        await window.orin.invoke('thread:settings', thread.id, { connectionId: ${JSON.stringify(compareIds.connectionId)}, model: 'fake-a' });
+        await window.orin.invoke('run:send', thread.id, { text: 'ASK-ME inbox colour' });
+        return thread.id;
+      })()`);
+      await until(win, `document.querySelector('.req-inbox')?.textContent.includes('Which colour?')`, 'real question shows in Agents Overview inbox');
+      const realQId = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.req-inbox .req-row')].find(r => r.textContent.includes('Which colour?'))?.dataset.requestId`);
+      if (!realQId) throw new Error('Could not find real question row id in inbox');
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="' + ${JSON.stringify(realQId)} + '"] .question-option')].find(b => b.textContent.includes('Blue'))?.click()`);
+      await clickText(win, `[data-request-id="${realQId}"] .question .btn.primary`, 'Send answers');
+      await until(win, `document.querySelector('[data-request-id="' + ${JSON.stringify(realQId)} + '"]')?.textContent.includes('Sent answers')`, 'real question shows Sent answers in place');
+      await until(win, `window.orin.invoke('thread', ${JSON.stringify(inboxAskId)}).then(t => t.messages.some(m => JSON.stringify(m.parts).includes('Answer recorded') && JSON.stringify(m.parts).includes('Blue')))`, 'real run continues after answering in inbox');
+      // Clean up synthetic items and test conversation card scope label.
+      win.webContents.send('approval-done', { id: 'inbox-nodetail' });
+      win.webContents.send('approval-done', { id: 'inbox-q' });
+      win.webContents.send('approval-done', { id: 'inbox-long' });
+      await win.webContents.executeJavaScript(`window.orin.invoke('thread:delete', ${JSON.stringify(inboxAskId)})`);
+      win.webContents.send('open-thread', 't1');
+      await until(win, `!!document.querySelector('.thread') && !document.querySelector('.agents-page')`, 'conversation opens to check shared card');
+      win.webContents.send('run-update', { threadId: 't1', parts: [text('Running a check.')] });
+      win.webContents.send('approval', { id: 'conv-bash', threadId: 't1', server: 'CLI', tool: 'Bash', input: { command: 'ls -la' } });
+      await until(win, `document.querySelector('.approval')?.textContent.includes('Allow every Bash command in this conversation')`, 'conversation card describes conversation-wide always scope');
+      const noSilentClip = await win.webContents.executeJavaScript(`getComputedStyle(document.querySelector('.approval-input')).maxHeight === 'none'`);
+      if (!noSilentClip) throw new Error('approval-input must not silently clip at 160px');
+      win.webContents.send('run-state', { threadId: 't1', running: false });
+      await until(win, `!document.querySelector('.approval')`, 'conversation card clears');
+      process.stdout.write('Request inbox smoke passed: counts agree, bidi warning, detail:false, long Review, question persistence, held-Enter guard, stale settlement, real question answered in place, conversation card scope.\n');
+    })();
     await keyboard(win);
     // Ship: the model writes the handoff, the user picks a file and the text, and a new conversation holds the draft.
     fs.writeFileSync(path.join(folder, 'ship-notes.md'), 'ship\n');

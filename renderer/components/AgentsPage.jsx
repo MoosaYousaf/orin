@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, ClipboardCheck, FlaskConical, GitPullRequest, PanelLeftOpen, Plus, Trash2 } from 'lucide-react';
 import { agentOf, agentStatus, isOpen, needsLabel, nextRoutine, organization, runCounts, summaryLine, when } from '../agents-nav.mjs';
 import { askConfirm, call, getState, openAgents, setUi, toggleFocus, useStore } from '../store.js';
 import { AgentForm } from './Agents.jsx';
 import { Memory } from './Memory.jsx';
+import { RequestInbox } from './RequestInbox.jsx';
 import { Routines, Runs } from './Routines.jsx';
 import { Select } from './Select.jsx';
 import { stateText } from './useAutomation.js';
@@ -30,11 +31,16 @@ export default function AgentsPage({ automation, agent, pick, tab, official, wor
   const starter = useStore(s => s.ui.agentsStarter);
   const reset = useStore(s => s.ui.agentsReset);
   const newDraft = useStore(s => s.ui.agentsDraft);
+  const requestCount = useStore(s => s.approvals.length);
   const { connections, workspaces, modes } = useStore(s => s.app);
   const { state, error, busy, action } = automation;
   const [draft, setDraft] = useState(0);
   const [newRoutineFor, setNewRoutineFor] = useState(null);
+  const [inboxVisible, setInboxVisible] = useState(false);
+  const inboxRef = useRef(null);
+  const showRequest = useCallback(id => inboxRef.current?.showRequest(id) || false, []);
   useEffect(() => { if (tab === 'routines') setNewRoutineFor(null); }, [tab]);
+  useEffect(() => { if (pick !== 'all') setInboxVisible(false); }, [pick]);
   const agents = state?.agents || [];
   const readOnly = !!state?.readOnly.includes('agents');
   const save = async (id, input) => {
@@ -77,12 +83,12 @@ export default function AgentsPage({ automation, agent, pick, tab, official, wor
   const tabs = [['runs', 'Runs'], ['routines', 'Routines'], ...(agent ? [['memory', 'Memory'], ['profile', 'Profile']] : [])];
   const heading = agent?.name || (pick === 'new' ? 'New agent' : pick === 'overseer' ? 'Overseer runs' : 'Overview');
   const inWorkspace = scope && runCounts(scope.executions).waiting;
-  const headerWaiting = agent ? runCounts(scope?.byAgent.get(agent.id) || []).waiting : pick === 'all' && inWorkspace;
-  const summary = scope && pick === 'all' && summaryLine(scope);
+  const headerWaiting = agent ? runCounts(scope?.byAgent.get(agent.id) || []).waiting : pick === 'all' ? requestCount : 0;
+  const summary = scope && pick === 'all' && summaryLine(scope, undefined, requestCount);
   const go = (nextPart, nextPick) => { if (nextPart !== tab || nextPick !== pick) openAgents(nextPart, nextPick); };
   const onDirty = agentsDirty => setUi({ agentsDirty });
   const options = sidebarVisible ? [] : [
-    ['all', ['Overview', needsLabel(inWorkspace)].filter(Boolean).join(' · ')],
+    ['all', ['Overview', needsLabel(requestCount)].filter(Boolean).join(' · ')],
     ...(official ? [['overseer', 'Overseer runs']] : []),
     ...(pick === 'new' ? [{ id: 'new', label: heading, disabled: true }] : []),
     ...organization(agents, a => scope.includes(a)).map(([a]) => {
@@ -125,6 +131,7 @@ export default function AgentsPage({ automation, agent, pick, tab, official, wor
           : <>
             {facts ? <p className="ag-facts ag-agent-facts">{facts.map((fact, i) => <span key={i}>{fact}</span>)}</p>
               : summary && <p className="ag-facts">{summary}</p>}
+            {pick === 'all' && tab !== 'profile' && <RequestInbox controlRef={inboxRef} onVisibilityChange={setInboxVisible} />}
             {!empty && pick !== 'overseer' && <div className="ag-tabs" role="group" aria-label={agent ? 'Agent sections' : 'Overview sections'}>{tabs.map(([id, label]) => <button key={id} aria-pressed={tab === id} className={tab === id ? 'on' : ''} onClick={() => go(id, pick)}>{label}</button>)}</div>}
             {empty && <section className="ag-empty" aria-label="Agent starters">
               {workspace && <p className="ag-facts">No agents in this workspace.</p>}
@@ -143,7 +150,7 @@ export default function AgentsPage({ automation, agent, pick, tab, official, wor
               <button className="ag-delete" title="Delete agent" aria-label={`Delete ${agent.name}`} disabled={readOnly || busy} onClick={remove}><Trash2 size={14} /> Delete agent</button>
             </> : tab === 'memory' ? <Memory key={pick} automation={automation} agent={agent} />
               : !empty && tab === 'routines' && pick !== 'overseer' ? <Routines key={pick} automation={automation} agent={agent} workspace={workspace} setAgentsWorkspace={setAgentsWorkspace} startNew={newRoutineFor === pick} />
-              : <Suspense fallback={null}><AgentActivity agent={agent} overseer={pick === 'overseer'} workspace={workspace}>{pick === 'overseer' ? null : <Runs automation={automation} agent={agent} workspace={workspace} hideEmpty={empty} />}</AgentActivity></Suspense>}
+              : <Suspense fallback={null}><AgentActivity agent={agent} overseer={pick === 'overseer'} workspace={workspace} requestsAbove={pick === 'all' && inboxVisible} showRequest={showRequest}>{pick === 'overseer' ? null : <Runs automation={automation} agent={agent} workspace={workspace} hideEmpty={empty} />}</AgentActivity></Suspense>}
             {agent && tab === 'runs' && !routines.length && <button className="link ag-add-routine" disabled={state.readOnly.includes('routines') || busy}
               onClick={() => { setNewRoutineFor(pick); go('routines', pick); }}>Add a routine</button>}
           </>)}

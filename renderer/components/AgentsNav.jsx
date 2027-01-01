@@ -19,10 +19,10 @@ function Entry({ current, level = 0, icon, name, detail, status, tone, ...props 
 
 export function AgentsNav({ automation: { state }, pick, tab, official, workspace, scope }) {
   const connections = useStore(s => s.app.connections);
+  const requestCount = useStore(s => s.approvals.length);
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
   const agents = state?.agents || [];
-  const { waiting } = runCounts(scope?.executions || []);
   const linkOf = a => connections.find(c => c.id === a.connectionId);
   const rows = organization(agents, a => (scope.includes(a) || a.id === pick) &&
     (!query || [a.name, a.model, linkOf(a)?.name].join(' ').toLowerCase().includes(query)));
@@ -32,7 +32,7 @@ export function AgentsNav({ automation: { state }, pick, tab, official, workspac
     <label className="side-search"><Search size={14} /><input type="search" value={search} placeholder="Search agents" aria-label="Search agents" spellCheck={false} onChange={e => setSearch(e.target.value)} /></label>
     <nav className="ag-nav" aria-label="Agents">
       <ul className="ag-nav-list">
-        <Entry current={pick === 'all'} name="Overview" icon={<Users size={16} />} status={needsLabel(waiting)} tone="attention"
+        <Entry current={pick === 'all'} name="Overview" icon={<Users size={16} />} status={needsLabel(requestCount)} tone="attention"
           onClick={() => { if (pick !== 'all') openAgents(tab === 'routines' ? tab : 'runs', 'all'); }} />
         {official && <Entry current={pick === 'overseer'} name="Overseer runs" icon={<Mark size={16} />} onClick={() => { if (pick !== 'overseer') openAgents('runs', 'overseer'); }} />}
       </ul>

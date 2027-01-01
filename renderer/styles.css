@@ -378,8 +378,17 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .approval-title { font-size: 13.5px; margin-bottom: 8px; }
 .approval-title code { font-size: 12px; }
 .approval-detail { font-size: 12.5px; color: var(--text-2); margin: -4px 0 8px; overflow-wrap: anywhere; }
-.approval-input { margin: 0 0 10px; max-height: 160px; overflow: auto; font-size: 11.5px; background: var(--surface); border-radius: 7px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-input { margin: 0 0 10px; font-size: 11.5px; font-family: var(--mono); background: var(--code); border-radius: 7px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.req-content { display: grid; gap: 6px; margin-bottom: 10px; min-width: 0; }
+.req-content .approval-input { margin: 0; }
+.req-warning { font-size: 12px; color: var(--warning); overflow-wrap: anywhere; }
+.req-expand { justify-self: start; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.req-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 12px; color: var(--text-2); margin-bottom: 8px; overflow-wrap: anywhere; }
+.req-meta code { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); }
+.req-reason { display: grid; gap: 2px; font-size: 12.5px; color: var(--text-2); margin-bottom: 8px; overflow-wrap: anywhere; }
+.req-meta-label { font-size: 11px; font-weight: 600; color: var(--text-3); }
+.req-ends { font-size: 12px; color: var(--text-3); margin-bottom: 10px; }
 
 .working { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
 .activity { margin-top: 2px; }
@@ -1034,6 +1043,7 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border: 1px solid var(--bord
 .run-task-head:hover { background: var(--hover); }
 .run-task.running .run-task-head { background: var(--selected); }
 .run-task-meta { font-size: 12px; color: var(--text-3); }
+.run-task.waiting .run-task-meta { color: var(--warning); }
 .run-task.failed .run-task-meta { color: var(--danger); }
 .run-summary { margin: 0; color: var(--text-2); white-space: pre-wrap; }
 
@@ -1066,6 +1076,7 @@ button.turn-agent:hover { background: var(--hover); }
 .turn-agent-task { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-agent-state { flex: none; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .turn-agent-state.running { color: var(--text); }
+.turn-agent-state.waiting { color: var(--warning); }
 .turn-agent-state.failed { color: var(--danger); }
 .turn-agent > svg:last-child { flex: none; color: var(--text-3); }
 .run-review { margin-top: 8px; font-size: 12px; color: var(--text-3); }

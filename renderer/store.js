@@ -20,11 +20,12 @@ let state = {
   started: {}, // threadId -> when the running turn started (ms)
   tasks: {}, // threadId -> background tasks of its open Claude Code process
   approvals: [], // approval requests and model questions; questions carry `questions`
+  questionDrafts: {}, // requestId -> { picked: { qId: string[] }, other: { qId: string } }
   // panes: the thread IDs (or null for empty slots) in the current layout; threadId is the active pane.
   // layout: preset id from layouts.mjs. cols/rows: track fractions.
   // agentsPage: the open part of the Agents page, 'runs', 'routines', 'memory', or 'profile', for agentsPick. It covers the conversation, as skillsPage does.
   // terminal: the Terminal page is open. tabs: the page each sidebar tab (chat, code) showed last.
-  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, agentsPick: 'all', agentsStarter: null, agentsDraft: 0, agentsLast: { part: 'runs', pick: 'all' }, agentsReset: 0, agentsDirty: false, searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
+  ui: { view: null, workspaceId: null, threadId: null, projectId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, agentsPick: 'all', agentsStarter: null, agentsDraft: 0, agentsLast: { part: 'runs', pick: 'all' }, agentsReset: 0, agentsDirty: false, focusRequests: 0, searchTarget: null, panes: [], layout: 'single', cols: [1], rows: [1], focus: false, panel: null, settings: null, sidebar: true, tabs: {} },
   toast: null,
   limits: {}, // cli -> plan limits reading (see renderer/limits.js)
   runs: {}, // planner run id -> run (electron/planner.js view)
@@ -205,6 +206,15 @@ export function openAgents(part, pick, starter = null) {
       : { agentsStarter: null, agentsLast: target })
   });
 }
+export function openRequests() {
+  return leaveAgentDraft(() => {
+    const target = { part: 'runs', pick: 'all' };
+    applyUi({
+      agentsPage: target.part, agentsPick: target.pick, agentsStarter: null, agentsLast: target,
+      skillsPage: null, settings: null, focusRequests: (state.ui.focusRequests || 0) + 1
+    });
+  });
+}
 export const openProject = id => setUi({ projectId: id, threadId: null, terminal: false, market: false, skillsPage: null, agentsPage: null, workspaceId: id, ...emptyPanes() });
 export const openTerminal = () => setUi({ skillsPage: null, agentsPage: null, terminal: true, threadId: null, projectId: null, market: false, ...emptyPanes() });
 export const openMarket = tab => setUi({ skillsPage: null, agentsPage: null, market: true, terminal: false, threadId: null, projectId: null, ...emptyPanes(), ...(typeof tab === 'string' ? { marketTab: tab } : {}) });
@@ -362,7 +372,9 @@ export function start() {
       const ui = stream(s.ui, saved?.parts || [], saved || { stopped: true });
       const live = { ...s.live };
       delete live[threadId];
-      return { live, ui, approvals: s.approvals.filter(a => a.threadId !== threadId) };
+      const questionDrafts = { ...s.questionDrafts };
+      for (const a of s.approvals) if (a.threadId === threadId) delete questionDrafts[a.id];
+      return { live, ui, approvals: s.approvals.filter(a => a.threadId !== threadId), questionDrafts };
     }));
     if (error) toast(error);
   });
@@ -372,9 +384,17 @@ export function start() {
   const add = request => set(s => (ended?.has(request.id) || s.approvals.some(a => a.id === request.id) ? {} : { approvals: [...s.approvals, request] }));
   api.on('approval', add);
   api.on('question', add);
-  api.on('approval-done', ({ id }) => { ended?.add(id); set(s => ({ approvals: s.approvals.filter(a => a.id !== id) })); });
+  api.on('approval-done', ({ id }) => {
+    ended?.add(id);
+    set(s => {
+      const questionDrafts = { ...s.questionDrafts };
+      delete questionDrafts[id];
+      return { approvals: s.approvals.filter(a => a.id !== id), questionDrafts };
+    });
+  });
   call('decisions:pending').then(list => list.forEach(add)).catch(toast).finally(() => { ended = null; });
   api.on('open-thread', id => guard(openThread)(id));
+  try { api.on('open-requests', () => guard(openRequests)()); } catch { /* Main/preload may not emit open-requests yet. */ }
   api.on('menu', action => {
     if (action === 'next-area') moveArea(1);
     if (action === 'previous-area') moveArea(-1);
@@ -402,16 +422,37 @@ export function start() {
   refresh().catch(toast);
 }
 
-export async function answerApproval(id, decision) {
-  const settled = await call('run:approve', id, decision);
-  set(s => ({ approvals: s.approvals.filter(a => a.id !== id) }));
-  if (settled === false) toast('This request was already answered or has ended.');
+export function setQuestionDraft(id, update) {
+  set(s => {
+    const prev = s.questionDrafts[id] || { picked: {}, other: {} };
+    const next = typeof update === 'function' ? update(prev) : update;
+    const questionDrafts = { ...s.questionDrafts };
+    if (next == null) delete questionDrafts[id];
+    else questionDrafts[id] = next;
+    return { questionDrafts };
+  });
 }
 
-export async function answerQuestion(id, answers) {
+export async function answerApproval(id, decision, { silent = false } = {}) {
+  const settled = await call('run:approve', id, decision);
+  set(s => {
+    const questionDrafts = { ...s.questionDrafts };
+    delete questionDrafts[id];
+    return { approvals: s.approvals.filter(a => a.id !== id), questionDrafts };
+  });
+  if (!silent && settled === false) toast('This request was already answered or has ended.');
+  return settled;
+}
+
+export async function answerQuestion(id, answers, { silent = false } = {}) {
   const settled = await call('run:answer', id, answers);
-  set(s => ({ approvals: s.approvals.filter(a => a.id !== id) }));
-  if (settled === false) toast('These questions were already answered or have ended.');
+  set(s => {
+    const questionDrafts = { ...s.questionDrafts };
+    delete questionDrafts[id];
+    return { approvals: s.approvals.filter(a => a.id !== id), questionDrafts };
+  });
+  if (!silent && settled === false) toast('These questions were already answered or have ended.');
+  return settled;
 }
 
 // In-app dialogs. Electron has no window.prompt, and the native confirm sheet does not match the app.

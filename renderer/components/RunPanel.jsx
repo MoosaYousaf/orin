@@ -58,6 +58,8 @@ function RunActions({ run }) {
 }
 
 function Run({ run, earlier = false }) {
+  const approvals = useStore(s => s.approvals);
+  const waitingThreads = useMemo(() => new Set(approvals.map(a => a.threadId)), [approvals]);
   if (earlier) return (
     <section className="run" aria-label={`Earlier run ${run.id}`}>
       <div className="run-state">Earlier run {run.id} · {stateOf(run)}</div>
@@ -83,9 +85,10 @@ function Run({ run, earlier = false }) {
       {run.plan ? <details className="run-plan" open={!run.tasks.length}><summary>Plan</summary><pre>{run.plan}</pre></details> : null}
       <ol className="run-tasks">
         {run.tasks.map(t => (
-          <li key={t.n} className={`run-task ${t.status}`}>
+          <li key={t.n} className={`run-task ${waitingThreads.has(t.threadId) ? 'waiting' : t.status}`}>
             {(() => {
-              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{TASK[t.status] || t.status}{t.merged ? ' · merged' : ''}{checkText(t.check)} · {t.name ? `${t.name} · ` : ''}{t.engineer.label} · {t.review ? 'review' : t.strength}</span></>;
+              const waiting = waitingThreads.has(t.threadId);
+              const body = <><span className="run-task-title">{t.n}. {t.title}</span><span className="run-task-meta">{waiting ? 'Waiting for you' : TASK[t.status] || t.status}{t.merged ? ' · merged' : ''}{checkText(t.check)} · {t.name ? `${t.name} · ` : ''}{t.engineer.label} · {t.review ? 'review' : t.strength}</span></>;
               // After Apply or Discard the engineer conversations are gone; the summary stays here.
               return closed ? <div className="run-task-head">{body}</div> : <button className="run-task-head" onClick={guard(() => openThread(t.threadId))} title="Open the engineer's conversation">{body}</button>;
             })()}

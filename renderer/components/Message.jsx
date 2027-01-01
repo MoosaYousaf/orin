@@ -18,7 +18,8 @@ import { Attachments } from './Attachments.jsx';
 import { FileCard, ToolFiles, ExportMenu, exportText, snippetName, previewKind, SnippetPreview, LABELS } from './Files.jsx';
 import { listKeys, useReturnFocus } from '../focus.js';
 import { notesText } from './useAutomation.js';
-import { useStore, answerApproval, answerQuestion, guard, call, openAgents, toast, copyText } from '../store.js';
+import { useStore, guard, call, openAgents, toast, copyText } from '../store.js';
+import { Approval, Question } from './Requests.jsx';
 
 const plugins = [remarkGfm, linkReferences];
 const ArtifactContext = createContext(false);
@@ -141,68 +142,6 @@ function ToolCall({ part, live }) {
     </div>
     {!live ? <ToolFiles part={part} /> : null}
   </>;
-}
-
-function Approval({ request }) {
-  const act = decision => guard(() => answerApproval(request.id, decision));
-  if (request.kind === 'sign-in') return (
-    <div className="approval" role="group" aria-label="Connector sign-in">
-      <div className="approval-title"><strong>{request.server}</strong> needs you to sign in.</div>
-      <div className="approval-detail">Sign in opens its page in your browser. The reply continues after you approve. Skip continues without {request.server}.</div>
-      <div className="approval-actions">
-        <button className="btn" onClick={act('deny')}>Skip</button>
-        <button className="btn primary" onClick={act('allow')}>Sign in</button>
-      </div>
-    </div>
-  );
-  return (
-    <div className="approval" role="group" aria-label="Tool approval">
-      <div className="approval-title">Allow <strong>{request.server}</strong> to run <code>{request.tool}</code>?</div>
-      {request.description ? <div className="approval-detail">{request.description}</div> : null}
-      {request.blockedPath ? <div className="approval-detail">Path: <code>{request.blockedPath}</code></div> : null}
-      <pre className="approval-input">{show(request.input)}</pre>
-      <div className="approval-actions">
-        <button className="btn" onClick={act('deny')}>Deny</button>
-        <button className="btn" onClick={act('always')}>Always allow {request.tool} in this chat</button>
-        <button className="btn primary" onClick={act('allow')}>Allow once</button>
-      </div>
-    </div>
-  );
-}
-
-// Questions from the model. Each question takes one option (or several with multiSelect), or the user's own text.
-function Question({ request }) {
-  const [picked, setPicked] = useState({}); // question id -> labels
-  const [other, setOther] = useState({}); // question id -> typed answer
-  const toggle = (q, label) => setPicked(p => {
-    const now = p[q.id] || [];
-    return { ...p, [q.id]: q.multiSelect ? (now.includes(label) ? now.filter(l => l !== label) : [...now, label]) : [label] };
-  });
-  const answers = Object.fromEntries(request.questions.map(q => [q.id, [...(picked[q.id] || []), ...(other[q.id]?.trim() ? [other[q.id].trim()] : [])].slice(0, q.multiSelect ? 99 : 1)]));
-  const ready = request.questions.every(q => answers[q.id].length);
-  const send = value => guard(() => answerQuestion(request.id, value))();
-  return (
-    <div className="question" role="group" aria-label="Questions from the model">
-      {request.questions.map(q => (
-        <fieldset key={q.id} className="question-item">
-          <legend>{q.header ? <span className="question-header">{q.header}</span> : null}{q.question}</legend>
-          <div className="question-options">
-            {q.options.map(o => (
-              <button key={o.label} className={`question-option ${(picked[q.id] || []).includes(o.label) ? 'on' : ''}`} aria-pressed={(picked[q.id] || []).includes(o.label)} onClick={() => { toggle(q, o.label); if (!q.multiSelect) setOther(t => ({ ...t, [q.id]: '' })); }}>
-                <strong>{o.label}</strong>{o.description ? <span>{o.description}</span> : null}
-              </button>
-            ))}
-          </div>
-          <input className="question-other" aria-label={`Your own answer: ${q.question}`} placeholder={q.multiSelect ? 'Add your own answer' : 'Or type your own answer'} value={other[q.id] || ''}
-            onChange={e => { const value = e.target.value; setOther(t => ({ ...t, [q.id]: value })); if (!q.multiSelect && value) setPicked(p => ({ ...p, [q.id]: [] })); }} />
-        </fieldset>
-      ))}
-      <div className="approval-actions">
-        <button className="btn" onClick={() => send(null)}>Skip</button>
-        <button className="btn primary" disabled={!ready} onClick={() => send(answers)}>Send answers</button>
-      </div>
-    </div>
-  );
 }
 
 function ReplyText({ part, index, messageIndex, live, interrupted, artifacts }) {
