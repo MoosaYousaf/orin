@@ -411,8 +411,9 @@ kbd { font-size: 10.5px; color: var(--text-3); margin-left: auto; letter-spacing
 .req-diff-pre .diff-del { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
 .req-diff-more { padding: 4px 10px 6px; font-size: 11.5px; color: var(--text-3); }
 .req-dropped-options { margin-top: 6px; }
-.req-key-hints { display: none; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 11.5px; color: var(--text-3); }
-.req-key-hints kbd { padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); font-size: 10.5px; line-height: 1.3; }
+.req-key-hints { display: none; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; font-size: 11.5px; color: var(--text-3); }
+.req-key-hints kbd { margin-left: 0; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); font-size: 10.5px; line-height: 1.3; }
+.req-key-hints span { margin-right: 8px; }
 .req-row:focus-within .req-key-hints { display: flex; }
 
 .working { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-3); margin-top: 2px; }

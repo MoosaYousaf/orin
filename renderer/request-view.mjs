@@ -157,6 +157,7 @@ export function scanRequestMetadata(request, owner = null) {
   push('reason', request?.description);
   push('note', request?.detailNote);
   push('truncated', request?.truncated);
+  push('text from agent', request?.contentText);
   if (owner) {
     push('title', owner.title);
     push('agent', owner.agent);

@@ -331,6 +331,7 @@ export function Approval({
   const localRef = useRef(null);
   const contentRef = useRef(null);
   const diffRef = useRef(null);
+  const agentTextRef = useRef(null);
   const coolTimerRef = useRef(null);
   const cliServers = useCliServers();
   const sharedNow = useSharedNow(externalNow === undefined && Boolean(request.endsAt ?? request.expiresAt));
@@ -347,14 +348,16 @@ export function Approval({
 
   const extracted = useMemo(() => extractContent(request), [request]);
   const info = useMemo(() => inspectContent(extracted.text), [extracted.text]);
+  const agentTextInfo = useMemo(() => inspectContent(typeof request.contentText === 'string' ? request.contentText : ''), [request.contentText]);
   const diffInfo = useMemo(() => inspectDiffs(request.diffs), [request.diffs]);
   const owner = useMemo(() => ownerInfo(request, thread), [request, thread]);
   const metaScan = useMemo(() => scanRequestMetadata(request, owner), [request, owner]);
   const action = useMemo(() => actionLabel(request, cliServers), [request, cliServers]);
 
   const hasTruncatedContent = info.truncated;
+  const hasTruncatedAgentText = agentTextInfo.truncated;
   const hasTruncatedDiff = diffInfo.truncated;
-  const needsReview = request.kind !== 'sign-in' && request.detail !== false && (hasTruncatedContent || hasTruncatedDiff) && !expanded;
+  const needsReview = request.kind !== 'sign-in' && request.detail !== false && (hasTruncatedContent || hasTruncatedAgentText || hasTruncatedDiff) && !expanded;
   const choices = allowedChoices(request, { inbox });
   const isSignIn = request.kind === 'sign-in';
   const noDetail = request.detail === false;
@@ -368,7 +371,7 @@ export function Approval({
   useEffect(() => {
     const justOpened = expanded && !prevExpandedRef.current;
     prevExpandedRef.current = expanded;
-    if (!justOpened || (!hasTruncatedContent && !hasTruncatedDiff)) return;
+    if (!justOpened || (!hasTruncatedContent && !hasTruncatedAgentText && !hasTruncatedDiff)) return;
     const untilTime = Date.now() + REVIEW_COOL_MS;
     setReadyAt(untilTime);
     setCooling(true);
@@ -379,9 +382,14 @@ export function Approval({
     }, REVIEW_COOL_MS + 10);
     // Focus goes to the content box, never to Allow.
     queueMicrotask(() => {
-      (diffInfo.items.length && hasTruncatedDiff ? diffRef.current : contentRef.current)?.focus({ preventScroll: true });
+      const target = hasTruncatedDiff && diffInfo.items.length
+        ? diffRef.current
+        : hasTruncatedContent && info.safe
+          ? contentRef.current
+          : agentTextRef.current;
+      target?.focus({ preventScroll: true });
     });
-  }, [expanded, hasTruncatedContent, hasTruncatedDiff, diffInfo.items.length]);
+  }, [expanded, hasTruncatedContent, hasTruncatedAgentText, hasTruncatedDiff, diffInfo.items.length, info.safe]);
 
   useEffect(() => () => { if (coolTimerRef.current) clearTimeout(coolTimerRef.current); }, []);
 
@@ -454,7 +462,19 @@ export function Approval({
       {sanitizedBlockedPath ? <div className="approval-detail">Path: <code>{sanitizedBlockedPath}</code></div> : null}
       <LocationsBlock locations={request.locations} />
       {noDetail ? (
-        <div className="approval-detail">{noAllowReason || 'This provider did not send details for this request.'}</div>
+        <div className="approval-detail">
+          {noAllowReason || 'This provider did not send details for this request.'}
+          {agentTextInfo.safe ? (
+            <RequestContent
+              label="Text from the agent"
+              raw={request.contentText}
+              expanded={expanded}
+              contentRef={contentRef}
+              onReview={toggleExpand}
+              showReview={hasTruncatedAgentText}
+            />
+          ) : null}
+        </div>
       ) : (
         <>
           <RequestContent
@@ -472,6 +492,16 @@ export function Approval({
             onReview={toggleExpand}
             showReview={hasTruncatedDiff}
           />
+          {agentTextInfo.safe ? (
+            <RequestContent
+              label="Text from the agent"
+              raw={request.contentText}
+              expanded={expanded}
+              contentRef={agentTextRef}
+              onReview={toggleExpand}
+              showReview={hasTruncatedAgentText}
+            />
+          ) : null}
           {sanitizedTruncated ? <div className="req-truncated" role="note">{sanitizedTruncated}</div> : null}
           {noAllowReason && !choices.has('allow') ? <div className="approval-detail">{noAllowReason}</div> : null}
           {!choices.has('allow') ? null : request.detailNote ? <div className="approval-detail">{sanitizeText(request.detailNote).text}</div> : null}

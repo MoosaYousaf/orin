@@ -675,7 +675,7 @@ app.whenReady().then(async () => {
     const engineer = (n, name) => ({ n, name, title: 'Part ' + n, status: 'running', strength: 'mid', turn: lastInput, startedAt: Date.now() - 5000, threadId: 'smoke-engineer-' + n, engineer: { connectionId: 'claude-code', label: name + ' · Claude Code' } });
     const turnRun = tasks => win.webContents.send('planner', { id: 'smoke-turn', threadId: 't1', state: 'discarded', createdAt: 1, plan: '', used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 1, top: 2, dispatches: 25 }, tasks });
     // The reader is at the end, so the view follows; an earlier step scrolled up.
-    await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
+    await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; e.dispatchEvent(new Event('scroll')); return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
     win.webContents.send('run-update', { threadId: 't1', parts: [text('Both work now.')] });
     turnRun([engineer(1, 'Builder'), engineer(2, 'Reviewer')]);
     await until(win, `document.querySelector('.msg.live .turn-agents-head')?.textContent === '2 agents working' && document.querySelectorAll('.msg.live .turn-agent').length === 2`, 'the live reply shows the agents that work on it');
@@ -699,7 +699,8 @@ app.whenReady().then(async () => {
     win.webContents.send('run-update', { threadId: 't1', parts: [text('Checking the docs connector.'), { type: 'tool', id: 'c', name: 'search', server: 'Notion', input: { query: 'release plan' }, status: 'pending' }] });
     win.webContents.send('approval', { id: 'p1', threadId: 't1', callId: 'c', server: 'Notion', tool: 'search', input: { query: 'release plan' } });
     win.webContents.send('question', { id: 'q1', threadId: 't1', callId: 'q', server: 'Claude Code', questions: [{ id: '0', header: 'Scope', question: 'Which releases should I cover?', multiSelect: false, options: [{ label: 'Only 2.x', description: 'The current major version.' }, { label: 'All releases', description: 'Includes 1.x.' }] }] });
-    await until(win, `!!document.querySelector('.approval') && !!document.querySelector('.question:not([data-guarded])') && !!document.querySelector('.send.stop')`, 'live reply, approval, and question render');
+    await until(win, `!!document.querySelector('.approval') && !!document.querySelector('.question') && !!document.querySelector('.send.stop')`, 'live reply, approval, and question render');
+    await sleep(600); // wait past the 500ms position guard after the live card scrolls in
     await clickText(win, '.question-option', 'All releases');
     await until(win, `!document.querySelector('.question .btn.primary').disabled`, 'an option enables Send answers');
     await win.webContents.executeJavaScript(`document.querySelector('.question').scrollIntoView({ block: 'end' })`);
@@ -2454,14 +2455,12 @@ app.whenReady().then(async () => {
       }
 
       // Position guard check: scroll changes row coordinates and sets data-guarded.
-      const scrollGuarded = await win.webContents.executeJavaScript(`(() => {
+      await win.webContents.executeJavaScript(`(() => {
         const scroller = document.querySelector('.ag-main');
-        const before = scroller.scrollTop;
-        scroller.scrollTop = before + 80;
+        scroller.scrollTop += 80;
         scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
-        return !!document.querySelector('[data-request-id="inbox-mcp"][data-guarded="true"]');
       })()`);
-      if (!scrollGuarded) throw new Error('Real position guard did not activate after scroll');
+      await until(win, `!!document.querySelector('[data-request-id="inbox-mcp"][data-guarded="true"]')`, 'real position guard activates after scroll');
 
       // Long command requiring Review (separate button from disabled Allow once), real double-click on Review.
       win.webContents.send('approval-done', { id: 'inbox-bidi' });

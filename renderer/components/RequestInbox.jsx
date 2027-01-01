@@ -137,7 +137,7 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
         if (item.settled || pendingRef.current.has(item.id)) return item;
         // Request disappeared externally: keep its full height in place briefly so nothing jumps under pointer.
         scheduleFlush(item.id, MIN_LINGER_MS);
-        const height = rowHeights.current.get(item.id) || rowRefs.current.get(item.id)?.getBoundingClientRect().height || 0;
+        const height = rowRefs.current.get(item.id)?.getBoundingClientRect().height || rowHeights.current.get(item.id) || 0;
         return { ...item, settled: { outcome: 'stale', at: nowTime, height } };
       });
       const added = sortOldestFirst(approvals.filter(a => !keptIds.has(a.id)))
@@ -185,7 +185,7 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
 
   const markSettled = useCallback((req, outcome) => {
     const at = Date.now();
-    const height = rowHeights.current.get(req.id) || rowRefs.current.get(req.id)?.getBoundingClientRect().height || 0;
+    const height = Math.max(rowHeights.current.get(req.id) || 0, rowRefs.current.get(req.id)?.getBoundingClientRect().height || 0);
     let targetId = null;
     setRows(current => {
       const next = current.map(item => (item.id === req.id ? { ...item, settled: { outcome, at, height } } : item));
@@ -213,6 +213,9 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
 
   const settleApproval = useCallback(async (req, decision) => {
     if (pendingRef.current.has(req.id) || isRowGuarded(req.id)) return;
+    // Capture height BEFORE disabling buttons (disabling drops :focus-within and hides key hints).
+    const preHeight = rowRefs.current.get(req.id)?.getBoundingClientRect().height || 0;
+    if (preHeight > 0) rowHeights.current.set(req.id, preHeight);
     pendingRef.current.add(req.id);
     setBusyIds(new Set(pendingRef.current));
     setErrors(prev => {
@@ -241,6 +244,8 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
 
   const settleQuestion = useCallback(async (req, answers) => {
     if (pendingRef.current.has(req.id) || isRowGuarded(req.id)) return;
+    const preHeight = rowRefs.current.get(req.id)?.getBoundingClientRect().height || 0;
+    if (preHeight > 0) rowHeights.current.set(req.id, preHeight);
     pendingRef.current.add(req.id);
     setBusyIds(new Set(pendingRef.current));
     setErrors(prev => {
@@ -402,6 +407,7 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
               data-request-id={req.id}
               data-guarded={guarded || undefined}
               className="req-row"
+              style={busy && rowHeights.current.get(req.id) ? { minHeight: `${rowHeights.current.get(req.id)}px` } : undefined}
               role="group"
               tabIndex={isRoving ? 0 : -1}
               aria-label={label}

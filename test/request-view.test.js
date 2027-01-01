@@ -110,6 +110,7 @@ test('scanRequestMetadata catches hidden characters in path, folder, reason, tit
     cwd: '/tmp/\u202Erepo',
     blockedPath: '/etc/\u0007hosts',
     description: 'ok\u200D',
+    contentText: 'note\u202E',
     owner: { title: 'Task\u202A 1', workspace: 'ws\uFEFF' },
     questions: [{ header: 'H\u200B', question: 'Q\u202E?', options: [{ label: 'Opt\u200B', description: 'D\u200C' }] }]
   });
@@ -118,6 +119,7 @@ test('scanRequestMetadata catches hidden characters in path, folder, reason, tit
   assert.ok(res.fields.includes('folder'));
   assert.ok(res.fields.includes('path'));
   assert.ok(res.fields.includes('reason'));
+  assert.ok(res.fields.includes('text from agent'));
   assert.ok(res.fields.includes('title'));
   assert.ok(res.fields.includes('workspace'));
   assert.ok(res.fields.includes('question header'));
