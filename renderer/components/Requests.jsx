@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ASSIST_PRESS_MS,
   MOVE_GUARD_MS,
+  PREVIEW_LINES,
   REVIEW_COOL_MS,
   actionLabel,
   allowedChoices,
   alwaysLabel,
+  clockDue,
   cwdLabelText,
   endsText,
+  shortenMiddle,
   extractContent,
   inspectContent,
   inspectDiffs,
@@ -29,7 +33,7 @@ function subscribeClock(cb) {
     clockTimer = setInterval(() => {
       const now = Date.now();
       for (const fn of clockSubscribers) fn(now);
-    }, 15_000);
+    }, 1_000);
   }
   return () => {
     clockSubscribers.delete(cb);
@@ -39,17 +43,19 @@ function subscribeClock(cb) {
     }
   };
 }
-export function useSharedNow(active = true) {
+export function useSharedNow(active = true, deadlines = []) {
   const [now, setNow] = useState(() => Date.now());
+  const deadlinesRef = useRef(deadlines);
+  deadlinesRef.current = deadlines;
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    return subscribeClock(setNow);
+    return subscribeClock(t => setNow(previous => (clockDue(previous, t, deadlinesRef.current) ? t : previous)));
   }, [active]);
   return now;
 }
 
-// Tracks real screen coordinates of an element. If it shifts (scroll, resize, sibling change,
+// Tracks real screen coordinates of an element. When it appears or shifts (scroll, resize, sibling change,
 // collapse, new row), buttons ignore input for MOVE_GUARD_MS (500ms).
 export function usePositionGuard(ref) {
   const rectRef = useRef(null);
@@ -57,22 +63,29 @@ export function usePositionGuard(ref) {
   const timerRef = useRef(null);
   const [guarded, setGuarded] = useState(false);
 
+  const arm = useCallback(() => {
+    movedAtRef.current = Date.now();
+    setGuarded(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      if (Date.now() - movedAtRef.current >= MOVE_GUARD_MS) setGuarded(false);
+    }, MOVE_GUARD_MS + 10);
+  }, []);
+
   const check = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const next = { top: rect.top, left: rect.left };
-    if (rectRef.current && rectMoved(rectRef.current, next)) {
-      movedAtRef.current = Date.now();
-      setGuarded(true);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
-        if (Date.now() - movedAtRef.current >= MOVE_GUARD_MS) setGuarded(false);
-      }, MOVE_GUARD_MS + 10);
-    }
+    if (rectRef.current && rectMoved(rectRef.current, next)) arm();
     rectRef.current = next;
-  }, [ref]);
+  }, [arm, ref]);
+
+  useLayoutEffect(() => {
+    arm();
+    return () => clearTimeout(timerRef.current);
+  }, [arm]);
 
   useLayoutEffect(() => {
     check();
@@ -94,23 +107,11 @@ export function usePositionGuard(ref) {
       window.removeEventListener('scroll', onMove, true);
       window.removeEventListener('resize', onMove);
       ro?.disconnect();
-      if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, [check, ref]);
 
   const isGuarded = useCallback(() => movedAtRef.current > 0 && Date.now() - movedAtRef.current < MOVE_GUARD_MS, []);
   return { guarded, isGuarded, checkPosition: check };
-}
-
-function useCliServers() {
-  const connections = useStore(s => s.app?.connections);
-  return useMemo(() => {
-    const set = new Set();
-    for (const c of connections || []) {
-      if (c?.kind === 'cli' && c.name) set.add(c.name);
-    }
-    return set;
-  }, [connections]);
 }
 
 function ignoreRepeatedConfirm(e) {
@@ -121,7 +122,8 @@ function ignoreRepeatedConfirm(e) {
 }
 
 // Allow / Always button that only accepts its own pointerdown->click or keydown->keyup
-// that began AFTER the button became available (not disabled, cooling, or move-guarded).
+// that began AFTER the button became available (not disabled, cooling, or move-guarded). A press without a pointer
+// (VoiceOver: click detail 0) counts only on the focused button after ASSIST_PRESS_MS.
 function SafeAllowButton({ buttonRef, className, disabled, guarded, isGuarded, cooling, label, ariaLabel, onConfirm }) {
   const available = !disabled && !cooling;
   const enabledAtRef = useRef(available ? Date.now() : Infinity);
@@ -183,8 +185,9 @@ function SafeAllowButton({ buttonRef, className, disabled, guarded, isGuarded, c
       onClick={e => {
         const armed = pointerArmedRef.current;
         pointerArmedRef.current = false;
-        if (e.detail === 0 && !armed) return;
-        if (!armed || !available || isGuarded() || Date.now() < enabledAtRef.current) return;
+        if (!available || isGuarded() || Date.now() < enabledAtRef.current) return;
+        const assisted = e.detail === 0 && document.activeElement === e.currentTarget && Date.now() - enabledAtRef.current >= ASSIST_PRESS_MS;
+        if (!armed && !assisted) return;
         onConfirm();
       }}
     >
@@ -207,7 +210,6 @@ function DiffBlock({ diffInfo, expanded, contentRef, onReview, showReview }) {
     <div className="req-box req-diff-box" ref={contentRef} tabIndex={-1} aria-label="Requested file changes">
       <div className="req-box-head">
         <span className="req-box-label">Changes</span>
-        {diffInfo.warning ? <span className="req-warning" role="note">{diffInfo.warning}</span> : null}
       </div>
       <div className="req-diff-list">
         {diffInfo.items.map((item, idx) => {
@@ -243,7 +245,6 @@ export function RequestContent({ label, raw, expanded, contentRef, onReview, sho
     <div className="req-box" ref={contentRef} tabIndex={-1} aria-label={label || 'Request content'}>
       <div className="req-box-head">
         <span className="req-box-label">{label || 'Details'}</span>
-        {info.warning ? <span className="req-warning" role="note">{info.warning}</span> : null}
       </div>
       <pre className="approval-input">{shown}</pre>
       {showReview && info.truncated ? (
@@ -261,17 +262,15 @@ export function RequestContent({ label, raw, expanded, contentRef, onReview, sho
   );
 }
 
-function MetaLine({ request, thread, folder, now, inbox }) {
+function MetaLine({ request, thread, now, inbox }) {
   const owner = ownerInfo(request, thread);
   const ends = endsText(request, now);
-  const cwd = request.cwd ? sanitizeText(request.cwd).text : (folder ? sanitizeText(folder).text : '');
-  const cwdLabel = cwdLabelText(request);
+  const cwd = request.cwd ? sanitizeText(request.cwd).text : '';
   return (
-    <div className="req-meta-line">
-      <span className="req-owner-kind">{owner.label}</span>
-      {inbox ? (
-        <>
-          <span aria-hidden="true">·</span>
+    <>
+      <div className="req-meta-line">
+        <span className="req-owner-kind">{owner.label}</span>
+        {inbox ? (
           <button
             type="button"
             className="link req-owner-link"
@@ -280,29 +279,43 @@ function MetaLine({ request, thread, folder, now, inbox }) {
           >
             {owner.title}
           </button>
-        </>
-      ) : (
-        owner.title ? <><span aria-hidden="true">·</span><span>{owner.title}</span></> : null
-      )}
-      {owner.workspace ? <><span aria-hidden="true">·</span><span>{owner.workspace}</span></> : null}
-      {cwd ? <><span aria-hidden="true">·</span><span className="req-cwd">{cwdLabel} <code>{cwd}</code></span></> : null}
-      {ends ? <><span aria-hidden="true">·</span><span className="req-ends">{ends}</span></> : null}
-    </div>
+        ) : owner.title ? <span>{owner.title}</span> : null}
+        {owner.workspace ? <span>{owner.workspace}</span> : null}
+        {ends ? <span className="req-ends">{ends}</span> : null}
+      </div>
+      {cwd ? <div className="req-cwd">{cwdLabelText(request)} <code title={cwd}>{shortenMiddle(cwd)}</code></div> : null}
+    </>
   );
 }
 
-function LocationsBlock({ locations }) {
-  if (!Array.isArray(locations) || !locations.length) return null;
+function LocationsBlock({ locations, expanded, onReview }) {
+  if (!locations.length) return null;
+  const long = locations.length > PREVIEW_LINES;
   return (
     <div className="req-locations">
       <span className="req-box-label">Locations</span>
       <ul>
-        {locations.map((loc, i) => {
+        {(expanded ? locations : locations.slice(0, PREVIEW_LINES)).map((loc, i) => {
           const p = sanitizeText(loc?.path || '').text;
           const line = Number.isFinite(loc?.line) ? `:${loc.line}` : '';
           return <li key={`${p}-${i}`}><code>{p}{line}</code></li>;
         })}
       </ul>
+      {long ? (
+        <button type="button" className="btn sm req-review-btn" aria-expanded={expanded} onKeyDown={ignoreRepeatedConfirm} onClick={e => { if (e.detail > 1) return; onReview(); }}>
+          {expanded ? 'Show fewer locations' : `Show all ${locations.length} locations`}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+// The one warning block of a request. The last point sits directly above the buttons.
+function Notice({ points }) {
+  if (!points.length) return null;
+  return (
+    <div className="req-notice" role="note">
+      <ul>{points.map((point, i) => <li key={i}>{point}</li>)}</ul>
     </div>
   );
 }
@@ -316,7 +329,6 @@ export function Approval({
   request,
   inbox = false,
   thread = null,
-  folder = '',
   now: externalNow,
   busy = false,
   guarded: externalGuarded = false,
@@ -333,8 +345,8 @@ export function Approval({
   const diffRef = useRef(null);
   const agentTextRef = useRef(null);
   const coolTimerRef = useRef(null);
-  const cliServers = useCliServers();
-  const sharedNow = useSharedNow(externalNow === undefined && Boolean(request.endsAt ?? request.expiresAt));
+  const deadline = request.endsAt ?? request.expiresAt;
+  const sharedNow = useSharedNow(externalNow === undefined && Boolean(deadline), [deadline]);
   const now = externalNow ?? sharedNow;
 
   const localPos = usePositionGuard(localRef);
@@ -352,26 +364,45 @@ export function Approval({
   const diffInfo = useMemo(() => inspectDiffs(request.diffs), [request.diffs]);
   const owner = useMemo(() => ownerInfo(request, thread), [request, thread]);
   const metaScan = useMemo(() => scanRequestMetadata(request, owner), [request, owner]);
-  const action = useMemo(() => actionLabel(request, cliServers), [request, cliServers]);
+  const action = useMemo(() => actionLabel(request), [request]);
+
+  const reasonInfo = useMemo(() => inspectContent(extracted.reason), [extracted.reason]);
+  const locations = Array.isArray(request.locations) ? request.locations : [];
 
   const hasTruncatedContent = info.truncated;
   const hasTruncatedAgentText = agentTextInfo.truncated;
   const hasTruncatedDiff = diffInfo.truncated;
-  const needsReview = request.kind !== 'sign-in' && request.detail !== false && (hasTruncatedContent || hasTruncatedAgentText || hasTruncatedDiff) && !expanded;
+  // Every received field that does not show in full is behind Review, with or without full details.
+  const long = hasTruncatedContent || hasTruncatedAgentText || hasTruncatedDiff || reasonInfo.truncated || locations.length > PREVIEW_LINES;
+  const needsReview = long && !expanded;
   const choices = allowedChoices(request, { inbox });
   const isSignIn = request.kind === 'sign-in';
   const noDetail = request.detail === false;
-  const noAllowReason = !choices.has('allow')
-    ? (request.detailNote ? sanitizeText(request.detailNote).text : noDetail ? 'This provider did not send details for this request. Open the conversation to inspect it before allowing.' : 'This request can only be denied here.')
-    : (request.detailNote ? sanitizeText(request.detailNote).text : '');
-  const where = request.cwd || (owner.kind === 'engineer' ? '' : folder) || '';
   const ariaTarget = `${action}, ${owner.label}: ${owner.title}`;
+
+  const sanitizedBlockedPath = request.blockedPath ? sanitizeText(request.blockedPath).text : '';
+  const sanitizedServer = sanitizeText(request.server || '').text;
+  const sanitizedTool = sanitizeText(request.tool || '').text;
+  const detailNote = request.detailNote ? sanitizeText(request.detailNote).text : '';
+  const notShown = request.truncated ? sanitizeText(request.truncated).text.replace(/^…\s*\((.*)\)$/, '$1') : '';
+  const points = [
+    request.cwdOutside && 'Runs outside this workspace folder.',
+    metaScan.hasHidden && metaScan.warning,
+    info.warning,
+    diffInfo.warning,
+    !metaScan.fields.includes('reason') && reasonInfo.warning,
+    notShown && `Not shown in full: ${notShown}.`,
+    !choices.has('allow') && !detailNote && !(inbox && noDetail) && 'This request can only be denied here.',
+    inbox && noDetail && 'Open the conversation to allow it.',
+    noDetail && 'The agent did not send all details.',
+    detailNote
+  ].filter(Boolean);
 
   const prevExpandedRef = useRef(expanded);
   useEffect(() => {
     const justOpened = expanded && !prevExpandedRef.current;
     prevExpandedRef.current = expanded;
-    if (!justOpened || (!hasTruncatedContent && !hasTruncatedAgentText && !hasTruncatedDiff)) return;
+    if (!justOpened || !long) return;
     const untilTime = Date.now() + REVIEW_COOL_MS;
     setReadyAt(untilTime);
     setCooling(true);
@@ -386,10 +417,10 @@ export function Approval({
         ? diffRef.current
         : hasTruncatedContent && info.safe
           ? contentRef.current
-          : agentTextRef.current;
+          : agentTextRef.current || localRef.current?.querySelector('.req-box, .req-review-btn');
       target?.focus({ preventScroll: true });
     });
-  }, [expanded, hasTruncatedContent, hasTruncatedAgentText, hasTruncatedDiff, diffInfo.items.length, info.safe]);
+  }, [expanded, long, hasTruncatedContent, hasTruncatedDiff, diffInfo.items.length, info.safe]);
 
   useEffect(() => () => { if (coolTimerRef.current) clearTimeout(coolTimerRef.current); }, []);
 
@@ -405,129 +436,65 @@ export function Approval({
     else guard(() => answerApproval(request.id, decision))();
   };
 
-  const sanitizedReason = extracted.reason ? sanitizeText(extracted.reason).text : '';
-  const sanitizedBlockedPath = request.blockedPath ? sanitizeText(request.blockedPath).text : '';
-  const sanitizedTruncated = request.truncated ? sanitizeText(request.truncated).text : '';
-  const sanitizedServer = sanitizeText(request.server || '').text;
-  const sanitizedTool = sanitizeText(request.tool || '').text;
-
-  if (isSignIn) {
-    return (
-      <div ref={localRef} data-guarded={guarded || undefined} className={`approval${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : 'Connector sign-in'}>
-        <div className="approval-title">
-          <strong>{action}</strong>
-        </div>
-        <MetaLine request={request} thread={thread} folder={inbox ? where : where} now={now} inbox={inbox} />
-        {metaScan.hasHidden ? <div className="req-warning" role="note">{metaScan.warning}</div> : null}
-        {noDetail ? (
-          <div className="approval-detail">{noAllowReason || `This provider did not send details for this request.${inbox ? ' Open the conversation to inspect it.' : ''}`}</div>
-        ) : (
-          <div className="approval-detail">Sign in opens its page in your browser. The reply continues after you approve. Skip continues without {sanitizedServer}.</div>
-        )}
-        {error ? <div className="req-error" role="alert">{error}</div> : null}
-        <div className="approval-actions">
-          {choices.has('deny') ? (
-            <button type="button" className="btn" disabled={busy} aria-disabled={guarded || undefined} aria-label={`Skip: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => decide('deny')}>Skip</button>
-          ) : null}
-          {inbox && noDetail ? (
-            <button type="button" className="btn" disabled={busy} aria-label={`Open conversation: ${owner.title}`} onKeyDown={ignoreRepeatedConfirm} onClick={guard(() => openThread(request.threadId))}>Open conversation</button>
-          ) : choices.has('allow') ? (
-            <SafeAllowButton
-              buttonRef={allowRef}
-              className="btn primary"
-              disabled={busy}
-              guarded={guarded}
-              isGuarded={isGuarded}
-              cooling={cooling}
-              label="Sign in"
-              ariaLabel={`Sign in: ${ariaTarget}`}
-              onConfirm={() => decide('allow')}
-            />
-          ) : null}
-        </div>
-        <KeyHints hints={hints} />
-      </div>
-    );
-  }
+  const title = isSignIn ? 'Connector sign-in' : 'Tool approval';
+  const allowLabel = isSignIn ? 'Sign in' : 'Allow once';
+  const denyLabel = isSignIn ? 'Skip' : 'Deny';
 
   return (
-    <div ref={localRef} data-guarded={guarded || undefined} className={`approval${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : 'Tool approval'}>
+    <div ref={localRef} data-guarded={guarded || undefined} className={`approval${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : title}>
       <div className="approval-title">
         <strong>{action}</strong>
-        {!inbox && sanitizedServer && sanitizedTool ? <span className="req-conv-sub"> · {sanitizedServer}: <code>{sanitizedTool}</code></span> : null}
+        {!inbox && !isSignIn && sanitizedServer && sanitizedTool ? <span className="req-conv-sub"> · {sanitizedServer}: <code>{sanitizedTool}</code></span> : null}
       </div>
-      <MetaLine request={request} thread={thread} folder={where} now={now} inbox={inbox} />
-      {request.cwdOutside ? <div className="req-warning" role="note">Runs outside this workspace folder.</div> : null}
-      {metaScan.hasHidden ? <div className="req-warning" role="note">{metaScan.warning}</div> : null}
+      <MetaLine request={request} thread={thread} now={now} inbox={inbox} />
+      {isSignIn && !noDetail ? <div className="approval-detail">Sign in opens its page in your browser. The reply continues after you approve. Skip continues without {sanitizedServer}.</div> : null}
       {sanitizedBlockedPath ? <div className="approval-detail">Path: <code>{sanitizedBlockedPath}</code></div> : null}
-      <LocationsBlock locations={request.locations} />
-      {noDetail ? (
-        <div className="approval-detail">
-          {noAllowReason || 'This provider did not send details for this request.'}
-          {agentTextInfo.safe ? (
-            <RequestContent
-              label="Text from the agent"
-              raw={request.contentText}
-              expanded={expanded}
-              contentRef={contentRef}
-              onReview={toggleExpand}
-              showReview={hasTruncatedAgentText}
-            />
-          ) : null}
-        </div>
-      ) : (
-        <>
-          <RequestContent
-            label={extracted.label}
-            raw={extracted.text}
-            expanded={expanded}
-            contentRef={contentRef}
-            onReview={toggleExpand}
-            showReview={!diffInfo.items.length || hasTruncatedContent}
-          />
-          <DiffBlock
-            diffInfo={diffInfo}
-            expanded={expanded}
-            contentRef={diffRef}
-            onReview={toggleExpand}
-            showReview={hasTruncatedDiff}
-          />
-          {agentTextInfo.safe ? (
-            <RequestContent
-              label="Text from the agent"
-              raw={request.contentText}
-              expanded={expanded}
-              contentRef={agentTextRef}
-              onReview={toggleExpand}
-              showReview={hasTruncatedAgentText}
-            />
-          ) : null}
-          {sanitizedTruncated ? <div className="req-truncated" role="note">{sanitizedTruncated}</div> : null}
-          {noAllowReason && !choices.has('allow') ? <div className="approval-detail">{noAllowReason}</div> : null}
-          {!choices.has('allow') ? null : request.detailNote ? <div className="approval-detail">{sanitizeText(request.detailNote).text}</div> : null}
-        </>
-      )}
-      {sanitizedReason ? (
-        <div className="req-reason">
-          <span className="req-meta-label">Reason from the model</span>
-          <span>{sanitizedReason}</span>
-        </div>
-      ) : null}
-      {needsReview ? <div className="req-review-note">Review the full content above before allowing.</div> : null}
+      <LocationsBlock locations={locations} expanded={expanded} onReview={toggleExpand} />
+      <RequestContent
+        label={isSignIn ? 'Address' : extracted.label}
+        raw={extracted.text}
+        expanded={expanded}
+        contentRef={contentRef}
+        onReview={toggleExpand}
+        showReview={!diffInfo.items.length || hasTruncatedContent}
+      />
+      <DiffBlock
+        diffInfo={diffInfo}
+        expanded={expanded}
+        contentRef={diffRef}
+        onReview={toggleExpand}
+        showReview={hasTruncatedDiff}
+      />
+      <RequestContent
+        label="Text from the agent"
+        raw={request.contentText}
+        expanded={expanded}
+        contentRef={agentTextRef}
+        onReview={toggleExpand}
+        showReview={hasTruncatedAgentText}
+      />
+      <RequestContent
+        label="Reason from the model"
+        raw={extracted.reason}
+        expanded={expanded}
+        onReview={toggleExpand}
+      />
+      {needsReview && choices.has('allow') ? <div className="req-review-note">Review the full content above before allowing.</div> : null}
       {error ? <div className="req-error" role="alert">{error}</div> : null}
+      <Notice points={points} />
       <div className="approval-actions">
         {choices.has('deny') ? (
-          <button type="button" className="btn" disabled={busy} aria-disabled={guarded || undefined} aria-label={`Deny: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => decide('deny')}>Deny</button>
+          <button type="button" className="btn" disabled={busy} aria-disabled={guarded || undefined} aria-label={`${denyLabel}: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => decide('deny')}>{denyLabel}</button>
         ) : null}
-        {!inbox && choices.has('always') ? (
+        {!inbox && !isSignIn && choices.has('always') ? (
           <SafeAllowButton
             className="btn"
             disabled={busy || needsReview}
             guarded={guarded}
             isGuarded={isGuarded}
             cooling={cooling}
-            label={alwaysLabel(request, cliServers)}
-            ariaLabel={`${alwaysLabel(request, cliServers)}: ${owner.title}`}
+            label={alwaysLabel(request)}
+            ariaLabel={`${alwaysLabel(request)}: ${owner.title}`}
             onConfirm={() => decide('always')}
           />
         ) : null}
@@ -541,8 +508,8 @@ export function Approval({
             guarded={guarded}
             isGuarded={isGuarded}
             cooling={cooling}
-            label="Allow once"
-            ariaLabel={`Allow once: ${ariaTarget}`}
+            label={allowLabel}
+            ariaLabel={`${allowLabel}: ${ariaTarget}`}
             onConfirm={() => decide('allow')}
           />
         ) : null}
@@ -557,7 +524,6 @@ export function Question({
   request,
   inbox = false,
   thread = null,
-  folder = '',
   now: externalNow,
   busy = false,
   guarded: externalGuarded = false,
@@ -567,8 +533,8 @@ export function Question({
   hints = null
 }) {
   const localRef = useRef(null);
-  const cliServers = useCliServers();
-  const sharedNow = useSharedNow(externalNow === undefined && Boolean(request.endsAt ?? request.expiresAt));
+  const deadline = request.endsAt ?? request.expiresAt;
+  const sharedNow = useSharedNow(externalNow === undefined && Boolean(deadline), [deadline]);
   const now = externalNow ?? sharedNow;
 
   const localPos = usePositionGuard(localRef);
@@ -581,8 +547,7 @@ export function Question({
   const questions = request.questions || [];
   const owner = useMemo(() => ownerInfo(request, thread), [request, thread]);
   const metaScan = useMemo(() => scanRequestMetadata(request, owner), [request, owner]);
-  const action = useMemo(() => actionLabel(request, cliServers), [request, cliServers]);
-  const where = request.cwd || (owner.kind === 'engineer' ? '' : folder) || '';
+  const action = useMemo(() => actionLabel(request), [request]);
   const ariaTarget = `${action}, ${owner.label}: ${owner.title}`;
 
   const toggle = (q, label) => setQuestionDraft(request.id, prev => {
@@ -611,11 +576,7 @@ export function Question({
   return (
     <div ref={localRef} data-guarded={guarded || undefined} className={`question${inbox ? ' req-card' : ''}`} role={inbox ? undefined : 'group'} aria-label={inbox ? undefined : 'Questions from the model'}>
       <div className="approval-title"><strong>{action}</strong></div>
-      <MetaLine request={request} thread={thread} folder={where} now={now} inbox={inbox} />
-      {metaScan.hasHidden ? <div className="req-warning" role="note">{metaScan.warning}</div> : null}
-      {request.droppedQuestions > 0 ? (
-        <div className="req-warning" role="note">{request.droppedQuestions} more {request.droppedQuestions === 1 ? 'question was' : 'questions were'} not shown.</div>
-      ) : null}
+      <MetaLine request={request} thread={thread} now={now} inbox={inbox} />
       {questions.map(q => {
         const header = q.header ? sanitizeText(q.header).text : '';
         const qText = sanitizeText(q.question || '').text;
@@ -642,9 +603,6 @@ export function Question({
                 );
               })}
             </div>
-            {q.droppedOptions > 0 ? (
-              <div className="req-warning req-dropped-options" role="note">{q.droppedOptions} more {q.droppedOptions === 1 ? 'option was' : 'options were'} not shown.</div>
-            ) : null}
             <input
               className="question-other"
               disabled={busy}
@@ -657,6 +615,11 @@ export function Question({
         );
       })}
       {error ? <div className="req-error" role="alert">{error}</div> : null}
+      <Notice points={[
+        metaScan.hasHidden && metaScan.warning,
+        request.droppedQuestions > 0 && `${request.droppedQuestions} more ${request.droppedQuestions === 1 ? 'question was' : 'questions were'} not shown.`,
+        ...questions.filter(q => q.droppedOptions > 0).map(q => `${sanitizeText(q.header || q.question || '').text}: ${q.droppedOptions} more ${q.droppedOptions === 1 ? 'option was' : 'options were'} not shown.`)
+      ].filter(Boolean)} />
       <div className="approval-actions">
         <button type="button" className="btn" disabled={busy} aria-disabled={guarded || undefined} aria-label={`Skip: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => send(null)}>Skip</button>
         <button type="button" className="btn primary" disabled={busy || !ready} aria-disabled={guarded || undefined} aria-label={`Send answers: ${ariaTarget}`} onKeyDown={ignoreRepeatedConfirm} onClick={() => send(answers)}>Send answers</button>

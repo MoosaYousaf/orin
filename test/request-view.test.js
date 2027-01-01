@@ -77,23 +77,23 @@ test('extractContent renders Claude Bash command and description separately and 
 
 test('actionLabel uses source: Codex Command/File change and MCP always Use <server>: <tool>', async () => {
   const { actionLabel } = await view;
-  assert.equal(actionLabel({ server: 'Codex', tool: 'Command', input: 'ls' }), 'Run a command');
-  assert.equal(actionLabel({ server: 'Codex', tool: 'File change', diffs: [{ path: 'a.js' }, { path: 'b.js' }] }), 'Change 2 files');
-  assert.equal(actionLabel({ server: 'Codex', tool: 'File change', input: {} }), 'Change files');
+  assert.equal(actionLabel({ server: 'Codex', cwdLabel: 'command', tool: 'Command', input: 'ls' }), 'Run a command');
+  assert.equal(actionLabel({ server: 'Codex', cwdLabel: 'start', tool: 'File change', diffs: [{ path: 'a.js' }, { path: 'b.js' }] }), 'Change 2 files');
+  assert.equal(actionLabel({ server: 'Codex', cwdLabel: 'start', tool: 'File change', input: {} }), 'Change files');
   assert.equal(actionLabel({ server: 'GitHub', tool: 'delete', input: {} }), 'Use GitHub: delete');
   assert.equal(actionLabel({ server: 'Ops', tool: 'execute', input: {} }), 'Use Ops: execute');
   assert.equal(actionLabel({ server: 'GitHub', tool: 'create_issue', input: {} }), 'Use GitHub: create_issue');
-  assert.equal(actionLabel({ server: 'Claude Code', tool: 'Bash', input: { command: 'ls' } }), 'Run a command');
-  assert.equal(actionLabel({ server: 'Claude Code', tool: 'Edit', input: { files: [{ path: 'a.js' }, { path: 'b.js' }] } }), 'Change 2 files');
+  assert.equal(actionLabel({ server: 'Claude Code', cwdLabel: 'start', tool: 'Bash', input: { command: 'ls' } }), 'Run a command');
+  assert.equal(actionLabel({ server: 'Claude Code', cwdLabel: 'start', tool: 'Edit', input: { files: [{ path: 'a.js' }, { path: 'b.js' }] } }), 'Change 2 files');
   assert.equal(actionLabel({ kind: 'sign-in', server: 'Linear' }), 'Sign in to Linear');
   assert.equal(actionLabel({ questions: [{ id: '0' }, { id: '1' }] }), 'Answer 2 questions');
 });
 
 test('alwaysLabel states real grant and allowedChoices removes always when detail is false', async () => {
   const { alwaysLabel, allowedChoices } = await view;
-  assert.equal(alwaysLabel({ server: 'Codex', tool: 'Command' }), 'Allow every command from Codex in this conversation');
-  assert.equal(alwaysLabel({ server: 'Codex', tool: 'File change' }), 'Allow every file change from Codex in this conversation');
-  assert.equal(alwaysLabel({ server: 'Claude Code', tool: 'Bash' }), 'Allow every Bash command from Claude Code in this conversation');
+  assert.equal(alwaysLabel({ server: 'Codex', cwdLabel: 'command', tool: 'Command' }), 'Allow every command from Codex in this conversation');
+  assert.equal(alwaysLabel({ server: 'Codex', cwdLabel: 'start', tool: 'File change' }), 'Allow every file change from Codex in this conversation');
+  assert.equal(alwaysLabel({ server: 'Claude Code', cwdLabel: 'start', tool: 'Bash' }), 'Allow every Bash command from Claude Code in this conversation');
   assert.equal(alwaysLabel({ server: 'GitHub', tool: 'create_issue' }), 'Allow every call of create_issue on GitHub in this conversation');
 
   assert.deepEqual([...allowedChoices({ choices: ['allow', 'always', 'deny'], detail: false })], ['allow', 'deny']);
@@ -168,4 +168,24 @@ test('endsText, sortOldestFirst, questionReady, rectMoved, and cooldown helpers'
   assert.equal(shouldIgnoreInboxKey({ altKey: true, target: {} }), true);
   assert.equal(shouldIgnoreInboxKey({ target: { matches: s => s.includes('input') } }), true);
   assert.equal(shouldIgnoreInboxKey({ repeat: false, target: { matches: () => false } }), false);
+});
+
+test('a connector named like a CLI stays MCP: only a request with a folder from main is a CLI request', async () => {
+  const { actionLabel, alwaysLabel } = await view;
+  for (const server of ['Local', 'Codex', 'Claude Code']) {
+    assert.equal(actionLabel({ server, tool: 'command', input: {} }), `Use ${server}: command`);
+    assert.equal(alwaysLabel({ server, tool: 'command' }), `Allow every call of command on ${server} in this conversation`);
+  }
+});
+
+test('shortenMiddle keeps both ends, and clockDue ticks each second only near a deadline', async () => {
+  const { shortenMiddle, clockDue } = await view;
+  const long = '/Users/someone/' + 'x'.repeat(100) + '/last-folder';
+  assert.equal(Array.from(shortenMiddle(long)).length, 64);
+  assert.ok(shortenMiddle(long).startsWith('/Users/') && shortenMiddle(long).endsWith('/last-folder'));
+  assert.equal(shortenMiddle('/tmp/a'), '/tmp/a');
+  assert.equal(clockDue(1000, 2000, [1000 + 10 * 60_000]), false);
+  assert.equal(clockDue(1000, 16_000, []), true);
+  assert.equal(clockDue(1000, 2000, [90_000]), true);
+  assert.equal(clockDue(200_000, 201_000, [90_000]), false);
 });

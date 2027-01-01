@@ -675,7 +675,7 @@ app.whenReady().then(async () => {
     const engineer = (n, name) => ({ n, name, title: 'Part ' + n, status: 'running', strength: 'mid', turn: lastInput, startedAt: Date.now() - 5000, threadId: 'smoke-engineer-' + n, engineer: { connectionId: 'claude-code', label: name + ' · Claude Code' } });
     const turnRun = tasks => win.webContents.send('planner', { id: 'smoke-turn', threadId: 't1', state: 'discarded', createdAt: 1, plan: '', used: { plannerRead: 0, top: 0 }, limits: { plannerRead: 1, top: 2, dispatches: 25 }, tasks });
     // The reader is at the end, so the view follows; an earlier step scrolled up.
-    await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; e.dispatchEvent(new Event('scroll')); return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
+    await win.webContents.executeJavaScript(`(() => { const e = document.querySelector('.scroller'); e.scrollTop = e.scrollHeight; return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); })()`);
     win.webContents.send('run-update', { threadId: 't1', parts: [text('Both work now.')] });
     turnRun([engineer(1, 'Builder'), engineer(2, 'Reviewer')]);
     await until(win, `document.querySelector('.msg.live .turn-agents-head')?.textContent === '2 agents working' && document.querySelectorAll('.msg.live .turn-agent').length === 2`, 'the live reply shows the agents that work on it');
@@ -701,6 +701,7 @@ app.whenReady().then(async () => {
     win.webContents.send('question', { id: 'q1', threadId: 't1', callId: 'q', server: 'Claude Code', questions: [{ id: '0', header: 'Scope', question: 'Which releases should I cover?', multiSelect: false, options: [{ label: 'Only 2.x', description: 'The current major version.' }, { label: 'All releases', description: 'Includes 1.x.' }] }] });
     await until(win, `!!document.querySelector('.approval') && !!document.querySelector('.question') && !!document.querySelector('.send.stop')`, 'live reply, approval, and question render');
     await sleep(600); // wait past the 500ms position guard after the live card scrolls in
+    if (!await win.webContents.executeJavaScript(`document.querySelector('.question .btn.primary').disabled`)) throw new Error('Send answers is enabled while an answer is missing');
     await clickText(win, '.question-option', 'All releases');
     await until(win, `!document.querySelector('.question .btn.primary').disabled`, 'an option enables Send answers');
     await win.webContents.executeJavaScript(`document.querySelector('.question').scrollIntoView({ block: 'end' })`);
@@ -1916,6 +1917,7 @@ app.whenReady().then(async () => {
     await until(win, `!!document.querySelector('.question:not([data-guarded])')`, 'the waiting question settles before answering');
     await clickText(win, '.question-option', 'Blue');
     await until(win, `[...document.querySelectorAll('.question-option')].find(b => b.textContent.includes('Blue'))?.getAttribute('aria-pressed') === 'true'`, 'Blue option is selected');
+    await until(win, `!!document.querySelector('.question:not([data-guarded])')`, 'the question accepts input');
     await clickText(win, '.question .btn', 'Send answers');
     await until(win, `[...document.querySelectorAll('.msg.assistant')].some(m => m.textContent.includes('Answer recorded') && m.textContent.includes('Blue'))`, 'the run continues with the answer');
     // The time stays at the end of a finished reply, also in focus mode, after the live timer is gone.
@@ -2367,17 +2369,18 @@ app.whenReady().then(async () => {
         const diff = document.querySelector('[data-request-id="inbox-diff"]');
         const hasAlways = [...document.querySelectorAll('.req-inbox button')].some(b => /Allow every|Always allow/i.test(b.textContent));
         const bidiActionFirst = bidi.querySelector('.approval-title strong')?.textContent === 'Run a command';
-        const bidiMeta = bidi.querySelector('.req-meta-line')?.textContent || '';
+        const bidiMeta = (bidi.querySelector('.req-meta-line')?.textContent || '') + (bidi.querySelector('.req-cwd')?.textContent || '');
         const bidiMarkers = bidi.textContent.includes('‹U+202E›') && bidi.textContent.includes('‹U+200B›') && bidi.textContent.includes('Runs outside this workspace folder.') && bidi.textContent.includes('Hidden characters in');
         const bidiReason = bidi.textContent.includes('Reason from the model') && bidi.textContent.includes('Checks staging directory before cleanup.');
         const mcpAction = mcp.querySelector('.approval-title strong')?.textContent === 'Use GitHub: delete';
         const mcpNoAllow = ![...mcp.querySelectorAll('button')].some(b => /Allow/i.test(b.textContent));
         const mcpNote = mcp.textContent.includes('Only a target name was provided.');
         const diffAction = diff.querySelector('.approval-title strong')?.textContent === 'Change a file';
-        const diffMeta = diff.querySelector('.req-meta-line')?.textContent || '';
+        const diffMeta = diff.querySelector('.req-cwd')?.textContent || '';
         const diffFields = diffMeta.includes('Started in') && diff.textContent.includes('src/parser.js:12') && !!diff.querySelector('.diff-add') && !!diff.querySelector('.diff-del') && diff.textContent.includes('1 more diff not shown');
         const allowAria = bidi.querySelector('button.primary')?.getAttribute('aria-label') || '';
-        return !hasAlways && bidiActionFirst && bidiMeta.includes('Runs in') && bidiMeta.includes('Core') && bidiMarkers && bidiReason && mcpAction && mcpNoAllow && mcpNote && diffAction && diffFields && allowAria.includes('Run a command') && allowAria.includes('Nightly');
+        const oneNotice = [bidi, mcp, diff].every(r => r.querySelectorAll('.req-notice').length <= 1) && !mcp.querySelector('.req-cwd');
+        return oneNotice && !hasAlways && bidiActionFirst && bidiMeta.includes('Runs in') && bidiMeta.includes('Core') && bidiMarkers && bidiReason && mcpAction && mcpNoAllow && mcpNote && diffAction && diffFields && allowAria.includes('Run a command') && allowAria.includes('Nightly');
       })()`);
       if (!contractOk) throw new Error('Inbox contract checks failed (source actions, metadata scan, cwdLabel, cwdOutside, locations, diffs, truncated, detailNote, aria-label)');
 
@@ -2421,20 +2424,24 @@ app.whenReady().then(async () => {
       await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-diff"]').scrollIntoView({ block: 'center' })`);
       await shot(win, 'inbox-diff');
 
-      // Real held-Enter with isAutoRepeat via webContents.sendInputEvent on Allow once button.
-      await sleep(550);
-      await win.webContents.executeJavaScript(`(() => {
-        const row = document.querySelector('[data-request-id="inbox-bidi"]');
-        row.scrollIntoView({ block: 'center' });
-        row.querySelector('.btn.primary')?.focus();
-      })()`);
-      await sleep(550);
+      // A focuses Allow once and does not allow. A held Enter does not allow. A new press allows once.
+      const diffAllowFocused = `document.activeElement === document.querySelector('[data-request-id="inbox-diff"] .approval-actions .btn.primary')`;
+      await win.webContents.executeJavaScript(`(() => { const row = document.querySelector('[data-request-id="inbox-diff"]'); row.scrollIntoView({ block: 'center' }); row.focus(); })()`);
+      await sleep(700);
       win.webContents.focus();
+      await key(win, 'A');
+      await until(win, diffAllowFocused, 'A moves the focus to Allow once');
+      await sleep(700);
+      if (!await win.webContents.executeJavaScript(`${diffAllowFocused} && !document.querySelector('[data-request-id="inbox-diff"]').dataset.settled`)) throw new Error('A must focus Allow once without allowing');
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return', modifiers: ['isAutoRepeat'] });
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return', modifiers: ['isAutoRepeat'] });
       await sleep(150);
-      const heldStillOpen = await win.webContents.executeJavaScript(`!document.querySelector('[data-request-id="inbox-bidi"]')?.dataset.settled`);
-      if (!heldStillOpen) throw new Error('Real held-Enter (isAutoRepeat) settled a request');
+      if (!await win.webContents.executeJavaScript(`${diffAllowFocused} && !document.querySelector('[data-request-id="inbox-diff"]').dataset.settled`)) throw new Error('Real held-Enter (isAutoRepeat) settled a request');
+      await key(win, 'Enter');
+      await until(win, `!!document.querySelector('[data-request-id="inbox-diff"]').dataset.settled`, 'a new Enter press after the guard allows once');
+      // Measure with the focus in the row, as a click leaves it: a focused row also shows its key hints.
+      await win.webContents.executeJavaScript(`(() => { const row = document.querySelector('[data-request-id="inbox-bidi"]'); row.querySelector('.btn.primary').focus(); row.querySelector('.approval-actions button').scrollIntoView({ block: 'center' }); })()`);
+      await sleep(600);
 
       // Real double-click on Deny on inbox-bidi with inbox-mcp right below it:
       // settled row keeps full height so inbox-mcp does NOT move up and is NOT settled!
@@ -2467,6 +2474,8 @@ app.whenReady().then(async () => {
       win.webContents.send('approval', {
         id: 'inbox-long', threadId: 't1', server: 'Claude Code', tool: 'Bash',
         input: { command: longCmd, description: 'Runs full sequence of parser checks.' },
+        cwd: '/tmp/orin-wt',
+        cwdLabel: 'start',
         owner: { kind: 'engineer', title: 'Task 2: Update parser' },
         endsAt: tNow + 8 * 60_000,
         createdAt: tNow - 5_000
@@ -2476,7 +2485,7 @@ app.whenReady().then(async () => {
         const row = document.querySelector('[data-request-id="inbox-long"]');
         const review = row.querySelector('.req-review-btn');
         const allow = [...row.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once');
-        const engineerNoWsFolder = !row.querySelector('.req-cwd');
+        const engineerNoWsFolder = row.querySelector('.req-cwd code')?.title === '/tmp/orin-wt';
         return !!review && review.textContent === 'Show all 42 lines' && !!allow && allow.disabled && review !== allow && engineerNoWsFolder;
       })()`);
       if (!longClosedCheck) throw new Error('Long command must have separate Review button, disabled Allow once, and no workspace folder for engineer');
@@ -2503,6 +2512,16 @@ app.whenReady().then(async () => {
       if (!afterCool) throw new Error('Allow once did not re-enable after 700ms cooldown');
       await shot(win, 'inbox-long-open');
 
+      // A press without a pointer (VoiceOver, click detail 0) counts only on the focused button.
+      const longAllow = `[...document.querySelectorAll('[data-request-id="inbox-long"] .approval-actions button')].find(b => b.textContent === 'Allow once')`;
+      await win.webContents.executeJavaScript(`(() => { document.activeElement?.blur(); ${longAllow}.scrollIntoView({ block: 'center' }); })()`);
+      await sleep(1400);
+      await win.webContents.executeJavaScript(`${longAllow}.click()`);
+      await sleep(150);
+      if (await win.webContents.executeJavaScript(`!!document.querySelector('[data-request-id="inbox-long"]').dataset.settled`)) throw new Error('A press without focus allowed');
+      await win.webContents.executeJavaScript(`(() => { const b = ${longAllow}; b.focus(); b.click(); })()`);
+      await until(win, `!!document.querySelector('[data-request-id="inbox-long"]').dataset.settled`, 'an assistive press on the focused Allow once allows');
+
       // Question with droppedQuestions & droppedOptions + persistence across page change.
       win.webContents.send('question', {
         id: 'inbox-q', threadId: 't1', server: 'Claude Code',
@@ -2524,7 +2543,12 @@ app.whenReady().then(async () => {
       await win.webContents.executeJavaScript(`document.querySelector('[data-request-id="inbox-q"]').scrollIntoView({ block: 'center' })`);
       await shot(win, 'inbox-question');
 
+      const sendDisabled = `document.querySelector('[data-request-id="inbox-q"] .question .btn.primary').disabled`;
+      await until(win, `!!document.querySelector('[data-request-id="inbox-q"]:not([data-guarded]) .question:not([data-guarded])')`, 'the inbox question accepts input');
+      if (!await win.webContents.executeJavaScript(sendDisabled)) throw new Error('Send answers is enabled with no answer');
       await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.click()`);
+      await until(win, `[...document.querySelectorAll('[data-request-id="inbox-q"] .question-option')].find(b => b.textContent.includes('Staging'))?.getAttribute('aria-pressed') === 'true'`, 'Staging is selected');
+      if (!await win.webContents.executeJavaScript(sendDisabled)) throw new Error('Send answers is enabled while an answer is missing');
       await click(win, '.view-switch [aria-label="Code"]');
       await until(win, `!document.querySelector('.agents-page')`, 'leave Agents page');
       await click(win, '.view-switch [aria-label="Agents"]');
@@ -2572,6 +2596,25 @@ app.whenReady().then(async () => {
         return !!alwaysBtn && alwaysBtn.disabled && !!allowBtn && allowBtn.disabled && noSilentClip && hasFolder;
       })()`);
       if (!convOk) throw new Error('Conversation card failed Review gate for Always/Allow or missing folder');
+      win.webContents.send('approval-done', { id: 'conv-bash' });
+      win.webContents.send('approval', { id: 'conv-partial', threadId: 't1', server: 'GitHub Copilot', tool: 'edit', detail: false, detailNote: 'No complete diff or new content was provided.', input: { path: 'src/partial.js' }, contentText: longCmd, truncated: '… (diff truncated)', cwd: '/tmp/conv-cwd', cwdLabel: 'start', choices: ['allow', 'always', 'deny'] });
+      await until(win, `document.querySelector('.approval')?.textContent.includes('src/partial.js')`, 'a request without all details shows what was received');
+      const partialOk = await win.webContents.executeJavaScript(`(() => {
+        const card = document.querySelector('.approval');
+        const buttons = [...card.querySelectorAll('.approval-actions button')];
+        const allow = buttons.find(b => b.textContent === 'Allow once');
+        const notice = card.querySelectorAll('.req-notice');
+        const points = [...card.querySelectorAll('.req-notice li')].map(li => li.textContent);
+        return !!allow?.disabled && !buttons.some(b => b.textContent.startsWith('Allow every')) && notice.length === 1 && notice[0].nextElementSibling === allow.parentElement
+          && points.at(-2) === 'The agent did not send all details.' && points.at(-1) === 'No complete diff or new content was provided.' && points.includes('Not shown in full: diff truncated.');
+      })()`);
+      if (!partialOk) throw new Error('A request without all details must gate Allow once behind Review, with the note above it');
+      await win.webContents.executeJavaScript(`document.querySelector('.approval').scrollIntoView({ block: 'end' })`);
+      await shot(win, 'conversation-partial');
+      await until(win, `!!document.querySelector('.approval:not([data-guarded])')`, 'the card accepts input');
+      await click(win, '.approval .req-review-btn');
+      await until(win, `![...document.querySelectorAll('.approval-actions button')].find(b => b.textContent === 'Allow once').disabled`, 'Review opens Allow once for a request without all details');
+      win.webContents.send('approval-done', { id: 'conv-partial' });
       win.webContents.send('run-state', { threadId: 't1', running: false });
       await until(win, `!document.querySelector('.approval')`, 'conversation card clears');
       process.stdout.write('Request inbox smoke passed: contract fields, Review separation & 700ms cooldown, real double-click Review/Deny, real held-Enter isAutoRepeat, position guard, settled height, dropped Q/O, conversation card.\n');
