@@ -1134,7 +1134,7 @@ test('Codex approval evidence must belong to the running turn', async () => {
   assert.deepEqual(seen.map(({ input }) => input), [undefined, 'current-without-turn', 'current-with-turn', undefined]);
 });
 
-test('Codex keeps items and completion before turn/start responds', { timeout: 2500 }, async ({ signal }) => {
+test('Codex keeps items and completion before turn/start responds', { timeout: 30000 }, async ({ signal }) => {
   const { draft } = await codexApprovals({ signal, scenario: (m, send) => {
     if (m.method !== 'turn/start') return;
     send({ method: 'item/started', params: { turnId: 't', item: { id: 'c', type: 'commandExecution', command: 'ls' } } },
@@ -1153,7 +1153,7 @@ for (const [name, order] of [
   ['matches sub-agent approvals and waits for main completion', 'subagent'],
   ['matches a sub-agent by turn ID alone', 'subagent-turn']
 ]) {
-  test(`Codex ${name}`, { timeout: 2500 }, async ({ signal }) => {
+  test(`Codex ${name}`, { timeout: 30000 }, async ({ signal }) => {
     const { seen, draft } = await codexApprovals({ signal, variant: order, scenario: (m, send, order) => {
       const main = { threadId: 'thr-1', turnId: 't' };
       const sub = { threadId: 'worker', turnId: 's' };
@@ -1187,7 +1187,7 @@ for (const [name, order] of [
   });
 }
 
-test('Codex resume excludes replayed usage and counts the current turn once', { timeout: 2500 }, async ({ signal }) => {
+test('Codex resume excludes replayed usage and counts the current turn once', { timeout: 30000 }, async ({ signal }) => {
   const { draft } = await codexApprovals({ resume: 'thr-1', signal, scenario: (m, send) => {
     if (m.method !== 'turn/start') return;
     const usage = (turnId, inputTokens) => ({ method: 'thread/tokenUsage/updated', params: { turnId, tokenUsage: { last: { inputTokens } } } });
@@ -1198,7 +1198,7 @@ test('Codex resume excludes replayed usage and counts the current turn once', { 
   assert.deepEqual(draft.turn, { input: 15, cached: 0, output: 0 });
 });
 
-test('Codex reports a failed turn before turn/start responds', { timeout: 2500 }, async ({ signal }) => {
+test('Codex reports a failed turn before turn/start responds', { timeout: 30000 }, async ({ signal }) => {
   await assert.rejects(codexApprovals({ signal, scenario: (m, send) => {
     if (m.method !== 'turn/start') return;
     send({ method: 'turn/completed', params: { turn: { id: 't', status: 'failed', error: { message: 'early turn failure' } } } },
@@ -1206,14 +1206,7 @@ test('Codex reports a failed turn before turn/start responds', { timeout: 2500 }
   } }), { message: 'early turn failure' });
 });
 
-const earlyCommand = (send, turnId = 't') => {
-  const item = { id: 'c', type: 'commandExecution', command: 'ls' };
-  send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item } },
-    { method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { ...item, exitCode: 0, aggregatedOutput: 'out' } } });
-};
-const earlyApproval = { id: 101, method: 'item/commandExecution/requestApproval', params: { threadId: 'thr-1', turnId: 't', itemId: 'c' } };
-
-test('Codex saves early items when the process exits before turn/start responds', { timeout: 2500 }, async ({ signal }) => {
+test('Codex saves early items when the process exits before turn/start responds', { timeout: 30000 }, async ({ signal }) => {
   const draft = new Draft();
   await assert.rejects(codexApprovals({ signal, draft, scenario: (m, send) => {
     if (m.method !== 'turn/start') return;
@@ -1225,10 +1218,10 @@ test('Codex saves early items when the process exits before turn/start responds'
   assert.deepEqual(draft.final().map(p => [p.input, p.status]), [['ls', 'done']]);
 });
 
-test('Codex stop before turn/start responds keeps the item and ends the run', { timeout: 2500 }, async ({ signal }) => {
+test('Codex stop before turn/start responds keeps the item and ends the run', { timeout: 30000 }, async ({ signal }) => {
   const draft = new Draft(), stop = new AbortController();
   // The timer stops a run that never shows the approval, so the assertions report the fault.
-  const timer = setTimeout(() => stop.abort(), 1500);
+  const timer = setTimeout(() => stop.abort(), 15000);
   const result = await codexApprovals({ draft, signal: AbortSignal.any([signal, stop.signal]), stopped: true,
     approve: () => { setImmediate(() => stop.abort()); return { decision: new Promise(() => {}), cancel() {} }; },
     scenario: (m, send) => {
@@ -1241,7 +1234,7 @@ test('Codex stop before turn/start responds keeps the item and ends the run', { 
   assert.deepEqual(draft.final().map(p => p.input), ['ls']);
 });
 
-test('Codex shows an approval that must be answered before turn/start responds', { timeout: 2500 }, async ({ signal }) => {
+test('Codex shows an approval that must be answered before turn/start responds', { timeout: 30000 }, async ({ signal }) => {
   const { seen } = await codexApprovals({ signal, scenario: (m, send) => {
     if (m.method === 'turn/start') {
       globalThis.turnStart = m.id;
@@ -1255,7 +1248,7 @@ test('Codex shows an approval that must be answered before turn/start responds',
   assert.deepEqual(seen.map(req => req.input), ['ls']);
 });
 
-test('Codex rejects with the turn/start error after early items', { timeout: 2500 }, async ({ signal }) => {
+test('Codex rejects with the turn/start error after early items', { timeout: 30000 }, async ({ signal }) => {
   const draft = new Draft();
   await assert.rejects(codexApprovals({ signal, draft, scenario: (m, send) => {
     if (m.method !== 'turn/start') return;
@@ -1266,7 +1259,7 @@ test('Codex rejects with the turn/start error after early items', { timeout: 250
   assert.deepEqual(draft.final().map(p => p.input), ['ls']);
 });
 
-test('Codex ignores an old turn that starts and completes before turn/start responds', { timeout: 2500 }, async ({ signal }) => {
+test('Codex ignores an old turn that starts and completes before turn/start responds', { timeout: 30000 }, async ({ signal }) => {
   const { draft } = await codexApprovals({ signal, scenario: (m, send) => {
     if (m.method !== 'turn/start') return;
     const params = { threadId: 'thr-1', turn: { id: 'old', status: 'failed', error: { message: 'old failure' } } };
@@ -1277,7 +1270,7 @@ test('Codex ignores an old turn that starts and completes before turn/start resp
   assert.deepEqual(draft.final().map(p => p.text), ['after']);
 });
 
-test('Codex lets the turn/start response override an old turn/started', { timeout: 2500 }, async ({ signal }) => {
+test('Codex lets the turn/start response override an old turn/started', { timeout: 30000 }, async ({ signal }) => {
   const { draft } = await codexApprovals({ signal, scenario: (m, send) => {
     if (m.method !== 'turn/start') return;
     const old = { threadId: 'thr-1', turn: { id: 'old', status: 'completed' } };

@@ -176,7 +176,8 @@ function run({ executable, env, cwd, input, images = [], resume, model, effort, 
     let message;
     try { message = JSON.parse(line); } catch { return; }
     if (message.method && message.id !== undefined) serve(message);
-    else if (message.method) notify(message); else if (calls.has(message.id)) {
+    else if (message.method) notify(message);
+    else if (calls.has(message.id)) {
       const call = calls.get(message.id);
       calls.delete(message.id);
       if (call.method === 'turn/start') {
