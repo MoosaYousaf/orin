@@ -1676,7 +1676,10 @@ app.whenReady().then(async () => {
       for (let i = 1; i <= 16; i++) { win.webContents.sendInputEvent({ type: 'mouseMove', x: from.x, y: Math.round(from.y + (to.y - from.y) * i / 16), modifiers: ['leftButtonDown'] }); await sleep(20); }
       // A stray move, as from the user's mouse: the guard drops it, so the drop still lands at `to`.
       win.webContents.sendInputEvent({ type: 'mouseMove', x: from.x + 600, y: from.y });
-      const seen = during ? await win.webContents.executeJavaScript(during) : true;
+      // Chromium hands mouse moves to the page with the next frame, which comes late on a busy machine. Without this wait the
+      // check could read the page before the last move. The button is still down, so a neighbour that slid aside stays there.
+      let seen = !during;
+      for (const end = Date.now() + 2000 * slow(); !seen && Date.now() < end; await sleep(50)) seen = await win.webContents.executeJavaScript(during);
       win.webContents.sendInputEvent({ type: 'mouseUp', x: to.x, y: to.y, button: 'left', clickCount: 1 });
       await sleep(400);
       return seen;
