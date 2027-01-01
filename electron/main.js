@@ -1260,7 +1260,7 @@ app.whenReady().then(() => {
   skillDelivery = new SkillDelivery({ dir: skillsDir, library: skillLibrary });
   decisions = new PendingDecisions({ send });
   runner = new Runner({ store, secrets, mcp, send, audit, files, limits, decisions, skills: skillDelivery, trials: skillTrials, local: { engine, library }, catalog: new ModelCatalog({ file: path.join(app.getPath('userData'), 'models-catalog.json') }) });
-  screenControl = new Screen({ helper: devEnv('ORIN_SCREEN_HELPER') || (app.isPackaged ? path.join(process.resourcesPath, 'orin-screen') : path.join(__dirname, '../dist/native/orin-screen')), runner, enabled: () => !!store.data.preferences.screen });
+  screenControl = new Screen({ helper: devEnv('ORIN_SCREEN_HELPER') || (app.isPackaged ? path.join(process.resourcesPath, 'orin-screen') : path.join(__dirname, '../dist/native/orin-screen')), runner, enabled: () => !!store.data.preferences.screen, goBack: () => showWindow() });
   runner.screen = screenControl;
   compare = new Compare({ store, runner, files, dir: path.join(app.getPath('userData'), 'Compare') });
   planner = new Planner({ store, runner, limits, dir: path.join(app.getPath('userData'), 'Runs'), send, removeThread: id => { if (store.data.threads.some(t => t.id === id)) { store.removeThread(id); files.remove(id).catch(() => {}); } }, policy: () => extensions?.orchestration() || null, notes: (agentId, workspaceId) => automation.notesPrompt(agentId, workspaceId) });

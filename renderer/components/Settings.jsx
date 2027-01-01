@@ -421,7 +421,7 @@ function ScreenSection() {
           {!access.accessibility || !access.capture ? <button className="btn sm" onClick={guard(() => call('screen:allow').then(setAccess))}>Ask macOS</button> : null}
         </div>
       ) : null}
-      {active && access && !(access.accessibility && access.capture) ? <p className="hint">Turn Orchestaff on in System Settings → Privacy &amp; Security → Accessibility and Screen Recording. macOS can ask you to reopen Orchestaff. An update of an unsigned copy can reset both.</p> : null}
+      {active && access && !(access.accessibility && access.capture) ? <p className="hint">Turn Orchestaff on in System Settings → Privacy &amp; Security → Accessibility and Screen Recording. macOS can ask you to reopen Orchestaff. If a switch is already on, it belongs to an older copy: select Orchestaff in that list, click the minus button, then click Ask macOS again.</p> : null}
     </>
   );
 }

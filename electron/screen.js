@@ -10,11 +10,14 @@ const { ListToolsRequestSchema, CallToolRequestSchema } = require('@modelcontext
 // macOS; this module offers the tools, checks each request, and asks the user.
 // - A look asks once per app and can be always allowed in the conversation. It shows that app's windows only.
 // - Each batch of actions asks, in every access mode, and no stored grant answers for it.
+// - A window on another desktop, or behind Orchestaff in full screen, comes to the front after the approval. Then Orchestaff
+//   comes back, because the next approval is there.
 // - The batch goes to the window of the last look. The helper stops when that window changed, or when the user presses a key.
 const WAIT_MS = 4 * 60 * 1000; // Claude Code drops an HTTP tool call after 5 minutes without a response.
 const TOOL_SECONDS = 45 * 60;
 const LOOK_MS = 10 * 60 * 1000; // an older look no longer describes the screen
 const BODY_MAX = 200000;
+const SHOW_MS = 6000, SETTLE_MS = 250; // macOS slides from one desktop to the next, and the window moves with it
 const MAX_STEPS = 12, MAX_TEXT = 2000;
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const SERVER = 'Screen control';
@@ -35,6 +38,7 @@ const TOOLS = [
     } } } } } }
 ];
 
+const openWith = (...args) => new Promise((resolve, reject) => execFile('/usr/bin/open', args, error => (error ? reject(new Error(`macOS could not open ${args.at(-1)}.`)) : resolve())));
 const NAMED_KEYS = new Set(['enter', 'return', 'tab', 'space', 'escape', 'backspace', 'delete', 'left', 'right', 'up', 'down', 'home', 'end', 'pageup', 'pagedown']);
 const MODIFIERS = { cmd: 'cmd', command: 'cmd', meta: 'cmd', ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', shift: 'shift' };
 function parseKeys(value) {
@@ -79,8 +83,10 @@ function plan(steps, look) {
 
 class Screen {
   // enabled() reads the user's setting; runner gives the approvals and the running conversations.
-  constructor({ helper, runner, enabled, openApp = name => new Promise((resolve, reject) => execFile('/usr/bin/open', ['-a', name], error => (error ? reject(new Error(`macOS could not open ${name}.`)) : resolve()))) }) {
-    Object.assign(this, { helper, runner, enabled, openApp });
+  // showApp goes to the desktop with the app's window: an activate request alone stays on a full-screen desktop.
+  // goBack brings Orchestaff to the front.
+  constructor({ helper, runner, enabled, openApp = name => openWith('-a', name), showApp = bundle => openWith('-b', bundle), goBack = () => {} }) {
+    Object.assign(this, { helper, runner, enabled, openApp, showApp, goBack });
     this.looks = new Map(); // threadId -> the last look: what screen_act may act on
     this.tokens = new Map(); // threadId -> token. It stays the same while Orchestaff runs, so a CLI process is kept between turns.
     this.acting = false;
@@ -127,6 +133,26 @@ class Screen {
     if (answer === 'deny') throw new Error(late ? 'The user did not answer in time. Ask them in your reply before you try again.' : 'The user declined. Do not try another way to do the same thing.');
   }
 
+  // Brings the window of an app to the screen when it is not there, and waits until it stands still.
+  // The user can have left the app to answer a request, so this runs after each approval.
+  async show(app, signal) {
+    const find = () => this.run({ do: 'find', app: app.bundle || app.name });
+    let now = await find(), before;
+    if (!now.away) return { ...now, moved: false };
+    const end = Date.now() + SHOW_MS;
+    if (app.bundle) await this.showApp(app.bundle); else await this.openApp(app.name);
+    while (Date.now() < end) {
+      await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
+      signal?.throwIfAborted();
+      now = await find();
+      const place = now.away ? null : JSON.stringify([now.window, now.frame.x, now.frame.y, now.frame.width, now.frame.height]);
+      if (place && place === before) return { ...now, moved: true };
+      before = place;
+    }
+    this.goBack();
+    throw new Error(`The ${app.name} window did not come to the screen. Ask the user to open it on this desktop, or to leave full screen.`);
+  }
+
   async look(threadId, { app, open, picture } = {}, { callId, signal, limit }) {
     const name = String(app || '').trim();
     // open -a also takes a path, which could start any program from any folder.
@@ -142,7 +168,10 @@ class Screen {
     }
     if (REFUSED.test(found.bundle)) throw new Error(`${found.name} is off limits for Screen control.`);
     await this.approve(threadId, { callId, name: `screen_look:${found.bundle || found.name}`, tool: `look at ${found.name}`, input: { app: found.name }, detailNote: `The model provider gets a picture of the ${found.name} window and the names of its controls.` }, signal, limit);
-    const seen = await this.run({ do: 'look', pid: found.pid, window: found.window, image: picture !== false });
+    found = await this.show(found, signal);
+    let seen;
+    try { seen = await this.run({ do: 'look', pid: found.pid, window: found.window, image: picture !== false }); }
+    finally { if (found.moved) this.goBack(); }
     signal?.throwIfAborted();
     const controls = seen.controls || [], width = seen.width || Math.round(seen.frame.width), height = seen.height || Math.round(seen.frame.height);
     this.looks.set(threadId, { at: Date.now(), app: found, frame: seen.frame, controls, width, height });
@@ -163,9 +192,10 @@ class Screen {
       input: list.map((s, i) => `${i + 1}. ${s.line}`).join('\n') }, signal, limit);
     if (this.acting) throw new Error('Another conversation is using the screen. Try again in a moment.');
     this.acting = true;
-    let done = 0;
+    let done = 0, moved = false;
     try {
       const { pid, window } = look.app;
+      moved = (await this.show(look.app, signal)).moved;
       const { strokes } = await this.run({ do: 'activate', pid, window });
       for (const step of list) {
         signal?.throwIfAborted();
@@ -176,7 +206,7 @@ class Screen {
     } catch (error) {
       if (signal?.aborted) throw error;
       throw new Error(`${error.message} ${done} of ${list.length} steps were done before this one. Call screen_look before you continue.`);
-    } finally { this.acting = false; }
+    } finally { this.acting = false; if (moved) this.goBack(); }
   }
 
   async call(threadId, name, input, options = {}) {

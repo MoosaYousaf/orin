@@ -25,8 +25,9 @@ struct Window {
   let id: CGWindowID, pid: pid_t, layer: Int, frame: CGRect
 }
 // Front to back. The Window Server and the Dock keep clear windows over the whole screen that take no clicks.
-func windows() -> [Window] {
-  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+// everywhere adds the windows that are not showing: on another desktop, behind a full-screen app, minimized, or closed but kept.
+func windows(everywhere: Bool = false) -> [Window] {
+  let list = CGWindowListCopyWindowInfo([everywhere ? .optionAll : .optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
   return list.compactMap { info in
     guard let id = info[kCGWindowNumber as String] as? CGWindowID, let pid = info[kCGWindowOwnerPID as String] as? pid_t,
       let bounds = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
@@ -183,14 +184,19 @@ case "allow":
   reply(["accessibility": AXIsProcessTrusted(), "capture": CGPreflightScreenCaptureAccess()])
 
 case "find":
+  // A named app is also found when its window is not showing (away). The caller shows it after the user approved the look.
   let wanted = (request["app"] as? String ?? "").lowercased()
-  for window in windows() where normal(window) && !own.contains(window.pid) {
-    guard let app = NSRunningApplication(processIdentifier: window.pid), app.activationPolicy == .regular else { continue }
-    let name = app.localizedName ?? "", bundle = app.bundleIdentifier ?? ""
-    if !wanted.isEmpty && name.lowercased() != wanted && bundle.lowercased() != wanted { continue }
-    reply(["pid": window.pid, "window": window.id, "frame": describe(window.frame), "name": name, "bundle": bundle])
+  func matches(_ app: NSRunningApplication) -> Bool {
+    app.activationPolicy == .regular && !own.contains(app.processIdentifier) && (wanted.isEmpty || app.localizedName?.lowercased() == wanted || app.bundleIdentifier?.lowercased() == wanted)
   }
-  fail(wanted.isEmpty ? "No app window is open." : "No open window of that app was found.")
+  for away in wanted.isEmpty ? [false] : [false, true] {
+    for window in windows(everywhere: away) where normal(window) {
+      guard let app = NSRunningApplication(processIdentifier: window.pid), matches(app) else { continue }
+      reply(["pid": window.pid, "window": window.id, "frame": describe(window.frame), "name": app.localizedName ?? "", "bundle": app.bundleIdentifier ?? "", "away": away])
+    }
+  }
+  if wanted.isEmpty { fail("No app window shows behind Orchestaff. Name the app.") }
+  fail(NSWorkspace.shared.runningApplications.contains(where: matches) ? "That app is open, but it has no window. Set open to true." : "That app is not open. Set open to true to start it.")
 
 case "look":
   guard let pid = int("pid").map({ pid_t($0) }), let id = int("window"), !own.contains(pid) else { fail("The request was not valid.") }

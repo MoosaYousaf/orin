@@ -19,16 +19,17 @@ function setup(t, { mode = 'full', fake = '', answer = 'allow' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-screen-')), log = path.join(root, 'log');
   process.env.FAKE_SCREEN_LOG = log; process.env.FAKE_SCREEN = fake;
   const store = new Store(path.join(root, 'data.json'));
-  const asked = [], opened = [];
+  const asked = [], opened = [], trips = [];
   const runner = new Runner({ store, secrets: { get: () => null, has: () => false }, mcp: {}, send: (channel, value) => { if (channel === 'approval') { asked.push(value); const reply = typeof answer === 'function' ? answer(value) : answer; if (reply) setImmediate(() => runner.answer(value.id, reply)); } } });
   const thread = store.addThread(store.addWorkspace(root).id, { connectionId: 'claude-code', model: '', effort: '', mode });
   const controller = new AbortController();
   runner.runs.set(thread.id, { controller, draft: { parts: [] } });
   const on = { value: true };
-  const screen = new Screen({ helper, runner, enabled: () => on.value, openApp: async name => { opened.push(name); } });
+  const screen = new Screen({ helper, runner, enabled: () => on.value, openApp: async name => { opened.push(name); },
+    showApp: async bundle => { trips.push(bundle); fs.writeFileSync(log + '.front', '2'); }, goBack: () => { trips.push('back'); fs.rmSync(log + '.front', { force: true }); } });
   t.after(() => { screen.close(); delete process.env.FAKE_SCREEN_LOG; delete process.env.FAKE_SCREEN; fs.rmSync(root, { recursive: true, force: true }); });
   const sent = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []);
-  return { screen, runner, store, thread, controller, asked, opened, on, acts: () => sent().filter(r => r.do === 'act').map(r => r.step), sent };
+  return { screen, runner, store, thread, controller, asked, opened, trips, on, acts: () => sent().filter(r => r.do === 'act').map(r => r.step), sent };
 }
 const click = { purpose: 'Save the note', steps: [{ action: 'click', control: 1 }] };
 
@@ -117,6 +118,34 @@ test('screen: the card warns about a terminal, and opening an app asks and takes
   assert.equal(s.asked.at(-1).description, 'List', 'the warning is not shown as the words of the model');
   assert.equal((await s.screen.call(s.thread.id, 'screen_look', { app: '/tmp/Evil.app', open: true })).isError, true);
   assert.deepEqual(s.opened, ['Terminal']);
+});
+
+// Orchestaff in full screen has a desktop of its own, so the window of the other app is never on the screen at the same time.
+test('screen: a window on another desktop is shown after the approval, and Orchestaff comes back', mac, async t => {
+  const s = setup(t, { fake: 'away', answer: value => { s.trips.push(value.tool); return 'allow'; } });
+  const seen = await s.screen.call(s.thread.id, 'screen_look', { app: 'Notes' });
+  assert.match(seen.output, /^Notes, window of/);
+  assert.deepEqual(s.trips, ['look at Notes', 'com.apple.Notes', 'back'], 'nothing moves before the approval');
+  const places = s.sent().filter(r => r.do === 'find').length;
+  assert.ok(places >= 5, 'the look waits until the window stands still');
+  s.trips.length = 0;
+  assert.match((await s.screen.call(s.thread.id, 'screen_act', click)).output, /^Done: 1 of 1/);
+  assert.deepEqual(s.trips, ['act in Notes', 'com.apple.Notes', 'back']);
+});
+
+test('screen: a window that does not come is explained, and nothing is looked at', mac, async t => {
+  const s = setup(t, { fake: 'stuck' });
+  const seen = await s.screen.call(s.thread.id, 'screen_look', { app: 'Notes' });
+  assert.match(seen.output, /did not come to the screen/);
+  assert.equal(s.trips.at(-1), 'back');
+  assert.ok(!s.sent().some(r => r.do === 'look'));
+});
+
+test('screen: a window that already shows is not moved', mac, async t => {
+  const s = setup(t);
+  await s.screen.call(s.thread.id, 'screen_look', {});
+  await s.screen.call(s.thread.id, 'screen_act', click);
+  assert.deepEqual(s.trips, []);
 });
 
 test('screen: missing macOS permissions are named', mac, async t => {
@@ -226,6 +255,7 @@ test('screen: the built helper answers, and refuses to act on Orchestaff or with
   const ask = request => JSON.parse(require('node:child_process').execFileSync(path.join(__dirname, '../dist/native/orin-screen'), { input: JSON.stringify(request) }));
   const status = ask({ do: 'status' });
   assert.deepEqual(Object.keys(status).sort(), ['accessibility', 'capture']);
+  assert.match(ask({ do: 'find', app: 'No Such App 4711', own: [process.pid] }).error, /not open/);
   assert.match(ask({ do: 'look', pid: process.pid, window: 1, own: [process.pid] }).error, /not valid/);
   assert.ok(ask({ do: 'activate', pid: process.pid, window: 1, own: [process.pid] }).error);
   assert.ok(ask({ do: 'act', pid: process.pid, window: 1, strokes: 0, frame: {}, own: [process.pid], step: { action: 'type', text: 'x' } }).error);
