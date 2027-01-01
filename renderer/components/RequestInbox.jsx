@@ -17,8 +17,6 @@ import { Approval, Question, useSharedNow } from './Requests.jsx';
 export function RequestInbox({ controlRef, onVisibilityChange }) {
   const approvals = useStore(s => s.approvals);
   const threads = useStore(s => s.app?.threads || []);
-  const workspaces = useStore(s => s.app?.workspaces || []);
-  const connections = useStore(s => s.app?.connections || []);
   const focusRequests = useStore(s => s.ui.focusRequests || 0);
 
   const sectionRef = useRef(null);
@@ -42,12 +40,10 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
   const [announcement, setAnnouncement] = useState({ id: 0, text: '' });
   const [rows, setRows] = useState(() => sortOldestFirst(approvals).map(req => ({ id: req.id, request: req, settled: null })));
 
-  const hasDeadline = rows.some(r => !r.settled && Number.isFinite(r.request.endsAt ?? r.request.expiresAt));
-  const now = useSharedNow(hasDeadline);
+  const deadlines = rows.filter(r => !r.settled).map(r => r.request.endsAt ?? r.request.expiresAt).filter(Number.isFinite);
+  const now = useSharedNow(deadlines.length > 0, deadlines);
 
   const threadById = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
-  const workspaceById = useMemo(() => new Map(workspaces.map(w => [w.id, w])), [workspaces]);
-  const cliServers = useMemo(() => new Set(connections.filter(c => c?.kind === 'cli' && c.name).map(c => c.name)), [connections]);
 
   const flushSettled = useCallback(() => {
     const t = Date.now();
@@ -84,7 +80,8 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
       const rect = el.getBoundingClientRect();
       const next = { top: rect.top, left: rect.left };
       const prev = rowRects.current.get(id);
-      if (prev && rectMoved(prev, next)) {
+      // A new row counts as moved: D and A ignore it for the first 500 ms.
+      if (!prev || rectMoved(prev, next)) {
         movedAt.current.set(id, t);
         changed = true;
         const prevTimer = guardTimers.current.get(id);
@@ -307,7 +304,7 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
     }
 
     const req = row.request;
-    if (e.key === 'Enter' && e.target === rowEl && !req.questions && req.detail !== false) {
+    if (e.key === 'Enter' && e.target === rowEl && !req.questions) {
       e.preventDefault();
       setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
       return;
@@ -364,13 +361,10 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
         {rows.map(item => {
           const req = item.request;
           const thread = threadById.get(req.threadId) || null;
-          const ws = thread ? workspaceById.get(thread.workspaceId) : null;
           const owner = ownerInfo(req, thread);
-          // Never show the workspace folder as the folder of an engineer.
-          const folder = req.cwd || (owner.kind === 'engineer' ? '' : ws?.path || '');
           const guarded = isMoveGuarded(movedAt.current.get(req.id), checkNow);
           const busy = busyIds.has(req.id);
-          const action = actionLabel(req, cliServers);
+          const action = actionLabel(req);
           const isRoving = item.id === rovingId;
 
           if (item.settled) {
@@ -418,7 +412,6 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
                   request={req}
                   inbox
                   thread={thread}
-                  folder={folder}
                   now={now}
                   busy={busy}
                   guarded={guarded}
@@ -432,7 +425,6 @@ export function RequestInbox({ controlRef, onVisibilityChange }) {
                   request={req}
                   inbox
                   thread={thread}
-                  folder={folder}
                   now={now}
                   busy={busy}
                   guarded={guarded}

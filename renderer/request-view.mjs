@@ -6,23 +6,11 @@ export const PREVIEW_CHARS = 600;
 export const MOVE_GUARD_MS = 500;
 export const REVIEW_COOL_MS = 700;
 export const MIN_LINGER_MS = 1500;
+export const ASSIST_PRESS_MS = 700;
 
 // Characters that can spoof, reorder, hide, or silently alter text shown to a reviewer.
 // Real newlines (\n) and tabs (\t) stay readable; CRLF (\r\n) normalizes to \n while lone \r is revealed.
 const INVISIBLE_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180E\u202F\u205F\u3000\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
-
-const BUILTIN_CLI_SERVERS = new Set([
-  'claude code',
-  'claude',
-  'codex',
-  'github copilot',
-  'copilot',
-  'gemini cli',
-  'gemini',
-  'antigravity',
-  'cli',
-  'local'
-]);
 
 export function formatCodePoint(cp) {
   return `‹U+${cp.toString(16).toUpperCase().padStart(4, '0')}›`;
@@ -280,23 +268,12 @@ export function isShellTool(tool) {
   return SHELL_TOOLS.has(String(tool || '').trim().toLowerCase());
 }
 
-export function isCliServer(server, cliServers = null) {
-  const s = String(server || '').trim().toLowerCase();
-  if (!s) return true;
-  if (BUILTIN_CLI_SERVERS.has(s)) return true;
-  if (cliServers) {
-    for (const name of cliServers) {
-      if (String(name || '').trim().toLowerCase() === s) return true;
-    }
-  }
-  return false;
-}
-
-export function isMcpRequest(request, cliServers = null) {
+// Only a CLI request has a folder: main sends none for an MCP tool. A connector name proves nothing (a connector can
+// be named "Codex"), so a request without cwdLabel counts as MCP.
+export function isMcpRequest(request) {
   if (!request || request.kind === 'sign-in' || request.questions) return false;
-  const server = String(request.server || '').trim();
-  if (!server) return false;
-  return !isCliServer(server, cliServers);
+  if (!String(request.server || '').trim()) return false;
+  return request.cwdLabel !== 'command' && request.cwdLabel !== 'start';
 }
 
 function changedFileCount(request) {
@@ -330,7 +307,7 @@ function changedFileCount(request) {
   return paths.size;
 }
 
-export function actionLabel(request, cliServers = null) {
+export function actionLabel(request) {
   if (!request) return 'Review a request';
   const server = sanitizeText(request.server || '').text.trim();
   const tool = sanitizeText(request.tool || '').text.trim();
@@ -340,7 +317,7 @@ export function actionLabel(request, cliServers = null) {
     return n === 1 ? 'Answer a question' : `Answer ${n} questions`;
   }
   // MCP tools always show their server and tool name, even when named delete/execute/bash.
-  if (isMcpRequest(request, cliServers)) {
+  if (isMcpRequest(request)) {
     return `Use ${server}: ${tool || 'action'}`;
   }
   const lower = tool.toLowerCase();
@@ -371,10 +348,10 @@ export function actionLabel(request, cliServers = null) {
 }
 
 // States the exact conversation-wide grant recorded by electron/runner.js.
-export function alwaysLabel(request, cliServers = null) {
+export function alwaysLabel(request) {
   const server = sanitizeText(request?.server || '').text.trim();
   const tool = sanitizeText(request?.tool || 'tool').text.trim();
-  if (isMcpRequest(request, cliServers)) {
+  if (isMcpRequest(request)) {
     return `Allow every call of ${tool} on ${server} in this conversation`;
   }
   const lower = tool.toLowerCase();
@@ -451,6 +428,19 @@ export function endsText(request, now = Date.now()) {
   }
   const days = Math.round(hours / 24);
   return `Ends in ${days} ${days === 1 ? 'day' : 'days'}, then it is ${verb}`;
+}
+
+// Keeps the start and the end of a long path; the caller puts the full path in a title.
+export function shortenMiddle(text, max = 64) {
+  const points = Array.from(text);
+  if (points.length <= max) return text;
+  const head = Math.floor((max - 1) / 3);
+  return `${points.slice(0, head).join('')}…${points.slice(head + 1 - max).join('')}`;
+}
+
+// "Ends in" refreshes every 15 s, and every second in the last 2 minutes before a deadline.
+export function clockDue(previous, now, deadlines) {
+  return now - previous >= 15_000 || deadlines.some(d => Number.isFinite(d) && d - now <= 121_000 && d - previous > -1_000);
 }
 
 export function sortOldestFirst(requests) {
