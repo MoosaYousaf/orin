@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for the screen helper. FAKE_SCREEN_LOG gets one line per request. FAKE_SCREEN picks the front app or a fault:
 // own (Keychain Access in front), shell (Terminal), moved (the window changes at the second step), blind (no permissions),
-// away (the window is on another desktop until the file FAKE_SCREEN_LOG.front exists, and it slides in), stuck (it never comes).
+// away (the window is on another desktop until the file FAKE_SCREEN_LOG.front exists, and it slides in; a negative number in the file slides it out), stuck (it never comes).
 const fs = require('node:fs');
 const mode = process.env.FAKE_SCREEN || '';
 const request = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -15,7 +15,7 @@ if (request.do === 'find') {
   if (request.app && ![app.name, app.bundle].includes(request.app)) reply({ error: 'That app is not open. Set open to true to start it.' });
   const front = process.env.FAKE_SCREEN_LOG + '.front', shown = mode === 'away' && fs.existsSync(front);
   const slide = shown ? Number(fs.readFileSync(front, 'utf8')) : 0;
-  if (slide) fs.writeFileSync(front, String(slide - 1));
+  if (slide === -1) fs.rmSync(front); else if (slide) fs.writeFileSync(front, String(slide - Math.sign(slide)));
   reply({ pid: 4242, window: 7, frame: { ...frame, x: frame.x - slide * 400 }, ...app, away: mode === 'stuck' || (mode === 'away' && !shown) });
 }
 if (request.do === 'look') reply(mode === 'blind' ? { frame, controls: [] } : { frame, controls: [{ role: 'button', name: 'Save', x: 140, y: 70 }, { role: 'password field', name: 'Password', x: 300, y: 200 }], ...(request.image ? { image: Buffer.from('jpeg').toString('base64'), width: 400, height: 300 } : {}) });

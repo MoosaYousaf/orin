@@ -134,6 +134,8 @@ func picture(of ids: [CGWindowID], in area: CGRect, maxWidth: Int) -> (Data, Int
 // Keys that the person presses. Input from this helper enters after the hardware, so it does not count.
 func strokes() -> UInt32 { CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown) }
 func send(_ event: CGEvent?) { event?.post(tap: .cgSessionEventTap) }
+// A new mouse event takes the modifier keys of the last shortcut, and a click with Cmd does something else in most apps.
+func sendMouse(_ event: CGEvent?) { event?.flags = []; send(event) }
 func settle(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
 // Stops unless the approved window is still in front, in the same place, and the person has not taken over.
@@ -164,13 +166,19 @@ func keyCode(for character: String) -> CGKeyCode? {
     return nil
   }
 }
-func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
-  for down in [true, false] {
+// Modifiers go down and up like real keys. Without the last key up, macOS keeps them held for a second or more.
+func press(_ code: CGKeyCode, holding held: [(CGKeyCode, CGEventFlags)] = []) {
+  func key(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
     let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
     event?.flags = flags
     send(event)
     usleep(8000)
   }
+  var flags = CGEventFlags()
+  for (modifier, flag) in held { flags.insert(flag); key(modifier, true, flags) }
+  key(code, true, flags)
+  key(code, false, flags)
+  for (modifier, flag) in held.reversed() { flags.remove(flag); key(modifier, false, flags) }
 }
 
 switch request["do"] as? String ?? "" {
@@ -234,7 +242,7 @@ case "act":
   case "click":
     guard let point = point else { fail("The click has no position.") }
     let right = step["button"] as? String == "right"
-    send(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
+    sendMouse(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
     settle(0.06)
     guardTarget(pid, id, area, start, at: point)
     if let name = step["name"] as? String, !holds(name, at: point, in: pid) { fail("The control is not there any more.") }
@@ -242,16 +250,16 @@ case "act":
       for type in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
         let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left)
         event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
-        send(event)
+        sendMouse(event)
         usleep(15000)
       }
     }
   case "scroll":
     guard let point = point else { fail("The scroll has no position.") }
-    send(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
+    sendMouse(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
     settle(0.06)
     guardTarget(pid, id, area, start, at: point)
-    send(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int32(-(int("amount", in: step) ?? 0)), wheel2: 0, wheel3: 0))
+    sendMouse(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int32(-(int("amount", in: step) ?? 0)), wheel2: 0, wheel3: 0))
   case "type", "press":
     // Keys go to the window with the focus, which can be a small dialog on top of the approved window.
     if let focus = element(application(pid), kAXFocusedWindowAttribute).flatMap(frame), !near(focus, area) { fail("The window changed.") }
@@ -260,8 +268,7 @@ case "act":
     if let focus = element(application(pid), kAXFocusedUIElementAttribute), text(focus, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { fail("A password field has the keyboard. Type passwords yourself.") }
     if let keys = step["keys"] as? [String] {
       guard let last = keys.last, let code = named[last] ?? keyCode(for: last) else { fail("This keyboard has no such key.") }
-      let held = keys.dropLast().compactMap { modifiers[$0] }
-      press(code, held.reduce(CGEventFlags()) { $0.union($1.1) })
+      press(code, holding: keys.dropLast().compactMap { modifiers[$0] })
     } else {
       for character in step["text"] as? String ?? "" {
         guardTarget(pid, id, area, start)

@@ -26,10 +26,10 @@ function setup(t, { mode = 'full', fake = '', answer = 'allow' } = {}) {
   runner.runs.set(thread.id, { controller, draft: { parts: [] } });
   const on = { value: true };
   const screen = new Screen({ helper, runner, enabled: () => on.value, openApp: async name => { opened.push(name); },
-    showApp: async bundle => { trips.push(bundle); fs.writeFileSync(log + '.front', '2'); }, goBack: () => { trips.push('back'); fs.rmSync(log + '.front', { force: true }); } });
+    showApp: async bundle => { trips.push(bundle); fs.writeFileSync(log + '.front', '2'); }, goBack: () => { trips.push('back'); if (fs.existsSync(log + '.front')) fs.writeFileSync(log + '.front', '-3'); } });
   t.after(() => { screen.close(); delete process.env.FAKE_SCREEN_LOG; delete process.env.FAKE_SCREEN; fs.rmSync(root, { recursive: true, force: true }); });
   const sent = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []);
-  return { screen, runner, store, thread, controller, asked, opened, trips, on, acts: () => sent().filter(r => r.do === 'act').map(r => r.step), sent };
+  return { front: log + '.front', screen, runner, store, thread, controller, asked, opened, trips, on, acts: () => sent().filter(r => r.do === 'act').map(r => r.step), sent };
 }
 const click = { purpose: 'Save the note', steps: [{ action: 'click', control: 1 }] };
 
@@ -131,6 +131,24 @@ test('screen: a window on another desktop is shown after the approval, and Orche
   s.trips.length = 0;
   assert.match((await s.screen.call(s.thread.id, 'screen_act', click)).output, /^Done: 1 of 1/);
   assert.deepEqual(s.trips, ['act in Notes', 'com.apple.Notes', 'back']);
+  assert.equal((await s.screen.run({ do: 'find', app: 'Notes' })).away, true, 'the reply waits until the desktop has changed back');
+});
+
+test('screen: a look waits for a window that still moves', mac, async t => {
+  const s = setup(t, { fake: 'away' });
+  fs.writeFileSync(s.front, '3');
+  await s.screen.call(s.thread.id, 'screen_look', { app: 'Notes' });
+  const before = s.sent().slice(0, s.sent().findIndex(r => r.do === 'look')).filter(r => r.do === 'find').length;
+  assert.ok(before >= 5, `looked after ${before} checks, while the window still moved`);
+});
+
+// A new mouse event takes the modifiers of the last shortcut: after Cmd+A the next click was a Cmd-click, with no effect on a button.
+test('screen: the helper sends each mouse event without modifier keys', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../native/screen.swift'), 'utf8');
+  assert.match(source, /func sendMouse\(_ event: CGEvent\?\) \{ event\?\.flags = \[\]; send\(event\) \}/);
+  const made = source.split('\n').map((line, i, all) => [line, all.slice(i, i + 4).join('\n')]).filter(([line]) => /CGEvent\((mouseEventSource|scrollWheelEvent2Source)/.test(line));
+  assert.ok(made.length >= 4);
+  for (const [line, next] of made) assert.match(next, /sendMouse\(/, `Send this event with sendMouse: ${line.trim()}`);
 });
 
 test('screen: a window that does not come is explained, and nothing is looked at', mac, async t => {

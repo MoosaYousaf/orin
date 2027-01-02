@@ -17,7 +17,7 @@ const WAIT_MS = 4 * 60 * 1000; // Claude Code drops an HTTP tool call after 5 mi
 const TOOL_SECONDS = 45 * 60;
 const LOOK_MS = 10 * 60 * 1000; // an older look no longer describes the screen
 const BODY_MAX = 200000;
-const SHOW_MS = 6000, SETTLE_MS = 250; // macOS slides from one desktop to the next, and the window moves with it
+const SHOW_MS = 6000, LEAVE_MS = 3000, SETTLE_MS = 250; // macOS slides from one desktop to the next, and the window moves with it
 const MAX_STEPS = 12, MAX_TEXT = 2000;
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const SERVER = 'Screen control';
@@ -137,20 +137,28 @@ class Screen {
   // The user can have left the app to answer a request, so this runs after each approval.
   async show(app, signal) {
     const find = () => this.run({ do: 'find', app: app.bundle || app.name });
-    let now = await find(), before;
-    if (!now.away) return { ...now, moved: false };
     const end = Date.now() + SHOW_MS;
-    if (app.bundle) await this.showApp(app.bundle); else await this.openApp(app.name);
+    let before, moved = false;
     while (Date.now() < end) {
-      await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
+      const now = await find();
       signal?.throwIfAborted();
-      now = await find();
+      if (now.away && !moved) { moved = true; if (app.bundle) await this.showApp(app.bundle); else await this.openApp(app.name); }
       const place = now.away ? null : JSON.stringify([now.window, now.frame.x, now.frame.y, now.frame.width, now.frame.height]);
-      if (place && place === before) return { ...now, moved: true };
+      if (place && place === before) return { ...now, moved };
       before = place;
+      await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
     }
+    if (moved) this.goBack();
+    throw new Error(`The ${app.name} window did not come to the screen or did not stand still. Ask the user to open it on this desktop, or to leave full screen.`);
+  }
+  // Goes back to Orchestaff and waits until the window is gone. A look that starts during the slide would show half of it.
+  async leave(app) {
     this.goBack();
-    throw new Error(`The ${app.name} window did not come to the screen. Ask the user to open it on this desktop, or to leave full screen.`);
+    for (const end = Date.now() + LEAVE_MS; Date.now() < end;) {
+      const now = await this.run({ do: 'find', app: app.bundle || app.name }).catch(() => null);
+      if (!now || now.away) return;
+      await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
+    }
   }
 
   async look(threadId, { app, open, picture } = {}, { callId, signal, limit }) {
@@ -171,7 +179,7 @@ class Screen {
     found = await this.show(found, signal);
     let seen;
     try { seen = await this.run({ do: 'look', pid: found.pid, window: found.window, image: picture !== false }); }
-    finally { if (found.moved) this.goBack(); }
+    finally { if (found.moved) await this.leave(found); }
     signal?.throwIfAborted();
     const controls = seen.controls || [], width = seen.width || Math.round(seen.frame.width), height = seen.height || Math.round(seen.frame.height);
     this.looks.set(threadId, { at: Date.now(), app: found, frame: seen.frame, controls, width, height });
@@ -206,7 +214,7 @@ class Screen {
     } catch (error) {
       if (signal?.aborted) throw error;
       throw new Error(`${error.message} ${done} of ${list.length} steps were done before this one. Call screen_look before you continue.`);
-    } finally { this.acting = false; if (moved) this.goBack(); }
+    } finally { if (moved) await this.leave(look.app); this.acting = false; }
   }
 
   async call(threadId, name, input, options = {}) {
