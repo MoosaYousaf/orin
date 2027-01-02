@@ -90,13 +90,15 @@ func holds(_ name: String, at point: CGPoint, in pid: pid_t) -> Bool {
   return false
 }
 // Names of the controls, never the text inside a field: a field can hold a password or a private message.
-func controls(of window: Window) -> [[String: Any]] {
-  guard let root = accessible(window) else { return [] }
-  var queue = [root], next = 0, found: [[String: Any]] = []
+// page tells whether the window lists a web page.
+func scan(_ window: Window) -> (found: [[String: Any]], page: Bool) {
+  guard let root = accessible(window) else { return ([], false) }
+  var queue = [root], next = 0, found: [[String: Any]] = [], page = false
   let deadline = Date().addingTimeInterval(2.5)
   while next < queue.count, next < 4000, found.count < 150, Date() < deadline {
     let node = queue[next]; next += 1
     let kind = text(node, kAXRoleAttribute)
+    if kind == "AXWebArea" { page = true }
     if let role = roles[kind], let box = frame(node), box.width > 1, box.height > 1, window.frame.contains(CGPoint(x: box.midX, y: box.midY)) {
       let subrole = text(node, kAXSubroleAttribute)
       let name = title(node, kind, subrole)
@@ -106,7 +108,30 @@ func controls(of window: Window) -> [[String: Any]] {
     }
     queue.append(contentsOf: (value(node, kAXVisibleChildrenAttribute) ?? value(node, kAXChildrenAttribute)) as? [AXUIElement] ?? [])
   }
-  return found
+  return (found, page)
+}
+// Whether the app is a Chromium browser or an Electron app: both carry a helper app that draws the pages.
+func chromium(_ pid: pid_t) -> Bool {
+  guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
+  let frameworks = bundle.appendingPathComponent("Contents/Frameworks")
+  func names(_ folder: URL) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] }
+  let inside = names(frameworks)
+  return (inside + inside.filter { $0.hasSuffix(" Framework.framework") }.flatMap { names(frameworks.appendingPathComponent("\($0)/Versions/Current/Helpers")) }).contains { $0.hasSuffix("Helper (Renderer).app") }
+}
+// Chromium lists the controls of a page only after something reads the role of the application, and it needs a moment then.
+func controls(of window: Window) -> [[String: Any]] {
+  guard chromium(window.pid) else { return scan(window).found }
+  _ = value(application(window.pid), kAXRoleAttribute)
+  var last = scan(window)
+  if last.page { return last.found }
+  let deadline = Date().addingTimeInterval(3)
+  while Date() < deadline {
+    settle(0.25)
+    let now = scan(window)
+    if now.page, now.found.count == last.found.count { return now.found }
+    last = now
+  }
+  return last.found
 }
 
 // MARK: Picture

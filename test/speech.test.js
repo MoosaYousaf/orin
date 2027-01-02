@@ -35,3 +35,13 @@ test('speech: a denied permission, a missing helper, and a macOS stop give clear
   await assert.rejects(run('abort'), /no speech permission text/);
   await assert.rejects(new Speech({ helper: '/nope/orin-speech' }).start('en-US'), /helper is missing/);
 });
+
+test('speech: the built helper gives the names of apps to the recognizer', { skip: !require('node:fs').existsSync(require('node:path').join(__dirname, '../dist/native/orin-speech')) && 'run npm run build first' }, () => {
+  const out = require('node:child_process').execFileSync(require('node:path').join(__dirname, '../dist/native/orin-speech'), ['--status', 'en-US'], { encoding: 'utf8' });
+  const { hints } = JSON.parse(out.trim().split('\n').at(-1));
+  assert.equal(hints[0], 'Orchestaff');
+  assert.ok(hints.length <= 100);
+  assert.equal(new Set(hints).size, hints.length);
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../native/speech.swift'), 'utf8');
+  assert.match(source, /request\.contextualStrings = appNames\(\)/, 'Give the names to the recognition request, not only to --status');
+});

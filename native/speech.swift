@@ -2,7 +2,7 @@
 // Usage: orin-speech <locale>          records from the microphone until "stop" or "cancel" arrives on stdin
 //        orin-speech --status <locale>  prints the permission and on-device support, then exits
 // Output: one JSON object per line: ready, level (0..1), partial (text so far), final (text), error (message).
-import Foundation
+import AppKit
 import Speech
 import AVFoundation
 
@@ -18,9 +18,18 @@ let statusOnly = args.first == "--status"
 let locale = Locale(identifier: args.last(where: { !$0.hasPrefix("--") }) ?? "en-US")
 guard let recognizer = SFSpeechRecognizer(locale: locale) else { fail("Speech recognition does not support \(locale.identifier).") }
 
+// Names that the recognizer does not expect: without them "in Brave" becomes "and brave". Open apps come first. They stay on this Mac.
+func appNames() -> [String] {
+  let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { $0.localizedName }
+  let installed = ((try? FileManager.default.contentsOfDirectory(atPath: "/Applications")) ?? []).filter { $0.hasSuffix(".app") && !$0.hasPrefix(".") }.map { String($0.dropLast(4)) }.sorted()
+  var seen = Set<String>()
+  // People say "Brave", not "Brave Browser". Apple asks for at most 100 phrases.
+  return Array((["Orchestaff"] + open + installed).flatMap { $0.hasSuffix(" Browser") ? [String($0.dropLast(8)), $0] : [$0] }.filter { seen.insert($0).inserted }.prefix(100))
+}
+
 let names: [SFSpeechRecognizerAuthorizationStatus: String] = [.notDetermined: "unknown", .denied: "denied", .restricted: "restricted", .authorized: "granted"]
 if statusOnly {
-  emit(["type": "status", "permission": names[SFSpeechRecognizer.authorizationStatus()] ?? "unknown", "onDevice": recognizer.supportsOnDeviceRecognition, "available": recognizer.isAvailable])
+  emit(["type": "status", "permission": names[SFSpeechRecognizer.authorizationStatus()] ?? "unknown", "onDevice": recognizer.supportsOnDeviceRecognition, "available": recognizer.isAvailable, "hints": appNames()])
   exit(0)
 }
 
@@ -31,6 +40,7 @@ request.shouldReportPartialResults = true
 guard recognizer.supportsOnDeviceRecognition else { fail("On-device speech recognition is not available for \(locale.identifier) on this Mac.") }
 request.requiresOnDeviceRecognition = true
 request.taskHint = .dictation
+request.contextualStrings = appNames()
 if #available(macOS 13, *) { request.addsPunctuation = true }
 
 var latest = ""

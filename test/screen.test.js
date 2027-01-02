@@ -151,6 +151,14 @@ test('screen: the helper sends each mouse event without modifier keys', () => {
   for (const [line, next] of made) assert.match(next, /sendMouse\(/, `Send this event with sendMouse: ${line.trim()}`);
 });
 
+// Brave listed no control of any page until something read the role of the application. Proven live on a new Brave profile.
+test('screen: the helper wakes the page controls of a Chromium app before it scans', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../native/screen.swift'), 'utf8');
+  const body = source.slice(source.indexOf('func controls(of window'), source.indexOf('// MARK: Picture'));
+  const wake = body.indexOf('value(application(window.pid), kAXRoleAttribute)'), read = body.indexOf('var last = scan(window)');
+  assert.ok(wake > 0 && read > wake, 'Read kAXRoleAttribute of the application before the first scan of a Chromium window');
+});
+
 test('screen: a window that does not come is explained, and nothing is looked at', mac, async t => {
   const s = setup(t, { fake: 'stuck' });
   const seen = await s.screen.call(s.thread.id, 'screen_look', { app: 'Notes' });
