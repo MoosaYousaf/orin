@@ -93,20 +93,28 @@ func holds(_ name: String, at point: CGPoint, in pid: pid_t) -> Bool {
 // page tells whether the window lists a web page.
 func scan(_ window: Window) -> (found: [[String: Any]], page: Bool) {
   guard let root = accessible(window) else { return ([], false) }
-  var queue = [root], next = 0, found: [[String: Any]] = [], page = false
+  var queue = [(root, [Int](), false)], next = 0, found: [[String: Any]] = [], page = false
   let deadline = Date().addingTimeInterval(2.5)
   while next < queue.count, next < 4000, found.count < 150, Date() < deadline {
-    let node = queue[next]; next += 1
+    let (node, ancestors, heading) = queue[next]; next += 1
     let kind = text(node, kAXRoleAttribute)
     if kind == "AXWebArea" { page = true }
     if let role = roles[kind], let box = frame(node), box.width > 1, box.height > 1, window.frame.contains(CGPoint(x: box.midX, y: box.midY)) {
       let subrole = text(node, kAXSubroleAttribute)
       let name = title(node, kind, subrole)
       if !name.isEmpty || kind.hasPrefix("AXText") {
-        found.append(["role": subrole == kAXSecureTextFieldSubrole ? "password field" : role, "name": name, "x": box.midX, "y": box.midY])
+        var control: [String: Any] = ["role": subrole == kAXSecureTextFieldSubrole ? "password field" : role, "name": name, "x": box.midX, "y": box.midY]
+        if kind == "AXLink" {
+          control["ancestors"] = ancestors
+          control["heading"] = heading
+        }
+        found.append(control)
       }
     }
-    queue.append(contentsOf: (value(node, kAXVisibleChildrenAttribute) ?? value(node, kAXChildrenAttribute)) as? [AXUIElement] ?? [])
+    // Local indices only. Related links share a prefix without exposing URLs or surrounding text.
+    let children = (value(node, kAXVisibleChildrenAttribute) ?? value(node, kAXChildrenAttribute)) as? [AXUIElement] ?? []
+    let path = Array(ancestors.suffix(31)) + [next]
+    for child in children.prefix(max(0, 4000 - queue.count)) { queue.append((child, path, heading || kind == "AXHeading")) }
   }
   return (found, page)
 }
