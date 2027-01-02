@@ -189,10 +189,11 @@ class Screen {
   // see and perform do the work of the two tools and ask nothing. Only a caller that has the user's consent may use them:
   // look and act below, which ask with a card, and the host of an official session in which the user gives each command.
   // stay: Orchestaff does not come back to the front.
-  async see({ app, open = false, picture = true, stay = false, signal } = {}) {
+  // bundle names the app that runs, when its file has another name.
+  async see({ app, bundle, open = false, picture = true, stay = false, signal } = {}) {
     const name = this.appName(app);
     if (open && name) await this.openApp(name);
-    return this.capture(await this.locate(name, { open, signal }), { picture, stay, signal });
+    return this.capture(await this.locate(bundle || name, { open, signal }), { picture, stay, signal });
   }
   // before(point) runs before a step that has a place on the screen. An error carries done: the steps before it.
   async perform(look, steps, { stay = false, before, signal } = {}) {

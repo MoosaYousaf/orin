@@ -1409,7 +1409,7 @@ app.whenReady().then(() => {
   for (const event of ['lock-screen', 'suspend']) powerMonitor.on(event, () => endLive('The Mac was locked or went to sleep.'));
   // Each command of a live session comes from the user's own voice, so see and perform run without a card.
   const live = Object.freeze({
-    screen: Object.freeze({ on: () => !!store.data.preferences.screen && screenControl.available(), status: () => screenControl.status(), allow: () => screenControl.allow(),
+    screen: Object.freeze({ on: () => !!store.data.preferences.screen && screenControl.available(), own: () => !!BrowserWindow.getFocusedWindow(), status: () => screenControl.status(), allow: () => screenControl.allow(),
       see: options => screenControl.see(options), perform: (...args) => screenControl.perform(...args), shells: SHELLS }),
     threads: threadAccess({ store, show: showWindow, menu: action => { const win = showWindow(), go = () => win.webContents.send('menu', action); win.webContents.isLoading() ? win.webContents.once('did-finish-load', go) : go(); },
       start: (id, message) => { runner.start(id, message); changed(); } }),

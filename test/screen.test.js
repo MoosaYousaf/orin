@@ -153,6 +153,9 @@ test('screen: see and perform ask nothing, and keep every limit', mac, async t =
   await assert.rejects(s.screen.perform({ ...look, at: Date.now() - 11 * 60 * 1000 }, click.steps), /screen_look first/);
   await assert.rejects(s.screen.see({ app: '/tmp/Evil.app', open: true }), /app name only/);
   assert.equal(s.acts().length, 1);
+  // The file of an app can have another name than the app that runs: "Visual Studio Code 2.app" runs as "Code".
+  assert.equal((await s.screen.see({ app: 'Notes 2', bundle: 'com.apple.Notes', open: true })).app.name, 'Notes');
+  assert.deepEqual(s.opened, ['Notes 2']);
   const own = setup(t, { fake: 'own' });
   await assert.rejects(own.screen.see({}), /off limits/);
   assert.ok(!own.sent().some(r => r.do === 'look'));
