@@ -181,6 +181,19 @@ test('screen: the helper sends each mouse event without modifier keys', () => {
 });
 
 // Brave listed no control of any page until something read the role of the application. Proven live on a new Brave profile.
+// Chromium answers the first question about a point after a scroll with what was there before.
+test('screen: a click asks again what is at its point, and checks the window after that', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../native/screen.swift'), 'utf8');
+  const click = source.slice(source.indexOf('case "click":'), source.indexOf('case "scroll":'));
+  assert.match(click, /while !there, tries < 5 \{ settle\(0\.1\); there = holds\([^\n]+\n\s+if !there \{ fail\("The control is not there any more\."\) \}\n\s+guardTarget\(/);
+});
+// The suggestions of an address bar are a window in front of the browser, but the keyboard stays in the browser.
+test('screen: keys follow the window with the focus, and a click still needs its window in front', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../native/screen.swift'), 'utf8');
+  const guard = source.slice(source.indexOf('func guardTarget('), source.indexOf('\nlet named:'));
+  assert.match(guard, /if front\.id != id \{\s*guard point == nil, [^\n]*kAXFocusedWindowAttribute[^\n]*near\(focus, area\) else \{ fail\("The window changed\."\) \}/, 'typing must go on under a list of suggestions, and stop for a dialog that takes the keyboard');
+});
+
 test('screen: the helper wakes the page controls of a Chromium app before it scans', () => {
   const source = fs.readFileSync(path.join(__dirname, '../native/screen.swift'), 'utf8');
   const body = source.slice(source.indexOf('func controls(of window'), source.indexOf('// MARK: Picture'));

@@ -169,7 +169,12 @@ func guardTarget(_ pid: pid_t, _ id: CGWindowID, _ area: CGRect, _ start: UInt32
   if own.contains(pid) { fail("Orchestaff cannot control itself.") }
   if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { fail("Another app came to the front.") }
   let all = windows()
-  guard let front = all.first(where: { $0.pid == pid && normal($0) }), front.id == id, near(front.frame, area) else { fail("The window changed.") }
+  guard let front = all.first(where: { $0.pid == pid && normal($0) }), let target = all.first(where: { $0.id == id }), near(target.frame, area) else { fail("The window changed.") }
+  // The suggestions of an address bar are a window in front of the browser, and the keyboard stays in the browser.
+  // A dialog takes the keyboard, so keys stop there. A click always needs its own window in front.
+  if front.id != id {
+    guard point == nil, let focus = element(application(pid), kAXFocusedWindowAttribute).flatMap(frame), near(focus, area) else { fail("The window changed.") }
+  }
   if let point = point {
     guard area.contains(point), let top = all.first(where: { $0.frame.contains(point) }), top.pid == pid else { fail("Another window covers the target.") }
   }
@@ -270,7 +275,13 @@ case "act":
     sendMouse(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
     settle(0.06)
     guardTarget(pid, id, area, start, at: point)
-    if let name = step["name"] as? String, !holds(name, at: point, in: pid) { fail("The control is not there any more.") }
+    if let name = step["name"] as? String {
+      // Chromium answers the first question about a point after a scroll with what was there before.
+      var there = holds(name, at: point, in: pid), tries = 0
+      while !there, tries < 5 { settle(0.1); there = holds(name, at: point, in: pid); tries += 1 }
+      if !there { fail("The control is not there any more.") }
+      guardTarget(pid, id, area, start, at: point)
+    }
     for count in 1...max(1, min(2, int("count", in: step) ?? 1)) {
       for type in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
         let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left)
