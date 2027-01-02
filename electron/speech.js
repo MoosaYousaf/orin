@@ -18,10 +18,20 @@ class Speech {
   constructor({ helper, onEvent = () => {} }) {
     Object.assign(this, { helper, onEvent });
     this.current = null; // { child, final: Promise<string> }
+    this.claimed = null; // another user of the microphone: { reason }
   }
   available() { return !!this.helper && fs.existsSync(this.helper); }
 
+  // Keeps the microphone for a module that listens by itself. Returns the function that gives it back.
+  claim(reason) {
+    if (this.claimed) throw new Error(this.claimed.reason);
+    if (this.current) throw new Error('Voice input is on. Stop it first.');
+    const mine = this.claimed = { reason };
+    return () => { if (this.claimed === mine) this.claimed = null; };
+  }
+
   start(locale) {
+    if (this.claimed) return Promise.reject(new Error(this.claimed.reason));
     if (this.current) return Promise.reject(new Error('Voice input is already on.'));
     if (!this.available()) return Promise.reject(new Error('The speech helper is missing. Run npm run build with the Xcode Command Line Tools installed.'));
     const child = spawn(this.helper, [locale], { stdio: ['pipe', 'pipe', 'pipe'] });

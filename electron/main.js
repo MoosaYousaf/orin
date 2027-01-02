@@ -28,7 +28,9 @@ let visuals;
 const { recordAction, resolveArtifact } = require('./artifacts.mjs');
 const { Planner } = require('./planner');
 const { Speech, localeFor } = require('./speech');
-const { Screen } = require('./screen');
+const { Screen, SHELLS } = require('./screen');
+const { Panels } = require('./panels');
+const { threadAccess } = require('./thread-access');
 const { FnKeyMonitor } = require('./fn-key');
 const { githubSource } = require('./skill-sources');
 const { SkillTrials } = require('./skill-trials');
@@ -139,9 +141,14 @@ function showWindow(threadId) {
   if (threadId) { const open = () => win.webContents.send('open-thread', threadId); win.webContents.isLoading() ? win.webContents.once('did-finish-load', open) : open(); }
   return win;
 }
+const moduleShortcuts = new Map(); // accelerator -> function, from official modules
+// What ends a live session from outside: the screen locks, the Mac sleeps, or the user turns Screen control off.
+const liveEnds = new Set();
+const endLive = reason => { for (const end of liveEnds) end(reason); };
 // The global shortcut shows Orchestaff from any app, and hides it when it is already in front.
 function registerShortcut() {
   globalShortcut.unregisterAll();
+  for (const [keys, run] of moduleShortcuts) try { globalShortcut.register(keys, run); } catch { /* In use by another app: the button still works. */ }
   shortcutError = '';
   const accelerator = store.data.preferences.shortcut ?? desktop.DEFAULT_SHORTCUT;
   if (!accelerator) return;
@@ -244,6 +251,10 @@ async function shipView(id) {
     attachments: [...new Set(thread.messages.flatMap(m => m.parts.filter(p => (p.type === 'file' && !p.mention) || p.type === 'image').map(p => p.name || 'image')))],
     git: shipping.checkFacts(work)
   } };
+}
+async function askMicrophone() {
+  const mic = process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted' || await systemPreferences.askForMediaAccess('microphone');
+  if (!mic) throw new Error('Orchestaff cannot use the microphone. Allow it in System Settings → Privacy & Security → Microphone.');
 }
 const shippingNow = new Set();
 const projectsRoot = () => path.join(app.getPath('userData'), 'Projects');
@@ -735,7 +746,7 @@ const handlers = {
     const allowed = ['theme', 'systemPrompt']; for (const k of allowed) if (k in patch) store.data.preferences[k] = String(patch[k]).slice(0, 20000);
     if ('suggestReplies' in patch) store.data.preferences.suggestReplies = !!patch.suggestReplies;
     if ('keepAwake' in patch) { store.data.preferences.keepAwake = !!patch.keepAwake; keepAwake(); }
-    if ('screen' in patch) { store.data.preferences.screen = !!patch.screen; audit('screen-control', { on: !!patch.screen }); }
+    if ('screen' in patch) { store.data.preferences.screen = !!patch.screen; audit('screen-control', { on: !!patch.screen }); if (!patch.screen) endLive('Screen control is off.'); }
     if ('notify' in patch) store.data.preferences.notify = !!patch.notify;
     if ('quietHours' in patch) {
       store.data.preferences.quietHours = parseQuietHours(patch.quietHours, store.data.preferences.quietHours);
@@ -1122,8 +1133,7 @@ const handlers = {
   // macOS asks once for the microphone. Returns false when the user said no.
   // The helper asks macOS for speech permission itself; the microphone permission belongs to Orchestaff.
   'voice:start': async () => {
-    const mic = process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted' || await systemPreferences.askForMediaAccess('microphone');
-    if (!mic) throw new Error('Orchestaff cannot use the microphone. Allow it in System Settings → Privacy & Security → Microphone.');
+    await askMicrophone();
     await speech.start(localeFor(store.data.preferences.voice?.language || 'en', app.getSystemLocale()));
   },
   // The two macOS permissions of Screen control. allow shows the macOS prompts.
@@ -1393,8 +1403,25 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:layout', (event, id) => { assertSender(event); return terminal.layout(id, ownSession(event)); });
   ipcMain.handle('terminal:close-pane', event => { assertSender(event); return terminal.closePane(ownSession(event)); });
   ipcMain.handle('terminal:pane-command', event => { assertSender(event); return terminal.paneCommand(ownSession(event)); });
+  const panels = new Panels({ BrowserWindow, displays: screen, url: !app.isPackaged && process.env.VITE_DEV_SERVER_URL || pathToFileURL(path.join(__dirname, '../dist/renderer/index.html')).href });
+  const isPanel = event => panels.owns(event);
+  ipcMain.handle('panel:call', (event, name, ...args) => { if (!isPanel(event)) throw new Error('Untrusted IPC sender.'); return panels.call(event, name, args); });
+  for (const event of ['lock-screen', 'suspend']) powerMonitor.on(event, () => endLive('The Mac was locked or went to sleep.'));
+  // Each command of a live session comes from the user's own voice, so see and perform run without a card.
+  const live = Object.freeze({
+    screen: Object.freeze({ on: () => !!store.data.preferences.screen && screenControl.available(), status: () => screenControl.status(), allow: () => screenControl.allow(),
+      see: options => screenControl.see(options), perform: (...args) => screenControl.perform(...args), shells: SHELLS }),
+    threads: threadAccess({ store, show: showWindow, menu: action => { const win = showWindow(), go = () => win.webContents.send('menu', action); win.webContents.isLoading() ? win.webContents.once('did-finish-load', go) : go(); },
+      start: (id, message) => { runner.start(id, message); changed(); } }),
+    microphone: async reason => { await askMicrophone(); return speech.claim(reason); },
+    locale: () => localeFor('en', app.getSystemLocale()),
+    panel: (id, options) => panels.show(id, options),
+    shortcut: (keys, run) => { if (run) moduleShortcuts.set(keys, run); else moduleShortcuts.delete(keys); registerShortcut(); },
+    onEnd: end => { liveEnds.add(end); },
+    audit: on => audit('live-control', { on: !!on })
+  });
   extensions = startExtensions({ ipcMain, assertSender, changed: () => { changed(); send('automation-changed', {}); },
-    host: { secrets, backgroundChecks, openExternal: url => shell.openExternal(url),
+    host: { live, secrets, backgroundChecks, openExternal: url => shell.openExternal(url),
       usage: () => ({ rows: usageLog.history(store.data), workspaces: store.data.workspaces.map(({ id, name }) => ({ id, name })),
         connections: runner.connections().map(({ id, name, kind }) => ({ id, name, kind })) }),
       activity: () => ({

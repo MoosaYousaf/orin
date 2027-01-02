@@ -19,6 +19,9 @@ if (location.hash === '#artifact-preview') {
   const root = createRoot(document.getElementById('root'));
   call('artifact:snapshot').then(block => root.render(<DetachedArtifact block={block} />))
     .catch(() => root.render('Preview unavailable.'));
+} else if (location.hash.startsWith('#panel-')) {
+  document.documentElement.classList.add('panel-page');
+  import('./extensions/Panel.jsx').then(({ default: Panel }) => createRoot(document.getElementById('root')).render(<Panel id={location.hash.slice(7)} />));
 } else {
   start();
   // Unsent drafts load first, so a composer shows its saved text when it mounts. A failure only loses the restore.

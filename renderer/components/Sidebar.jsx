@@ -6,6 +6,7 @@ import { makeSortable } from '../sortable.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.jsx';
 import { Plus, Settings as SettingsIcon, PanelLeftClose, FolderOpen, X, MessageSquare, Code2, MoreHorizontal, Pencil, Columns2, Pin, PinOff, FolderInput, Trash2, ChevronLeft, ChevronDown, ChevronRight, Check, Search, Bot, FileDown, FileText, BookPlus, PackageCheck } from 'lucide-react';
 import { useStore, set, setUi, openThread, openSearchResult, openInSplit, newThread, deleteThread, exportThread, shipThread, call, guard, askText, askConfirm, switchView, openProject, openAgents } from '../store.js';
+import SidebarTools from '../extensions/SidebarTools.jsx';
 
 const LIMIT = 8;
 const ago = at => {
@@ -295,6 +296,7 @@ export function Sidebar({ agentsPage, conversationNav }) {
         </Hold.Provider>
       </>}
       <div className="sidebar-foot">
+        <SidebarTools />
         <button className="foot-btn" onClick={() => setUi({ settings: 'models' })}>
           <SettingsIcon size={15} /> Settings
         </button>

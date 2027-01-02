@@ -142,6 +142,32 @@ test('screen: a look waits for a window that still moves', mac, async t => {
   assert.ok(before >= 5, `looked after ${before} checks, while the window still moved`);
 });
 
+// An official session in which the user gives each command uses these two. The limits are the same as with a card.
+test('screen: see and perform ask nothing, and keep every limit', mac, async t => {
+  const s = setup(t);
+  const look = await s.screen.see({ app: 'Notes', picture: false });
+  assert.deepEqual([look.app.name, look.controls.length, look.image], ['Notes', 2, undefined]);
+  assert.deepEqual(await s.screen.perform(look, click.steps), { done: 1 });
+  assert.equal(s.asked.length, 0);
+  await assert.rejects(s.screen.perform(look, [{ action: 'click', control: 2 }]), /Passwords are for the user/);
+  await assert.rejects(s.screen.perform({ ...look, at: Date.now() - 11 * 60 * 1000 }, click.steps), /screen_look first/);
+  await assert.rejects(s.screen.see({ app: '/tmp/Evil.app', open: true }), /app name only/);
+  assert.equal(s.acts().length, 1);
+  const own = setup(t, { fake: 'own' });
+  await assert.rejects(own.screen.see({}), /off limits/);
+  assert.ok(!own.sent().some(r => r.do === 'look'));
+});
+
+test('screen: perform can stay in the app, tells each point first, and reports the steps that were done', mac, async t => {
+  const s = setup(t, { fake: 'away' }), points = [];
+  const look = await s.screen.see({ app: 'Notes', stay: true });
+  await s.screen.perform(look, [{ action: 'click', control: 1 }, { action: 'press', keys: 'tab' }], { stay: true, before: point => points.push(point) });
+  assert.deepEqual(s.trips, ['com.apple.Notes'], 'Orchestaff does not come back between the look and the action');
+  assert.deepEqual(points, [{ x: 140, y: 70 }]);
+  const moved = setup(t, { fake: 'moved' });
+  await assert.rejects(moved.screen.perform(await moved.screen.see({}), [{ action: 'click', control: 1 }, { action: 'type', text: 'hi' }]), error => error.done === 1 && error.message === 'The window changed.');
+});
+
 // A new mouse event takes the modifiers of the last shortcut: after Cmd+A the next click was a Cmd-click, with no effect on a button.
 test('screen: the helper sends each mouse event without modifier keys', () => {
   const source = fs.readFileSync(path.join(__dirname, '../native/screen.swift'), 'utf8');

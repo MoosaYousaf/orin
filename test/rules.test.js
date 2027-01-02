@@ -46,10 +46,10 @@ test('rules: only secrets.js encrypts or decrypts', () => {
   none(offenders(main.filter(file => file !== 'electron/secrets.js'), keychain), 'Read and write secrets with get and set of electron/secrets.js.');
 });
 
-// Each handler calls a sender check: assertSender (app windows), isPreview (artifact windows), or ownClient (terminals).
+// Each handler calls a sender check: assertSender (app windows), isPreview (artifact windows), isPanel (panels), or ownClient (terminals).
 const IPC = ['electron/main.js', 'electron/extensions/index.js'];
 const registrations = source => source.split(/(?=\bipcMain\.(?:handle|on)\s*\()/).filter(body => body.startsWith('ipcMain')).map(body => body.slice(0, 260));
-const unchecked = source => registrations(source).filter(body => !/assertSender\(event\)|isPreview\(event\)|ownClient\(event\b/.test(body)).map(body => body.split('\n')[0]);
+const unchecked = source => registrations(source).filter(body => !/assertSender\(event\)|isPreview\(event\)|isPanel\(event\)|ownClient\(event\b/.test(body)).map(body => body.split('\n')[0]);
 test('rules: IPC handlers are registered in two files, and each one checks its sender', () => {
   assert.equal(unchecked("ipcMain.handle('x', (event, id) => remove(id));").length, 1);
   none(offenders(main.filter(file => !IPC.includes(file)), registrations), 'Add the handler to the table in electron/main.js, not to a module.');

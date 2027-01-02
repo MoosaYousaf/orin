@@ -161,32 +161,76 @@ class Screen {
     }
   }
 
-  async look(threadId, { app, open, picture } = {}, { callId, signal, limit }) {
+  // open -a also takes a path, which could start any program from any folder.
+  appName(app) {
     const name = String(app || '').trim();
-    // open -a also takes a path, which could start any program from any folder.
     if (/[/\\]/.test(name) || name.length > 100) throw new Error('Give the app name only.');
+    return name;
+  }
+  // The window of an app, or the front one without a name. An app that just started needs some time for its window.
+  async locate(name, { open, signal }) {
+    for (let tries = open ? 20 : 1; ; tries--) {
+      try {
+        const found = await this.run({ do: 'find', app: name });
+        if (REFUSED.test(found.bundle)) throw Object.assign(new Error(`${found.name} is off limits for Screen control.`), { refused: true });
+        return found;
+      } catch (error) { if (error.refused || tries <= 1) throw error; await new Promise(resolve => setTimeout(resolve, 500)); signal?.throwIfAborted(); }
+    }
+  }
+  async capture(found, { picture, stay, signal }) {
+    found = await this.show(found, signal);
+    let seen;
+    try { seen = await this.run({ do: 'look', pid: found.pid, window: found.window, image: picture !== false }); }
+    finally { if (found.moved && !stay) await this.leave(found); }
+    signal?.throwIfAborted();
+    return { at: Date.now(), app: found, frame: seen.frame, controls: seen.controls || [], width: seen.width || Math.round(seen.frame.width), height: seen.height || Math.round(seen.frame.height), ...(seen.image ? { image: seen.image } : {}) };
+  }
+
+  // see and perform do the work of the two tools and ask nothing. Only a caller that has the user's consent may use them:
+  // look and act below, which ask with a card, and the host of an official session in which the user gives each command.
+  // stay: Orchestaff does not come back to the front.
+  async see({ app, open = false, picture = true, stay = false, signal } = {}) {
+    const name = this.appName(app);
+    if (open && name) await this.openApp(name);
+    return this.capture(await this.locate(name, { open, signal }), { picture, stay, signal });
+  }
+  // before(point) runs before a step that has a place on the screen. An error carries done: the steps before it.
+  async perform(look, steps, { stay = false, before, signal } = {}) {
+    if (!look || Date.now() - look.at > LOOK_MS) throw new Error('Call screen_look first.');
+    const list = plan(steps, look);
+    if (this.acting) throw new Error('Another conversation is using the screen. Try again in a moment.');
+    this.acting = true;
+    let done = 0, moved = false;
+    try {
+      const { pid, window } = look.app;
+      moved = (await this.show(look.app, signal)).moved;
+      const { strokes } = await this.run({ do: 'activate', pid, window });
+      for (const { send } of list) {
+        signal?.throwIfAborted();
+        if (Number.isFinite(send.x)) await before?.({ x: send.x, y: send.y });
+        await this.run({ do: 'act', pid, window, frame: look.frame, strokes, step: send });
+        done++;
+      }
+      return { done };
+    } catch (error) { throw signal?.aborted ? error : Object.assign(error, { done }); }
+    finally { if (moved && !stay) await this.leave(look.app); this.acting = false; }
+  }
+
+  async look(threadId, { app, open, picture } = {}, { callId, signal, limit }) {
+    const name = this.appName(app);
     if (open && name) {
       await this.approve(threadId, { callId, name: 'screen_open', tool: 'open an app', input: { app: name }, choices: ['allow', 'deny'], grant: false }, signal, limit);
       await this.openApp(name);
     }
-    let found;
-    for (let tries = open ? 20 : 1; ; tries--) {
-      try { found = await this.run({ do: 'find', app: name }); break; }
-      catch (error) { if (tries <= 1) throw error; await new Promise(resolve => setTimeout(resolve, 500)); signal?.throwIfAborted(); }
-    }
-    if (REFUSED.test(found.bundle)) throw new Error(`${found.name} is off limits for Screen control.`);
+    const found = await this.locate(name, { open, signal });
     await this.approve(threadId, { callId, name: `screen_look:${found.bundle || found.name}`, tool: `look at ${found.name}`, input: { app: found.name }, detailNote: `The model provider gets a picture of the ${found.name} window and the names of its controls.` }, signal, limit);
-    found = await this.show(found, signal);
-    let seen;
-    try { seen = await this.run({ do: 'look', pid: found.pid, window: found.window, image: picture !== false }); }
-    finally { if (found.moved) await this.leave(found); }
-    signal?.throwIfAborted();
-    const controls = seen.controls || [], width = seen.width || Math.round(seen.frame.width), height = seen.height || Math.round(seen.frame.height);
-    this.looks.set(threadId, { at: Date.now(), app: found, frame: seen.frame, controls, width, height });
-    const at = c => `${Math.round((c.x - seen.frame.x) * width / seen.frame.width)}, ${Math.round((c.y - seen.frame.y) * height / seen.frame.height)}`;
-    const missing = [!seen.image && picture !== false && 'No picture: macOS does not allow Orchestaff to record the screen.', !controls.length && 'No controls: the app does not list them, or macOS does not allow Orchestaff to control the screen.'].filter(Boolean);
+    const { image, ...seen } = await this.capture(found, { picture, signal });
+    this.looks.set(threadId, seen);
+    const { controls, frame, width, height } = seen;
+    const at = c => `${Math.round((c.x - frame.x) * width / frame.width)}, ${Math.round((c.y - frame.y) * height / frame.height)}`;
+    const missing = [!image && picture !== false && 'No picture: macOS does not allow Orchestaff to record the screen.', !controls.length && 'No controls: the app does not list them, or macOS does not allow Orchestaff to control the screen.'].filter(Boolean);
     return { output: [`${found.name}, window of ${width} × ${height}.`, ...missing, ...controls.map((c, i) => `${i + 1}. ${c.role} "${c.name}" at ${at(c)}`)].join('\n'),
-      ...(seen.image ? { images: [{ mediaType: 'image/jpeg', data: seen.image }] } : {}) };
+      ...(image ? { images: [{ mediaType: 'image/jpeg', data: image }] } : {}) };
   }
 
   async act(threadId, { purpose, steps } = {}, { callId, signal, limit }) {
@@ -198,23 +242,14 @@ class Screen {
       description: String(purpose || '').slice(0, 500),
       ...(shell ? { detailNote: 'Warning: this types in a terminal. Commands there run outside every Orchestaff limit.' } : {}),
       input: list.map((s, i) => `${i + 1}. ${s.line}`).join('\n') }, signal, limit);
-    if (this.acting) throw new Error('Another conversation is using the screen. Try again in a moment.');
-    this.acting = true;
-    let done = 0, moved = false;
     try {
-      const { pid, window } = look.app;
-      moved = (await this.show(look.app, signal)).moved;
-      const { strokes } = await this.run({ do: 'activate', pid, window });
-      for (const step of list) {
-        signal?.throwIfAborted();
-        await this.run({ do: 'act', pid, window, frame: look.frame, strokes, step: step.send });
-        done++;
-      }
+      // The user can take longer to answer than a look stays valid, and then the window check of the helper decides.
+      const { done } = await this.perform({ ...look, at: Date.now() }, steps, { signal });
       return { output: `Done: ${done} of ${list.length} steps. Call screen_look to see the result.` };
     } catch (error) {
-      if (signal?.aborted) throw error;
-      throw new Error(`${error.message} ${done} of ${list.length} steps were done before this one. Call screen_look before you continue.`);
-    } finally { if (moved) await this.leave(look.app); this.acting = false; }
+      if (signal?.aborted || error.done === undefined) throw error;
+      throw new Error(`${error.message} ${error.done} of ${list.length} steps were done before this one. Call screen_look before you continue.`);
+    }
   }
 
   async call(threadId, name, input, options = {}) {
@@ -277,4 +312,4 @@ class Screen {
   }
 }
 
-module.exports = { Screen, plan, parseKeys, REFUSED, TOOLS };
+module.exports = { Screen, plan, parseKeys, REFUSED, SHELLS, TOOLS };

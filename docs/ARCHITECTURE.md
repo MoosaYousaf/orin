@@ -35,6 +35,8 @@ electron/main.js
   ├─ desktop.js        window bounds, background notifications and Dock badge, update check against GitHub Releases, BackgroundChecks (all automatic requests; preferences.autoConnect stops them)
   ├─ speech.js         voice input through native/speech.swift (Apple speech recognition, on-device): start, partial text, stop, cancel
   ├─ screen.js         Screen control: the tools screen_look and screen_act, their checks and approvals, and their MCP server (127.0.0.1); input and pictures through native/screen.swift
+  ├─ panels.js         small windows of official modules that float over every app and never take the keyboard; panel-preload.js gives their page one channel
+  ├─ thread-access.js  what an official module may do with the user's own conversations
   ├─ limits.js         plan limits of the CLI subscriptions: Claude Code rate_limit_event, Codex account/rateLimits/read, Copilot account.getQuota, Antigravity usage command
   ├─ files.js          conversation files: attachments (Files/<thread>/in), model files (out), tile thumbnails (thumbs), viewer data, HTML to docx/rtf/odt/pdf, path checks
   ├─ extract.js        document text (PDF, Word, RTF, ODT, PowerPoint, Excel) with macOS tools, cached in knowledge/.text/

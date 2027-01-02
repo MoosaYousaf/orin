@@ -49,9 +49,21 @@ Each handler validates its own arguments and returns only safe display data. Do 
 | Official, plan `pro`, status `active` or `trial`, future integer `validUntil` in epoch milliseconds | Pro through the local deadline |
 | Expired grant or elapsed deadline | Free with expired status |
 
-The six Pro flags are `advancedScheduling`, `workflowRecovery`, `verificationPipelines`, `historicalAnalytics`, `advancedOrchestration` and `agentLearning`. Unknown requirements fail registration. Use `free` for operations like reading or exporting existing records that must survive downgrade.
+The seven Pro flags are `advancedScheduling`, `workflowRecovery`, `verificationPipelines`, `historicalAnalytics`, `advancedOrchestration`, `agentLearning` and `liveControl`. Unknown requirements fail registration. Use `free` for operations like reading or exporting existing records that must survive downgrade.
 
 Free has one slot each for `activeAgents`, `activeRoutines` and `savedWorkflows`. A null limit means uncapped local use. Each counted operation must add exactly one slot, commit the updated local count before resolving, and leave no partial write on failure. Multiple windows and internal callers share a per-resource queue. Recheck counts and access at the front of the queue. Use separate operations for deletion and edits that consume no new slot. Bulk or multi-resource transactions will require an explicit atomic implementation. Never enqueue another operation for the same resource from inside its own pending handler.
+
+## Live host and panels
+
+`register` gets `live()`, which returns the host of an official live session and throws without the `liveControl` capability, at each use. The host is built in `main.js`:
+
+- `screen`: `see` and `perform` of `electron/screen.js`. They run without an approval card, so a module may call them only for a command that the user gave. Every other limit of Screen control stays.
+- `threads`: `electron/thread-access.js`. It lists, opens, reads, and sends to the user's own conversations. It cannot answer an approval or change a setting.
+- `microphone(reason)`: asks macOS, then keeps the microphone. It returns the function that gives it back.
+- `panel(id, options)`: a small window over every app (`electron/panels.js`). It never takes the keyboard. Its page calls only the functions in `options.calls`, through the channel `panel:call`.
+- `shortcut`, `onEnd` (screen lock, sleep, Screen control off), `audit`, `locale`.
+
+An official build may replace `renderer/extensions/Panel.jsx` (the page of its panels) and `renderer/extensions/SidebarTools.jsx` (its buttons above Settings).
 
 ## Renderer
 

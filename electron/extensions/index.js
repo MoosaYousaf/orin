@@ -58,7 +58,12 @@ function startExtensions({ ipcMain, assertSender, changed, host, load = loadEdit
       if (controller.signal.aborted || !policy?.snapshot().capabilities.historicalAnalytics || !host?.usage) throw new Error('Usage history unavailable.');
       return host.usage();
     }
-    const result = extension.register(Object.freeze({ ...entries.api, activity, usage, ...hostServices(host, controller.signal), invoke, changed, signal: controller.signal }));
+    // Live control: the screen, the microphone, a panel, and the user's conversations (see host.live in main.js).
+    function live() {
+      if (controller.signal.aborted || edition !== 'official' || !policy?.snapshot().capabilities.liveControl || !host?.live) throw new Error('Live control unavailable.');
+      return host.live;
+    }
+    const result = extension.register(Object.freeze({ ...entries.api, activity, usage, live, ...hostServices(host, controller.signal), invoke, changed, signal: controller.signal }));
     if (result?.then) {
       Promise.resolve(result).catch(() => {});
       throw new Error('Extension registration must be synchronous.');
